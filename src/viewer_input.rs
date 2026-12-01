@@ -82,7 +82,11 @@ async fn capture(mut socket: WebSocket) {
             .await;
         return;
     };
-    let Ok(mut child) = Command::new(path)
+    let mut helper = Command::new(path);
+    // Console-subsystem helper; hide its window on the interactive desktop.
+    #[cfg(windows)]
+    helper.creation_flags(0x08000000);
+    let Ok(mut child) = helper
         .arg(title)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

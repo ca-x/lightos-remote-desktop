@@ -562,7 +562,7 @@ impl LockChild {
                 None,
                 None,
                 false,
-                CREATE_SUSPENDED,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW,
                 None,
                 PCWSTR::null(),
                 &startup,

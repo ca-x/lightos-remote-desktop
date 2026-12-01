@@ -238,7 +238,9 @@ impl Runtime {
             }
             #[cfg(windows)]
             if let Some(pid) = child.id() {
-                let _ = Command::new("taskkill")
+                let mut taskkill = Command::new("taskkill");
+                taskkill.creation_flags(0x08000000);
+                let _ = taskkill
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
                     .output()
                     .await;
