@@ -1092,4 +1092,7 @@ impl TryFrom<Key> for windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY {
     feature = "libei_tokio",
     feature = "libei_smol"
 ))]
+// Only the wayland backend uses this alias; other feature combinations
+// compile it without any user.
+#[allow(dead_code)]
 pub(crate) type ModifierBitflag = u32;
