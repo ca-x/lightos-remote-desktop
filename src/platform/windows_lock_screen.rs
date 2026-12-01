@@ -323,6 +323,28 @@ pub fn install(owner_sid: &str) -> Result<()> {
             );
             validate_managed_path(&binaries, true, &sid)?;
             validate_managed_path(&executable, false, &sid)?;
+            // An existing service kept its installed binary: refresh it when the
+            // invoking executable differs so updates reach the lock screen too.
+            let current = std::env::current_exe()?;
+            let stale = match (fs::read(&executable), fs::read(&current)) {
+                (Ok(installed), Ok(candidate)) => installed != candidate,
+                _ => true,
+            };
+            if stale {
+                stop_service(&service)?;
+                let suffix = rand::random::<u128>();
+                let staged = binaries.join(format!("host-{suffix:032x}.exe"));
+                let staged_result =
+                    write_secure_staging_file(&staged, &binary_sddl(&sid, false), &sid, |file| {
+                        io::copy(&mut fs::File::open(&current)?, file)?;
+                        Ok(())
+                    })
+                    .and_then(|()| replace(&staged, &executable, &sid));
+                if staged_result.is_err() {
+                    let _ = fs::remove_file(&staged);
+                }
+                staged_result?;
+            }
             if service.query_status()?.current_state == ServiceState::Stopped {
                 service.start(&[] as &[&OsStr])?;
             }
