@@ -39,7 +39,9 @@ use windows::{
         Storage::FileSystem::{
             CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_WRITE, FILE_SHARE_NONE, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
+            FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES,
+            FILE_WRITE_EA, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+            MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW,
         },
         System::{
             Com::CoTaskMemFree,
@@ -1238,11 +1240,44 @@ fn validate_root_chain(managed_dir: &Path) -> Result<()> {
     let root = managed_dir
         .parent()
         .context("Windows managed directory has no known-folder root")?;
+    let program_data = known_folder(&FOLDERID_ProgramData)?;
     for ancestor in root.ancestors() {
         if ancestor.as_os_str().is_empty() {
             break;
         }
-        validate_ancestor(ancestor).with_context(|| {
+        let validate = || -> Result<()> {
+            let (directory, writable_attributes) =
+                validate_ancestor(ancestor, ancestor == root && root == program_data)?;
+            if writable_attributes {
+                let mut filesystem = [0; 32];
+                unsafe {
+                    GetVolumeInformationByHandleW(
+                        HANDLE(directory.as_raw_handle()),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(&mut filesystem),
+                    )?
+                };
+                ensure!(
+                    String::from_utf16_lossy(&filesystem).trim_end_matches('\0') == "NTFS",
+                    "ProgramData with writable attributes must be on NTFS"
+                );
+                // NTFS will not reparse a nonempty directory. The checked ACLs
+                // protect this Windows-owned child entry from removal.
+                let (anchor, _) = validate_ancestor(&ancestor.join("Microsoft"), false)
+                    .context("validate the protected Microsoft directory under ProgramData")?;
+                let directory = final_directory_path(&directory)?;
+                let anchor = final_directory_path(&anchor)?;
+                ensure!(
+                    anchor.parent() == Some(directory.as_path()),
+                    "the protected Microsoft directory is outside ProgramData"
+                );
+            }
+            Ok(())
+        };
+        validate().with_context(|| {
             format!(
                 "Windows install ancestor is replaceable or untrusted: {}",
                 ancestor.display()
@@ -1252,7 +1287,27 @@ fn validate_root_chain(managed_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_ancestor(path: &Path) -> Result<()> {
+fn final_directory_path(directory: &fs::File) -> Result<PathBuf> {
+    let mut buffer = vec![0; 32_768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(directory.as_raw_handle()),
+            &mut buffer,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(windows::core::Error::from_thread())
+            .context("resolve Windows install directory");
+    }
+    ensure!(
+        length < buffer.len(),
+        "Windows install directory path is too long"
+    );
+    Ok(PathBuf::from(OsString::from_wide(&buffer[..length])))
+}
+
+fn validate_ancestor(path: &Path, allow_attributes: bool) -> Result<(fs::File, bool)> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
@@ -1287,6 +1342,12 @@ fn validate_ancestor(path: &Path) -> Result<()> {
         trusted_owner(&sid_string(owner)?),
         "Windows install ancestor has an untrusted owner"
     );
+    // The standard ProgramData ACL can grant attributes and extended attributes
+    // to Users. Keep the stricter mask on all executable ancestors.
+    const REPLACEMENT_RIGHTS: u32 = 0x500d_0040;
+    let attributes = FILE_WRITE_ATTRIBUTES.0 | FILE_WRITE_EA.0;
+    let forbidden = REPLACEMENT_RIGHTS | if allow_attributes { 0 } else { attributes };
+    let mut writable_attributes = false;
     for index in 0..u32::from(unsafe { (*dacl).AceCount }) {
         let mut ace = ptr::null_mut();
         unsafe { GetAce(dacl, index, &mut ace)? };
@@ -1303,17 +1364,13 @@ fn validate_ancestor(path: &Path) -> Result<()> {
         if trusted_owner(&ace_sid) || ace_sid == "S-1-3-4" {
             continue;
         }
-        // Creation of new siblings is tolerable; deleting/renaming this ancestor or
-        // an existing child, or changing its ACL, would replace our SCM image path.
-        // FILE_WRITE_ATTRIBUTES/FILE_WRITE_EA do not allow any of that, and common
-        // OEM images grant them to BUILTIN\Users on C:\ProgramData (WD,AD,WEA,WA).
-        const REPLACEMENT_RIGHTS: u32 = 0x500d_0040;
         ensure!(
-            entry.Mask & REPLACEMENT_RIGHTS == 0,
+            entry.Mask & forbidden == 0,
             "Windows install ancestor grants replacement rights to {ace_sid}"
         );
+        writable_attributes |= entry.Mask & FILE_WRITE_ATTRIBUTES.0 != 0;
     }
-    Ok(())
+    Ok((file, writable_attributes))
 }
 
 fn validate_managed_path(path: &Path, directory: bool, sid: &str) -> Result<()> {

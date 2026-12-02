@@ -14,14 +14,15 @@ use tokio::{
     time::timeout,
 };
 use windows::Win32::{
+    Foundation::ERROR_INVALID_PARAMETER,
     Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
     Security::{
         DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
         TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
     },
     Storage::FileSystem::{
-        FILE_GENERIC_READ, FILE_WRITE_DATA, OPEN_EXISTING, SECURITY_IDENTIFICATION,
-        SECURITY_SQOS_PRESENT,
+        DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_READ, FILE_WRITE_DATA, OPEN_EXISTING,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     },
     System::{
         Pipes::GetNamedPipeClientSessionId,
@@ -30,7 +31,10 @@ use windows::Win32::{
             CloseDesktop, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW,
             OpenInputDesktop, UOI_NAME,
         },
-        Threading::{GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess, OpenProcessToken},
+        Threading::{
+            GetCurrentProcess, GetCurrentThreadId, GetExitCodeProcess, OpenProcess,
+            OpenProcessToken, PROCESS_SYNCHRONIZE,
+        },
     },
     UI::{
         Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
@@ -304,6 +308,16 @@ pub fn install(owner_sid: &str) -> Result<()> {
         | ServiceAccess::DELETE;
     match manager.open_service(NAME, access) {
         Ok(service) => {
+            validate_managed_path(&binaries, true, &sid)?;
+            let _install_lock = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(binaries.join("install.lock"))
+                .context("lock Windows lock-screen service installation")?;
             let info = service.query_config()?;
             let expected = command_line(&[
                 executable.as_os_str().to_os_string(),
@@ -321,34 +335,8 @@ pub fn install(owner_sid: &str) -> Result<()> {
                     && existing_service_owner(&binaries, &sid)?,
                 "unexpected existing Windows lock-screen service"
             );
-            validate_managed_path(&binaries, true, &sid)?;
             validate_managed_path(&executable, false, &sid)?;
-            // An existing service kept its installed binary: refresh it when the
-            // invoking executable differs so updates reach the lock screen too.
-            let current = std::env::current_exe()?;
-            let stale = match (fs::read(&executable), fs::read(&current)) {
-                (Ok(installed), Ok(candidate)) => installed != candidate,
-                _ => true,
-            };
-            if stale {
-                stop_service(&service)?;
-                let suffix = rand::random::<u128>();
-                let staged = binaries.join(format!("host-{suffix:032x}.exe"));
-                let staged_result =
-                    write_secure_staging_file(&staged, &binary_sddl(&sid, false), &sid, |file| {
-                        io::copy(&mut fs::File::open(&current)?, file)?;
-                        Ok(())
-                    })
-                    .and_then(|()| replace(&staged, &executable, &sid));
-                if staged_result.is_err() {
-                    let _ = fs::remove_file(&staged);
-                }
-                staged_result?;
-            }
-            if service.query_status()?.current_state == ServiceState::Stopped {
-                service.start(&[] as &[&OsStr])?;
-            }
-            return Ok(());
+            return refresh_existing_service(&service, &binaries, &executable, &owner, &sid);
         }
         Err(windows_service::Error::Winapi(error))
             if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) => {}
@@ -399,6 +387,148 @@ pub fn install(owner_sid: &str) -> Result<()> {
         let _ = fs::remove_file(path);
     }
     result
+}
+
+fn refresh_existing_service(
+    service: &Service,
+    binaries: &Path,
+    executable: &Path,
+    owner: &Path,
+    sid: &str,
+) -> Result<()> {
+    let migrate_owner = !managed_exists(owner)?;
+    let current = std::env::current_exe()?;
+    let installed =
+        fs::read(executable).context("read installed Windows lock-screen executable")?;
+    let candidate = fs::read(current).context("read replacement Windows lock-screen executable")?;
+    let stale = installed != candidate;
+    if !stale && !migrate_owner {
+        return start_lock_screen_service(service);
+    }
+
+    let suffix = rand::random::<u128>();
+    let staged = binaries.join(format!("host-{suffix:032x}.exe"));
+    let previous = binaries.join(format!("host-{suffix:032x}.previous.exe"));
+    let staged_owner = binaries.join(format!("owner-{suffix:032x}.sid"));
+    let was_running = matches!(
+        service.query_status()?.current_state,
+        ServiceState::Running | ServiceState::StartPending
+    );
+    let mut stop_attempted = false;
+    let mut migrated = false;
+    let mut replaced = false;
+    let result = (|| -> Result<()> {
+        if stale {
+            let sddl = binary_sddl(sid, false);
+            for (path, bytes) in [(&staged, &candidate), (&previous, &installed)] {
+                write_secure_staging_file(path, &sddl, sid, |file| {
+                    file.write_all(bytes)?;
+                    Ok(())
+                })?;
+            }
+        }
+        if migrate_owner {
+            // The legacy owner was validated before entering the upgrade.
+            write_secure_staging_file(&staged_owner, &settings_sddl(sid, false), sid, |file| {
+                file.write_all(sid.as_bytes())?;
+                Ok(())
+            })?;
+        }
+        if stale {
+            stop_attempted = true;
+            stop_lock_screen_service(service)?;
+        }
+        if migrate_owner {
+            replace(&staged_owner, owner, sid).context("migrate Windows lock-screen owner")?;
+            migrated = true;
+        }
+        if stale {
+            replace(&staged, executable, sid).context("replace Windows lock-screen executable")?;
+            replaced = true;
+        }
+        start_lock_screen_service(service)
+    })();
+    let rollback = (|| -> Result<()> {
+        if result.is_ok() {
+            return Ok(());
+        }
+        if replaced || (migrated && !was_running) {
+            stop_lock_screen_service(service)?;
+        }
+        if replaced {
+            replace(&previous, executable, sid)
+                .context("restore Windows lock-screen executable")?;
+        }
+        if migrated {
+            fs::remove_file(owner).context("restore legacy Windows lock-screen owner layout")?;
+        }
+        if stop_attempted && was_running {
+            start_lock_screen_service(service)
+                .context("restart previous Windows lock-screen service")?;
+        }
+        Ok(())
+    })();
+    for path in [&staged, &staged_owner] {
+        let _ = fs::remove_file(path);
+    }
+    if let (Err(error), Err(rollback_error)) = (&result, rollback) {
+        return Err(anyhow::anyhow!(
+            "{error:#}; Windows lock-screen rollback failed: {rollback_error:#}"
+        ));
+    }
+    let _ = fs::remove_file(previous);
+    result
+}
+
+fn stop_lock_screen_service(service: &Service) -> Result<()> {
+    let process = match service.query_status()?.process_id {
+        Some(id) if id != 0 => match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) } {
+            Ok(handle) => Some(OwnedHandle::new(handle)),
+            Err(error)
+                if error.code()
+                    == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
+            {
+                None
+            }
+            Err(error) => return Err(error).context("open Windows lock-screen service process"),
+        },
+        _ => None,
+    };
+    stop_service(service).context("stop Windows lock-screen service")?;
+    if let Some(process) = process {
+        match unsafe { WaitForSingleObject(process.raw(), STOP_WAIT.as_millis() as u32) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_FAILED => {
+                return Err(windows::core::Error::from_thread())
+                    .context("wait for Windows lock-screen service process");
+            }
+            _ => bail!("Windows lock-screen service process did not exit in time"),
+        }
+    }
+    Ok(())
+}
+
+fn start_lock_screen_service(service: &Service) -> Result<()> {
+    if service.query_status()?.current_state == ServiceState::StopPending {
+        stop_service(service)?;
+    }
+    if service.query_status()?.current_state == ServiceState::Stopped {
+        service.start(&[] as &[&OsStr])?;
+    }
+    let start = Instant::now();
+    loop {
+        let status = service.query_status()?;
+        match status.current_state {
+            ServiceState::Running => return Ok(()),
+            ServiceState::StartPending if start.elapsed() < STOP_WAIT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            state => bail!(
+                "Windows lock-screen service failed to start: {state:?}, {:?}",
+                status.exit_code
+            ),
+        }
+    }
 }
 
 fn replace(source: &Path, target: &Path, owner: &str) -> Result<()> {
