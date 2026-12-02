@@ -308,6 +308,10 @@ struct Worker {
 impl Worker {
     fn spawn(path: &PathBuf, frame_size: Option<usize>) -> Result<Self> {
         let mut command = Command::new(path);
+        // The codec worker is a console-subsystem binary; without a console of
+        // its own Windows would pop a terminal window on the user desktop.
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let shared = {
             use wire::shared_frame::{CHILD_FD, ENV, NEGOTIATE_ENV, SharedFrame};

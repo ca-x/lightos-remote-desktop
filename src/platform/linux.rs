@@ -103,38 +103,31 @@ fn session_displays(config: &Config, session: &Session) -> Arc<dyn DisplayContro
                 || std::env::var("LIGHTOS_REMOTE_DESKTOP_GNOME_X11").as_deref() == Ok("1"),
         ));
     }
-    if config.virtual_wayland_server_pid.is_some() && session.is_owned() {
-        if let Some(helper) = config
+    if let (Some(server_pid), true) = (config.virtual_wayland_server_pid, session.is_owned())
+        && let Some(helper) = config
             .virtual_environment
             .get("LIGHTOS_REMOTE_DESKTOP_NESTED_RESIZE_HELPER")
+    {
+        // The transport keeps the physical desktop's environment. Select
+        // the query adapter from the verified owned compositor instead.
+        let compositor = std::fs::read_link(format!("/proc/{server_pid}/exe")).ok();
+        let primary: Arc<dyn DisplayController> = match compositor
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .and_then(|name| name.to_str())
         {
-            // The transport keeps the physical desktop's environment. Select
-            // the query adapter from the verified owned compositor instead.
-            let compositor = std::fs::read_link(format!(
-                "/proc/{}/exe",
-                config.virtual_wayland_server_pid.unwrap()
-            ))
-            .ok();
-            let primary: Arc<dyn DisplayController> = match compositor
-                .as_deref()
-                .and_then(std::path::Path::file_name)
-                .and_then(|name| name.to_str())
-            {
-                Some("gnome-shell") => {
-                    Arc::new(display_control::MutterDisplay::new(target.clone()))
-                }
-                Some("kwin_wayland" | "kwin_wayland_wrapper") => {
-                    Arc::new(display_control::KScreenDisplay::new(target.clone()))
-                }
-                _ => Arc::new(WaylandDisplay::new(session.socket.clone())),
-            };
-            return Arc::new(display_control::NestedDisplay::with_environment(
-                primary,
-                target,
-                helper.into(),
-                config.virtual_environment.clone(),
-            ));
-        }
+            Some("gnome-shell") => Arc::new(display_control::MutterDisplay::new(target.clone())),
+            Some("kwin_wayland" | "kwin_wayland_wrapper") => {
+                Arc::new(display_control::KScreenDisplay::new(target.clone()))
+            }
+            _ => Arc::new(WaylandDisplay::new(session.socket.clone())),
+        };
+        return Arc::new(display_control::NestedDisplay::with_environment(
+            primary,
+            target,
+            helper.into(),
+            config.virtual_environment.clone(),
+        ));
     }
     if config.display_backend == display_control::DisplayBackend::Auto && session.is_native_niri() {
         return Arc::new(WaylandDisplay::new(session.socket.clone()));

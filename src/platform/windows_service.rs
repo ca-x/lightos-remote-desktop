@@ -51,8 +51,8 @@ use windows::{
             },
             RemoteDesktop::WTSQueryUserToken,
             Threading::{
-                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW,
-                OpenEventW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
+                CreateProcessAsUserW, OpenEventW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
                 SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent, TerminateProcess, WaitForSingleObject,
             },
         },
@@ -1025,7 +1025,7 @@ impl SessionChild {
                 None,
                 None,
                 false,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
                 Some(environment.cast_const()),
                 PCWSTR::null(),
                 &startup,
@@ -1305,7 +1305,9 @@ fn validate_ancestor(path: &Path) -> Result<()> {
         }
         // Creation of new siblings is tolerable; deleting/renaming this ancestor or
         // an existing child, or changing its ACL, would replace our SCM image path.
-        const REPLACEMENT_RIGHTS: u32 = 0x500d_0150;
+        // FILE_WRITE_ATTRIBUTES/FILE_WRITE_EA do not allow any of that, and common
+        // OEM images grant them to BUILTIN\Users on C:\ProgramData (WD,AD,WEA,WA).
+        const REPLACEMENT_RIGHTS: u32 = 0x500d_0040;
         ensure!(
             entry.Mask & REPLACEMENT_RIGHTS == 0,
             "Windows install ancestor grants replacement rights to {ace_sid}"

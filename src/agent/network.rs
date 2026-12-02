@@ -207,7 +207,10 @@ impl Connection {
         let name = std::env::var("COMPUTERNAME")
             .ok()
             .or_else(|| {
-                std::process::Command::new("hostname")
+                let mut hostname = std::process::Command::new("hostname");
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut hostname, 0x08000000);
+                hostname
                     .output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().into())

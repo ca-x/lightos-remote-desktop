@@ -407,7 +407,15 @@ impl X11Display {
             }
             result
         };
-        tokio::select! {result=transaction=>result,error=drive=>{error?;unreachable!()}}
+        tokio::select! {
+            result = transaction => result,
+            // The drive future only resolves when the connection breaks; its
+            // success type is Infallible, so the Ok arm can never be reached.
+            error = drive => match error {
+                Ok(never) => match never {},
+                Err(error) => Err(error.into()),
+            },
+        }
     }
     async fn bounded(
         &self,
