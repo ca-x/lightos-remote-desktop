@@ -14,6 +14,9 @@ use lightos_remote_desktop::{
     server::{AppState, router},
 };
 
+#[cfg(target_os = "windows")]
+mod managed_log;
+
 #[derive(Parser)]
 #[command(name = "lightos-remoted", version, about)]
 struct Cli {
@@ -93,13 +96,36 @@ async fn main() -> Result<()> {
     {
         return lightos_remote_desktop::backend::x11::worker_main();
     }
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
     let mut cli = Cli::parse();
+    let subscriber = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+    );
+    #[cfg(target_os = "windows")]
+    let client_log = if matches!(&cli.command, Action::Serve(_)) {
+        match managed_log::ClientLog::open() {
+            Ok(log) => log,
+            Err(error) => {
+                eprintln!("Could not open remote desktop client log: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let writes_client_log = client_log.is_some();
+    #[cfg(target_os = "windows")]
+    if let Some(log) = client_log {
+        use tracing_subscriber::fmt::writer::MakeWriterExt;
+        subscriber
+            .with_ansi(false)
+            .with_writer(std::io::stderr.and(std::sync::Mutex::new(log)))
+            .init();
+    } else {
+        subscriber.with_writer(std::io::stderr).init();
+    }
+    #[cfg(not(target_os = "windows"))]
+    subscriber.with_writer(std::io::stderr).init();
     match &mut cli.command {
         Action::Serve(config)
         | Action::Doctor(config)
@@ -172,7 +198,14 @@ async fn main() -> Result<()> {
             config.validate()?;
             tokio::task::spawn_blocking(move || probe(&config, expect_pid)).await?
         }
-        Action::Serve(config) => serve(config, None).await,
+        Action::Serve(config) => {
+            let result = serve(config, None).await;
+            #[cfg(target_os = "windows")]
+            if writes_client_log && let Err(error) = &result {
+                tracing::error!(?error, "remote desktop service exited with an error");
+            }
+            result
+        }
         Action::DesktopSession(config) => desktop_session(config).await,
         #[cfg(target_os = "linux")]
         Action::NiriSessionEnvironment { runtime } => {
