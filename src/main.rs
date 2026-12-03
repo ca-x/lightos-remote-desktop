@@ -14,7 +14,6 @@ use lightos_remote_desktop::{
     server::{AppState, router},
 };
 
-#[cfg(target_os = "windows")]
 mod managed_log;
 
 #[derive(Parser)]
@@ -100,7 +99,6 @@ async fn main() -> Result<()> {
     let subscriber = tracing_subscriber::fmt().with_env_filter(
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
     );
-    #[cfg(target_os = "windows")]
     let client_log = if matches!(&cli.command, Action::Serve(_)) {
         match managed_log::ClientLog::open() {
             Ok(log) => log,
@@ -112,9 +110,7 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    #[cfg(target_os = "windows")]
     let writes_client_log = client_log.is_some();
-    #[cfg(target_os = "windows")]
     if let Some(log) = client_log {
         use tracing_subscriber::fmt::writer::MakeWriterExt;
         subscriber
@@ -124,8 +120,6 @@ async fn main() -> Result<()> {
     } else {
         subscriber.with_writer(std::io::stderr).init();
     }
-    #[cfg(not(target_os = "windows"))]
-    subscriber.with_writer(std::io::stderr).init();
     match &mut cli.command {
         Action::Serve(config)
         | Action::Doctor(config)
@@ -200,7 +194,6 @@ async fn main() -> Result<()> {
         }
         Action::Serve(config) => {
             let result = serve(config, None).await;
-            #[cfg(target_os = "windows")]
             if writes_client_log && let Err(error) = &result {
                 tracing::error!(?error, "remote desktop service exited with an error");
             }

@@ -16,11 +16,14 @@ impl ClientLog {
         let Some(path) = client_log_path(&std::env::current_exe()?) else {
             return Ok(None);
         };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
         let len = file.seek(io::SeekFrom::End(0))?;
         let mut log = Self { file, len };
         writeln!(
@@ -34,13 +37,22 @@ impl ClientLog {
 }
 
 fn client_log_path(executable: &Path) -> Option<PathBuf> {
-    let versions = executable.parent()?.parent()?;
-    if !versions.ends_with("remote-desktop/managed/versions") {
-        return None;
-    }
-    // Electron's Windows log directory is a sibling of the runtime state directory.
+    // macOS bundles nest the executable below the installed version directory.
+    let versions = executable
+        .ancestors()
+        .find(|path| path.ends_with("remote-desktop/managed/versions"))?;
     let user_data = versions.ancestors().nth(3)?;
-    Some(user_data.join("logs").join("remote-desktop-runtime.log"))
+    #[cfg(target_os = "macos")]
+    let logs = {
+        let profiles = user_data.parent()?;
+        if !profiles.ends_with("Library/Application Support") {
+            return None;
+        }
+        profiles.parent()?.join("Logs").join(user_data.file_name()?)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let logs = user_data.join("logs");
+    Some(logs.join("remote-desktop-runtime.log"))
 }
 
 impl Write for ClientLog {
