@@ -385,10 +385,13 @@ impl NativeEncoder {
         let mut opts = Dictionary::new();
         match backend {
             EncoderBackend::Nvenc => {
+                // FFmpeg queues output separately from NVENC's reordering delay.
+                // The worker must return a packet for each submitted frame.
                 for (k, v) in [
                     ("preset", "p4"),
                     ("tune", "ull"),
                     ("zerolatency", "1"),
+                    ("delay", "0"),
                     ("rc", "cbr"),
                     ("rc-lookahead", "0"),
                 ] {
