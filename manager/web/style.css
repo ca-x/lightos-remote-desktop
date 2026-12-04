@@ -68,11 +68,9 @@ button:not(:disabled):active { background: var(--hover); }
 .cover-image { position: absolute; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .no-preview { display: grid; justify-items: center; gap: 10px; color: var(--muted); text-align: center; font-size: 11px; letter-spacing: .02em; pointer-events: none; }
 .no-preview svg { width: 32px; height: 32px; opacity: .45; }
-.preview-link { position: absolute; inset: 0; z-index: 1; display: flex; align-items: flex-end; justify-content: center; padding: 8px 14px; text-decoration: none; cursor: pointer; }
-.preview-link.show-entry-hint { background: linear-gradient(to top, rgb(0 0 0 / .66), rgb(0 0 0 / .46) 24%, transparent 58%); }
+.preview-link { position: absolute; inset: 0; z-index: 1; display: flex; align-items: flex-end; justify-content: center; padding: 8px 14px; text-decoration: none; cursor: pointer; background: linear-gradient(to top, rgb(0 0 0 / .66), rgb(0 0 0 / .46) 24%, transparent 58%); }
 .preview-action { display: block; max-width: 100%; color: #fff; font-size: 12px; font-weight: 500; line-height: 20px; text-align: center; transition: opacity .12s ease-out; }
-.preview-link[aria-disabled="true"] { cursor: default; }
-.preview-link:not([aria-disabled="true"]):active .preview-action { opacity: .8; }
+.preview-link:active .preview-action { opacity: .8; }
 .preview-notices { position: absolute; z-index: 2; inset: 6px 6px 64px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 0; overflow: hidden; pointer-events: none; }
 .badge { --badge-ink: #475569; --badge-fill: rgb(148 163 184 / .22); --badge-dot: #94a3b8; --badge-glow: transparent; display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; max-width: 100%; min-height: 22px; padding: 4px 8px; border: 0; border-radius: 999px; overflow: hidden; color: var(--badge-ink); background: var(--badge-fill); font-size: 11px; font-weight: 500; line-height: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .badge::before { content: ""; width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: var(--badge-dot); box-shadow: 0 0 7px var(--badge-glow); }

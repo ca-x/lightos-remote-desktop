@@ -28,10 +28,9 @@
     lockAccessPending: "请在被控 Windows 电脑上查看“懒猫远程 · 锁屏访问”确认窗口。",
     lockAccessDeferred: "设备尚未收到锁屏授权请求。请确认懒猫客户端在线后重试。",
     lockRequestResults: { install_failed: "锁屏辅助服务安装失败，请重新请求设备权限。", service_not_ready: "安装程序已退出，尚未确认锁屏辅助服务正在运行。可重新请求设备权限。", declined: "已在被控电脑上取消锁屏授权。", unlock_required: "请先在被控电脑上解锁桌面，再请求权限。", failed: "未能完成锁屏授权。请检查被控电脑上的管理员确认后重试。", submitted: "已提交安装请求。若仍只能访问解锁的桌面，请在被控电脑上检查安装结果。" },
-    installToEnter: "安装后进入桌面", authorizeToEnter: "授权后进入桌面", startingDesktop: "桌面启动中…",
     stopped: "桌面进程已退出，请重新进入桌面。", runtime: "懒猫远程", not_installed: "未安装", installedUnknown: "已安装（版本未知）", latest: "最新", install: "安装远程桌面", update: "更新远程桌面", instanceManaged: "由 LightOS 管理",
     client_update_required: "请先更新并重启这台设备上的懒猫 PC 客户端，再安装或更新远程桌面。",
-    interruptNotice: "更新会中断当前远程桌面连接。确认后将自动关闭服务并更新，完成后恢复服务。", cancel: "取消", confirm: "确认", stopping: "正在关闭远程桌面",
+    interruptNotice: "更新会中断当前远程桌面连接。确认后将自动关闭服务并更新，完成后恢复服务。", cancel: "取消", confirm: "确认", stopping: "关闭中",
     stop_pending: "关闭待确认", stopRetrying: "设备尚未确认关闭。设备在线时会自动重试。",
     preparing: "正在准备", downloading: "正在下载", verifying: "正在校验", installing: "正在安装", checking: "正在检查新版本", cleaning: "正在清理旧版本", failedInstall: "安装 / 更新失败，可重试", retryRemoval: "重试卸载", retryOperation: "重试",
     virtualAvailable: "可连接独立虚拟桌面；物理桌面仍需解锁或授权，不会自动切换。", physicalLocked: "物理桌面已锁定，请在被控电脑解锁后重新连接。",
@@ -63,10 +62,9 @@
     lockAccessPending: "Check the Windows computer for the Lazycat Remote lock-screen access dialog.",
     lockAccessDeferred: "The administrator request was not confirmed. Try again and check the controlled Windows computer's own screen.",
     lockRequestResults: { install_failed: "The lock-screen service installer failed. Request access to try again.", service_not_ready: "The installer finished, but the lock-screen service is not ready. Request access to retry.", declined: "Lock-screen access was declined on the device.", unlock_required: "Unlock the Windows desktop, then request access again.", failed: "Lock-screen setup did not finish. Check administrator approval on the device and try again.", submitted: "Installation was requested. If access remains limited to the unlocked desktop, check setup on the Windows computer." },
-    installToEnter: "Install to connect", authorizeToEnter: "Approve access to connect", startingDesktop: "Desktop is starting…",
     stopped: "The desktop process exited. Open the desktop again.", runtime: "Lazycat Remote", not_installed: "Not installed", installedUnknown: "Installed (version unknown)", latest: "Latest", install: "Install remote desktop", update: "Update remote desktop", instanceManaged: "Managed by LightOS",
     client_update_required: "Update and restart the Lazycat PC client on this device before installing or updating remote desktop.",
-    interruptNotice: "Updating will disconnect the current remote desktop session. Confirm to stop the service and update it. The service will resume when the update finishes.", cancel: "Cancel", confirm: "Confirm", stopping: "Stopping remote desktop",
+    interruptNotice: "Updating will disconnect the current remote desktop session. Confirm to stop the service and update it. The service will resume when the update finishes.", cancel: "Cancel", confirm: "Confirm", stopping: "Stopping",
     stop_pending: "Disable pending", stopRetrying: "The device has not confirmed shutdown. It will retry automatically while the device is online.",
     preparing: "Preparing", downloading: "Downloading", verifying: "Verifying", installing: "Installing", checking: "Checking the new version", cleaning: "Removing the old version", failedInstall: "Installation / update failed; retry is available", retryRemoval: "Retry uninstall", retryOperation: "Retry",
     virtualAvailable: "A separate virtual desktop is available. Physical access still requires unlocking or consent; switching is never automatic.", physicalLocked: "The physical desktop is locked. Unlock the controlled computer before reconnecting.",
@@ -315,11 +313,12 @@
     image.addEventListener("load", () => { image.hidden = false; placeholder.hidden = true; });
     image.addEventListener("error", () => { image.hidden = true; placeholder.hidden = false; });
 
-    const connect = element("a", "preview-link"), connectLabel = element("span", "preview-action", copy.enterDesktop);
+    const connect = element("a", "preview-link"), connectLabel = element("span", "preview-action");
+    connect.hidden = true;
     if (!mobile) { connect.target = "_blank"; connect.rel = "noopener noreferrer"; }
     connect.append(connectLabel);
-    connect.addEventListener("click", event => { if (connect.getAttribute("aria-disabled") === "true") event.preventDefault(); });
     const notices = element("div", "preview-notices"), badge = element("span", "badge"), error = element("p", "device-error");
+    badge.setAttribute("role", "status");
     error.id = `device-error-${item.id}`; error.hidden = true; error.tabIndex = 0; error.setAttribute("role", "status");
     notices.append(badge, error);
     const operation = element("div", "deployment"), operationLabel = element("span", "deployment-label"), operationValue = element("span", "deployment-value"), operationHeading = element("div", "deployment-heading"), progress = element("progress", "deployment-progress");
@@ -407,8 +406,27 @@
     p.permissionSummary.textContent = waitForUnlock ? copy.locked : unlockedOnly ? copy.unlockedOnly : permissionApproved ? copy.permissionApproved : copy.permissionUnapproved;
     p.permissionSummary.hidden = item.kind !== "device";
     const state = item.status || (item.ready ? "running" : "disabled");
-    const badge = item.managed && item.installed ? (item.access_enabled ? "running" : "disabled") : state;
-    p.badge.textContent = copy[badge] || copy.disabled; p.badge.dataset.state = badge;
+    const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
+    const canConnect = !item.current_device && item.online !== false && canEnter && !active && !stopping && !stopPending && !processing &&
+      (!mac || permissionApproved) && !(deferred && permissions.requesting);
+    let badge = state;
+    if (pending?.action === "start") badge = "starting";
+    else if (pending?.action === "stop") badge = "stopping";
+    else if (active || processing) badge = item.removing || pending?.action === "uninstall" ? "removing" : item.installed ? "updating" : "installing";
+    else if (item.kind === "device" && !item.installed) badge = "not_installed";
+    else if (item.managed && !stopping && !stopPending) {
+      if (!item.access_enabled) badge = "disabled";
+      else if (permissions.reason_code === "session_locked") badge = "locked";
+      else if (!["starting", "locked", "error", "permission_required"].includes(state)) {
+        if (item.current_device) badge = "currentDevice";
+        else if (canConnect) badge = "running";
+        else if (permissions.requesting || mac && !permissionApproved) badge = "permission_required";
+        else badge = "temporarily_unavailable";
+      }
+    }
+    const badgeText = copy[badge] || copy.disabled;
+    if (p.badge.textContent !== badgeText) p.badge.textContent = badgeText;
+    p.badge.dataset.state = badge;
     if (item.preview) {
       try {
         const preview = new URL(item.preview, location.href);
@@ -463,26 +481,21 @@
       p.request.textContent = permissions.requesting ? copy.requesting : authorize ? copy.permissions : copy.details;
       p.request.title = permissionHelp(item);
     }
-    const canEnter = item.managed ? item.access_enabled && item.can_launch === true : item.ready === true;
-    const ready = !item.current_device && item.online !== false && canEnter && !switching && !stopping && !stopPending && !processing &&
-      (!mac || permissionApproved) && !(deferred && permissions.requesting);
-    p.connect.setAttribute("aria-disabled", String(!ready)); p.connect.tabIndex = ready ? 0 : -1;
-    if (ready) p.connect.href = item.can_launch ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url; else p.connect.removeAttribute("href");
-    const enter = state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
-    p.connectLabel.textContent = item.current_device ? copy.currentDevice : ready ? enter
-      : item.kind === "device" && !item.installed ? copy.installToEnter
-      : state === "locked" ? copy.physicalLocked
-      : permissions.requesting || deferred || mac && !permissionApproved || state === "permission_required" ? copy.authorizeToEnter
-      : state === "starting" ? copy.startingDesktop : copy.temporarily_unavailable;
-    p.connectLabel.hidden = active || stopping || stopPending || !ready && !item.current_device && item.managed && !item.access_enabled;
-    p.connect.classList.toggle("show-entry-hint", !p.connectLabel.hidden);
-    p.connect.ariaLabel = item.current_device ? copy.currentDevice : `${enter}: ${item.name}`;
+    p.connect.hidden = !canConnect;
+    if (canConnect) {
+      const enter = state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
+      p.connect.href = item.can_launch ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
+      p.connectLabel.textContent = enter;
+      p.connect.ariaLabel = `${enter}: ${item.name}`;
+    } else {
+      p.connect.removeAttribute("href");
+    }
     const runtimeMessage = deployment.stage === "failed" ? deployment.error || copy.failedInstall
       : item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "";
     const macHint = mac && item.managed && item.installed && !permissionApproved;
     if (macHint || lockAuthorizationMissing) p.request.setAttribute("aria-describedby", p.error.id);
     else p.request.removeAttribute("aria-describedby");
-    const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : stopping ? copy.stopping : "", runtimeMessage, clientUpdateRequired ? copy.client_update_required : "",
+    const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeMessage, clientUpdateRequired ? copy.client_update_required : "",
       macHint ? macPermissionsHelp(item) : "", waitForUnlock ? copy.physicalLocked : card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,
       unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
     if (p.error.textContent !== message) p.error.textContent = message;
@@ -527,10 +540,9 @@
       if (["install", "update", "update-confirmed", "uninstall"].includes(action)) pendingActions.delete(id);
       const state = reply?.state;
       controlRevision += 1;
-      if (typeof reply?.access_enabled === "boolean") {
-        pendingActions.delete(id);
-        if (card) updateCard(card, { ...card.target, access_enabled: reply.access_enabled });
-      } else if (card && state && typeof state.ready === "boolean" && typeof state.enabled === "boolean") {
+      // The toggle reply only acknowledges intent. Keep the transition visible
+      // until the device list returns the new setting and connection eligibility together.
+      if (card && state && typeof state.ready === "boolean" && typeof state.enabled === "boolean") {
         updateCard(card, { ...card.target, enabled: state.enabled, ready: state.ready,
           status: state.status, permissions: state.permissions || card.target.permissions,
           deployment: state.deployment || card.target.deployment, runtime_error: state.error });
