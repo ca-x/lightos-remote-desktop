@@ -186,7 +186,7 @@ pub async fn run(options: Options) -> Result<()> {
                 }
                 next_heartbeat = Instant::now() + Duration::from_secs(8);
             }
-            if let Err(error) = runtime.tick(enabled, &directory, &client).await {
+            if let Err(error) = runtime.tick(enabled, &client).await {
                 runtime.error = Some(error.to_string());
             }
             let public = runtime.public(enabled);

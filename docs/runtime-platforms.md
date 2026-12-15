@@ -44,7 +44,7 @@ change that would modify other outputs. Display management does not prove that
 capture or input is available.
 
 `DesktopBackend` owns frames, input, text clipboard, pause state and input-release
-barriers. WebSocket, MCP and RDP consume this shared contract. The service first
+barriers for WebSocket sessions. The service first
 resolves a trusted, same-user `SessionTarget`, then selects the backend by actual
 capabilities; users normally do not select a capture backend.
 

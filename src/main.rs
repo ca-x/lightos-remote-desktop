@@ -408,7 +408,6 @@ async fn serve(config: Config, stop_event: Option<String>) -> Result<()> {
         }
     };
     let state = AppState::with_host(config, host);
-    state.rdp.initialize(state.clone()).await;
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let monitor = state.clone();
     let monitor_failed = failed.clone();
@@ -430,13 +429,9 @@ async fn serve(config: Config, stop_event: Option<String>) -> Result<()> {
                 }
             }
         }
-        monitor.shutdown_mcp();
-        monitor.rdp.shutdown().await;
         monitor.backend.stop();
         monitor.shutdown_virtual_desktop();
     }).await;
-    state.shutdown_mcp();
-    state.rdp.shutdown().await;
     state.backend.stop();
     state.shutdown_virtual_desktop();
     result?;

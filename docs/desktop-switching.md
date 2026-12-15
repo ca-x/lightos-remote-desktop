@@ -60,7 +60,6 @@ launcher as a child: stopping/updating this host ends that on-demand session.
 Independent owner/transport supervision for PC runtime replacement remains
 unfinished; this is not a claim of persistent-owner upgrade support. A failed
 retained desktop is reported, not silently replaced with an empty desktop.
-MCP and the optional RDP server are not routed to this on-demand desktop.
 
 Ordinary artifacts do not include this unaccepted PC adapter's support payload.
 `--experimental-linux-virtual-desktop` includes the shared scripts and advertises
@@ -75,7 +74,6 @@ A second browser/device session receives `controller_busy` instead of waiting on
 an empty canvas. For a browser-owned connection, the page opens a confirmation
 dialog with Cancel and Confirm. Cancel, Escape or dismissing the dialog leaves
 the original controller untouched and keeps an explicit takeover entry here.
-Non-browser controllers are not evicted; the page explains they must disconnect.
 
 Confirm sends a one-shot `takeover=true` request. The server cancels the original
 connection, waits for its input-release barrier, then admits the replacement.
@@ -205,8 +203,7 @@ lightos-remoted serve --x11-display :0 --xauthority /absolute/path/to/Xauthority
 Only local `:N[.screen]` displays are accepted. Explicit authority files must be
 regular private files belonging to the desktop user; symlinks and wrong-owner
 files are rejected. Capture, input, clipboard and RandR use that display and
-authority. Existing desktop attachment does not create an RDP virtual session;
-RDP remains restricted to the owned virtual desktop.
+authority.
 
 Verification covers synthetic Wayland registry/socket failures, isolated
 same-user authenticated Xvfb capture/input/Unicode/clipboard and two-display

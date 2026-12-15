@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect locked MCP, RDP, desktop backend and media codec runtime notices."""
+"""Collect locked desktop backend and media codec runtime notices."""
 import argparse
 import hashlib
 import json
@@ -11,7 +11,7 @@ import sys
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
 parser.add_argument("--target", default="x86_64-unknown-linux-gnu")
-parser.add_argument("--features", default="bundled-jpeg,rdp,portal")
+parser.add_argument("--features", default="bundled-jpeg,portal")
 arguments = parser.parse_args()
 
 repository = Path(__file__).resolve().parent.parent
@@ -23,7 +23,7 @@ fallback_root = repository / "docs/licenses/protocols"
 fallbacks = {(entry["name"], entry["version"]): entry for entry in json.loads((fallback_root / "sources.json").read_text(encoding="utf-8"))}
 packages = {package["id"]: package for package in metadata["packages"]}
 nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-roots = {"reqwest", "rmcp", "schemars", "rand", "sha2", "tokio-util", "ironrdp-server", "ironrdp-pdu", "rustls-pemfile", "rcgen", "bincode", "x11rb", "enigo", "arboard", "zbus", "ashpd", "pipewire", "configparser", "fast_image_resize", "windows-capture", "windows-service", "wasapi", "screencapturekit", "windows", "keycode", "dirs", "opus"}
+roots = {"reqwest", "rand", "sha2", "tokio-util", "bincode", "x11rb", "enigo", "arboard", "zbus", "ashpd", "pipewire", "configparser", "fast_image_resize", "windows-capture", "windows-service", "wasapi", "screencapturekit", "windows", "keycode", "dirs", "opus"}
 pending = [key for key, package in packages.items() if package["name"] in roots and key in nodes]
 visited = set()
 while pending:
@@ -44,9 +44,6 @@ for package in sorted((packages[key] for key in visited), key=lambda p: (p["name
     files = sorted({path for entry in entries
                     for path in ([entry] if entry.is_file() else entry.rglob("*"))
                     if path.is_file()})
-    if not files and package["name"] in {"rmcp", "rmcp-macros"} and package["version"] == "3.1.2":
-        # These archives omit the license. The exact VCS root license is retained.
-        files = [repository / "docs/licenses/rmcp.txt"]
     fallback = fallbacks.get((package["name"], package["version"]))
     if not files and fallback:
         vcs = json.loads((source / ".cargo_vcs_info.json").read_text(encoding="utf-8"))

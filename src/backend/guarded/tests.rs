@@ -304,9 +304,6 @@ fn lock_cancels_text_already_running_inside_the_inner_backend() {
                             let _ = continued.recv_timeout(Duration::from_secs(3));
                         }
                     }
-                    if let Some(guard) = guard {
-                        guard.text_done.notify_one();
-                    }
                 }
                 InputCommand::ReleaseSync { done } => {
                     let _ = done.send(());

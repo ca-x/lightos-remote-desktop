@@ -365,8 +365,6 @@ impl Compositor {
 
 #[derive(Clone, Parser)]
 pub struct Config {
-    #[command(flatten)]
-    pub rdp: crate::rdp::RdpConfig,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_ADDR", default_value = "0.0.0.0")]
     pub listen: IpAddr,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_PORT", default_value_t = 8766)]
@@ -386,9 +384,6 @@ pub struct Config {
     pub password: String,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_SUBFOLDER", default_value = "")]
     pub subfolder: String,
-    /// Private MCP enable state and hashed credentials (defaults to the app state directory).
-    #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_MCP_SETTINGS")]
-    pub mcp_settings: Option<PathBuf>,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_SCREEN")]
     pub screen: Option<String>,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_WIDTH", default_value_t = 1280)]
@@ -585,19 +580,7 @@ impl Config {
         Ok((width, height))
     }
 
-    pub(crate) fn rdp_unavailable_reason(&self) -> Option<&'static str> {
-        if self.on_demand_desktops() || self.wayland_socket.is_some() || self.x11_display.is_some()
-        {
-            Some("attached")
-        } else if cfg!(any(target_os = "macos", target_os = "windows")) && !self.rdp.rdp {
-            Some("native_opt_in")
-        } else {
-            None
-        }
-    }
-
     pub fn validate(&self) -> Result<()> {
-        self.rdp.validate(self.rdp_unavailable_reason().is_some())?;
         #[cfg(not(target_os = "linux"))]
         ensure!(
             self.wayland_socket.is_none()
@@ -677,12 +660,6 @@ impl Config {
             self.password.len() <= 4096 && !self.password.contains(['\r', '\n']),
             "invalid password"
         );
-        if let Some(path) = &self.mcp_settings {
-            ensure!(
-                path.is_absolute() && path.file_name().is_some(),
-                "MCP settings must be an absolute file path"
-            );
-        }
         if let Some(socket) = &self.wayland_socket {
             ensure!(
                 socket.is_absolute(),

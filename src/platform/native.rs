@@ -721,12 +721,8 @@ fn run_capture(
 }
 
 fn discard_input(command: InputCommand) {
-    match command {
-        InputCommand::Guarded { guard, .. } => guard.text_done.notify_one(),
-        InputCommand::ReleaseSync { done } => {
-            let _ = done.send(());
-        }
-        _ => {}
+    if let InputCommand::ReleaseSync { done } = command {
+        let _ = done.send(());
     }
 }
 fn run_input(
@@ -795,9 +791,6 @@ fn run_input(
                 continue;
             };
             if let Err(error) = validate_command(&command) {
-                if let Some(guard) = guard {
-                    guard.text_done.notify_one();
-                }
                 tracing::debug!(%error, "unsupported native input ignored");
                 continue;
             }
@@ -846,9 +839,6 @@ fn run_input(
                 held.apply(platform, &mut enigo, &command, &output, active)
             };
             let still_active = active();
-            if let Some(guard) = guard {
-                guard.text_done.notify_one();
-            }
             result?;
             if !still_active && platform.session_surface(key)? != surface {
                 shared.pause();

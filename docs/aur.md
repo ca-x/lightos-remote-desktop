@@ -28,7 +28,7 @@ own executable. Installing, upgrading or removing the helper refreshes only an
 already-active transport with the canonical managed executable and unit. The
 hook skips stopped services, legacy/custom base units and recovery instances;
 it never starts or restarts the desktop owner. Existing GUI applications remain
-running, though browser/RDP connections reconnect. This refresh clears cached
+running, though browser connections reconnect. This refresh clears cached
 encoder probes. Drivers and service-user GPU access still determine whether
 hardware encoding works. Missing or unusable hardware falls back to built-in
 software H.264, then JPEG as needed.

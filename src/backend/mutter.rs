@@ -471,7 +471,7 @@ async fn run(
                             timeout(CALL,session.call::<_,_,()>("SetSelection",&(props,))).await??;
                             InputCommand::Chord { codes: paste_keys(&mut legacy_focus,pid,&target,capture_stopped.clone(),false).await }
                         } else { command };
-                        if guard.as_ref().is_some_and(|guard| !guard.active()) { if let Some(guard)=guard {guard.text_done.notify_one();} continue; }
+                        if guard.as_ref().is_some_and(|guard| !guard.active()) { continue; }
                         // NotifyPointerMotionAbsolute consumes stream pixels; the
                         // creation-time Parameters size is logical and can also
                         // describe a transient 1px devkit output during startup.
@@ -481,7 +481,6 @@ async fn run(
                             (1.0-cursor.x)*f64::from(cursor.units_width)<=2.0 || (1.0-cursor.y)*f64::from(cursor.units_height)<=2.0));
                         let viewport=InputViewport { size: live_size, retry_boundary };
                         let result=timeout(CALL,apply_input(&session,&stream,viewport,command,guard.as_ref(),&mut held_keys,&mut held_buttons)).await.context("GNOME input timed out").and_then(|result|result);
-                        if let Some(guard)=guard{guard.text_done.notify_one();}
                         if let Err(error)=result {
                             // Mutter can retire a stream before delivering the
                             // corresponding monitor-change notification.

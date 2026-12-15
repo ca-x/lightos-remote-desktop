@@ -522,8 +522,6 @@ fn attach_with_source(
                                     },
                                 };
                                 tokio::time::timeout(Duration::from_millis(500), worker_inner.input().send(command)).await.context("input queue timed out")??;
-                            } else if let InputCommand::Guarded { guard, .. } = command {
-                                guard.text_done.notify_one();
                             }
                         },
                         changed = source.changed() => { if changed.is_err() { break; } },

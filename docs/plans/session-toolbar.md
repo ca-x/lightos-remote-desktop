@@ -4,7 +4,7 @@
 
 - Replace the combined settings panel with a compact toolbar inspired by RustDesk's display, keyboard and control action groups. Use Radix Menubar for real command lists and nested menus, Headless UI for form dialogs and Lucide icons.
 - Put display modes/source selection, keyboard shortcuts, clipboard and connection information in compact contextual menus; place fullscreen directly at the toolbar’s right end. Keep sound and connection actions directly accessible.
-- Put resolution, encoding/streaming preferences, appearance/language, MCP, RDP and About in a separate tabbed dialog. Preserve canonical form DOM nodes and client listeners while hidden; menu portals mount only while open. Publish control snapshots only when changed, and bridge translated status text separately. About uses a 48px logo; bilingual READMEs use a 160px logo. Clear one-time MCP tokens and abort pending requests when leaving their settings surface.
+- Put resolution, encoding/streaming preferences, appearance/language and About in a separate tabbed dialog. Preserve canonical form DOM nodes and client listeners while hidden; menu portals mount only while open. Publish control snapshots only when changed, and bridge translated status text separately. About uses a 48px logo; bilingual READMEs use a 160px logo.
 - Retain four-edge dragging and Alt+Arrow alternatives. Menus open inward, avoid viewport edges, remain scrollable and close with their parent toolbar. Fullscreen includes portalled UI. Measure layout without animation transforms.
 - Use coherent dark/light surface tokens, 44px toolbar targets and visible focus. Pointer-opened popovers use 160ms opacity/transform transitions and settings use 200ms; keyboard actions are immediate and reduced motion removes scaling.
 
@@ -21,7 +21,7 @@
 
 ## Validation and delivery
 
-1. Check shell lifecycle, preferences, MCP token clearing, fullscreen, docking and untransformed layout.
+1. Check shell lifecycle, preferences, fullscreen, docking and untransformed layout.
 2. Exercise all four edges and corners, desktop/mobile/landscape, focus return/trapping, dark/light contrast and reduced motion in a real browser.
 3. Verify native binary assets/capture and installer behavior; test AUR bootstrap and release guards without touching host services, users or configuration.
 4. Independently review UI and packaging, then the integrated branch. Run frontend/Rust/format/Clippy and packaging/workflow checks.

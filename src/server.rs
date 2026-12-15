@@ -85,8 +85,6 @@ struct AudioRequest {
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
-    pub rdp: Arc<crate::rdp::settings::Manager>,
-    pub(crate) mcp: Arc<crate::mcp::TokenStore>,
     pub backend: Arc<dyn DesktopBackend>,
     pub session: Arc<Mutex<Box<dyn SessionLifecycle>>>,
     host: Arc<dyn HostPlatform>,
@@ -154,13 +152,7 @@ impl AppState {
         } else {
             DesktopMode::Physical
         };
-        let mcp = Arc::new(crate::mcp::TokenStore::open(crate::mcp::settings_path(
-            &config,
-        )));
-        let rdp = Arc::new(crate::rdp::settings::Manager::new(&config));
         let state = Self {
-            rdp,
-            mcp,
             codec_capabilities: Arc::new(CapabilityCache::default()),
             physical_capabilities: Arc::new(Mutex::new(None)),
             virtual_desktop: Arc::new(virtual_desktop::VirtualDesktop::default()),
@@ -188,11 +180,6 @@ impl AppState {
         state
     }
 
-    /// Cancel agent sessions and queued input before HTTP drains its connections.
-    pub fn shutdown_mcp(&self) {
-        self.mcp.shutdown();
-    }
-
     /// A failed input-release acknowledgement poisons every controller sharing
     /// this host, including connections using a transient physical backend.
     pub fn input_failed(&self) -> bool {
@@ -201,29 +188,6 @@ impl AppState {
 
     pub fn shutdown_virtual_desktop(&self) {
         self.virtual_desktop.stop();
-    }
-
-    #[cfg(feature = "rdp")]
-    pub(crate) fn claim_rdp_control(&self) -> anyhow::Result<ControllerLease> {
-        anyhow::ensure!(
-            self.config.rdp_unavailable_reason().is_none()
-                && (self.desktop == DesktopMode::Virtual
-                    || cfg!(any(target_os = "macos", target_os = "windows"))),
-            "RDP is unavailable for this desktop configuration"
-        );
-        anyhow::ensure!(
-            !self.input_failed() && !self.backend.is_stopped() && !self.backend.paused(),
-            "desktop control is unavailable"
-        );
-        anyhow::ensure!(
-            self.controller
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok(),
-            "a browser or RDP controller is already connected"
-        );
-        Ok(ControllerLease {
-            state: self.clone(),
-        })
     }
 
     // Blocking probes use an explicit target and never open a consent dialog.
@@ -349,11 +313,9 @@ impl AppState {
             Arc::new(crate::audio::SessionAudio::new(audio, backend.clone()));
         tracing::info!(connection_id, elapsed_ms = started.elapsed().as_millis() as u64, kind = ?backend.kind(), "physical capture and input ready");
         Ok(Self {
-            rdp: self.rdp,
             codec_capabilities: self.codec_capabilities,
             physical_capabilities: self.physical_capabilities,
             virtual_desktop: self.virtual_desktop,
-            mcp: self.mcp,
             displays,
             config: self.config,
             controller: self.controller,
@@ -376,12 +338,6 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> Router {
-    let mcp = crate::mcp::transport(
-        state.mcp.clone(),
-        state.backend.clone(),
-        state.controller.clone(),
-        state.desktop == DesktopMode::Virtual,
-    );
     let desktop = Router::new()
         .route(
             "/app.js",
@@ -443,23 +399,9 @@ pub fn router(state: AppState) -> Router {
         .route("/audio", get(upgrade_audio))
         .route("/cursor", get(upgrade_cursor))
         .route("/clipboard", get(upgrade_clipboard))
-        .route("/desktops", get(desktops))
-        .merge(crate::rdp::settings::routes())
-        .merge(crate::mcp::management(state.mcp.clone()).with_state(()));
-    let desktop = mount_desktop(desktop, &state.config.subfolder)
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    let mcp: Router<AppState> = if state.config.subfolder.trim_matches('/').is_empty() {
-        mcp.with_state(())
-    } else {
-        Router::new()
-            .nest(
-                &format!("/{}", state.config.subfolder.trim_matches('/')),
-                mcp,
-            )
-            .with_state(())
-    };
-    desktop
-        .merge(mcp)
+        .route("/desktops", get(desktops));
+    mount_desktop(desktop, &state.config.subfolder)
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .route("/healthz", get(health))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -674,12 +616,12 @@ pub fn origin_allowed(headers: &HeaderMap) -> bool {
             .is_some_and(|value| value == "cross-site")
 }
 
-pub(crate) struct ControllerLease {
+struct ControllerLease {
     state: AppState,
 }
 
 impl ControllerLease {
-    pub(crate) async fn release(self) -> bool {
+    async fn release(self) -> bool {
         // Worker joins must not block the async socket executor. The lease's
         // Drop keeps the controller gate until its input workers have stopped.
         let failed = self.state.input_failed.clone();
@@ -2144,9 +2086,7 @@ mod tests {
         for transient in [false, true] {
             for acknowledge in [false, true] {
                 let directory = tempfile::tempdir().unwrap();
-                let mut config = Config::try_parse_from(["test"]).unwrap();
-                config.mcp_settings = Some(directory.path().join("mcp.json"));
-                config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
+                let config = Config::try_parse_from(["test"]).unwrap();
                 let backend = Arc::new(BarrierBackend {
                     acknowledge,
                     stopped: AtomicBool::new(false),
@@ -2188,8 +2128,6 @@ mod tests {
         use clap::Parser;
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::try_parse_from(["test"]).unwrap();
-        config.mcp_settings = Some(directory.path().join("mcp.json"));
-        config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
         let session = Session::attached(
             directory.path().into(),
             directory.path().join("wayland-test"),
@@ -2283,8 +2221,6 @@ mod tests {
         let mut config =
             Config::try_parse_from(["test", "--password", "test-pending-portal-secret"]).unwrap();
         config.wayland_socket = Some(socket_path);
-        config.mcp_settings = Some(directory.path().join("mcp.json"));
-        config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
         let session = Session::start(&config).unwrap();
         let backend = Arc::new(crate::backend::DeferredPortalBackend::new());
         let state = AppState::with_backend(config, backend.clone(), session);
@@ -2359,8 +2295,6 @@ mod tests {
         );
         let mut config =
             Config::try_parse_from(["test", "--password", "test-privacy-secret"]).unwrap();
-        config.mcp_settings = Some(directory.path().join("mcp.json"));
-        config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
         config.physical_wayland_socket = Some(directory.path().join("no-physical-desktop"));
         let pixels = [230, 10, 10, 255].repeat(16 * 16);
         let (capture, frames) = watch::channel(Some(Arc::new(crate::backend::Frame::new(
@@ -2512,8 +2446,6 @@ mod tests {
         );
         let mut config =
             Config::try_parse_from(["test", "--password", "test-pause-secret"]).unwrap();
-        config.mcp_settings = Some(directory.path().join("mcp.json"));
-        config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
         config.physical_wayland_socket = Some(directory.path().join("no-physical-desktop"));
         let (capture, frames) =
             watch::channel(Some(Arc::new(crate::backend::Frame::test_frame(8, 8))));

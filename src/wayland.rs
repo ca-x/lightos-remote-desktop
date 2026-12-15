@@ -108,8 +108,6 @@ struct CaptureTarget {
 use crate::backend::MAX_EVDEV_CODE;
 #[cfg(test)]
 use crate::backend::MAX_TEXT_BYTES;
-#[cfg(test)]
-pub(crate) use crate::backend::TextProbe;
 pub use crate::backend::{Frame, InputCommand, InputGuard};
 
 fn hyprland_compositor(executable: &Path, command: &[u8]) -> bool {
@@ -1386,37 +1384,15 @@ fn run_input(
                             {
                                 break;
                             }
-                            #[cfg(test)]
-                            if let Some(probe) = guard.as_ref().and_then(|g| g.probe.as_ref()) {
-                                probe.characters.fetch_add(1, Ordering::AcqRel);
-                            }
                             keyboard.0.key(devices.time(), code, 1);
                             keyboard.0.key(devices.time(), code, 0);
                         }
                         queue.roundtrip(&mut dispatch)?;
                         drop(keyboard);
                         queue.roundtrip(&mut dispatch)?;
-                        #[cfg(test)]
-                        if let Some(probe) = guard.as_ref().and_then(|g| g.probe.as_ref())
-                            && probe.batches.fetch_add(1, Ordering::AcqRel) == 0
-                        {
-                            let _ = probe.first_batch.send(());
-                            probe
-                                .resume
-                                .lock()
-                                .unwrap()
-                                .recv_timeout(Duration::from_secs(5))?;
-                        }
                     }
                     devices.modifiers();
                     queue.roundtrip(&mut dispatch)?;
-                    if let Some(guard) = &guard {
-                        #[cfg(test)]
-                        if let Some(probe) = &guard.probe {
-                            probe.restored.store(true, Ordering::Release);
-                        }
-                        guard.text_done.notify_one();
-                    }
                 }
                 Ok(Some((command, _))) => devices.command(command)?,
                 Ok(None) => {}
@@ -1442,7 +1418,7 @@ fn run_input(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
 
     #[test]
     fn hyprland_adapter_is_selected_through_its_private_elf_loader() {
@@ -1513,31 +1489,6 @@ pub(crate) mod tests {
         publish_frame(&backend.shared, frame, false);
         assert!(!backend.frames.has_changed().unwrap());
         assert!(backend.frame_is_fresh(Duration::from_secs(1)));
-    }
-
-    #[cfg(feature = "rdp")]
-    pub(crate) fn rdp_frame(width: u32, height: u32, color: [u8; 4]) -> Arc<Frame> {
-        Arc::new(Frame {
-            width,
-            height,
-            jpeg: OnceLock::new(),
-            pixels: color.repeat(width as usize * height as usize).into(),
-            captured_at: Instant::now(),
-            cursor_embedded: true,
-        })
-    }
-
-    #[cfg(feature = "rdp")]
-    pub(crate) fn rdp_backend() -> (
-        Backend,
-        watch::Sender<Option<Arc<Frame>>>,
-        mpsc::Receiver<InputCommand>,
-    ) {
-        let mut backend = backend_with_frame(None);
-        let frames = backend.shared.frames.clone();
-        let (input, receiver) = mpsc::channel(128);
-        backend.input = input;
-        (backend, frames, receiver)
     }
 
     fn backend_with_frame(captured_at: Option<Instant>) -> Backend {

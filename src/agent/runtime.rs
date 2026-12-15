@@ -1,7 +1,6 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
-    path::Path,
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -94,12 +93,7 @@ impl Runtime {
         Ok(())
     }
 
-    pub async fn tick(
-        &mut self,
-        enabled: bool,
-        directory: &Path,
-        client: &reqwest::Client,
-    ) -> Result<()> {
+    pub async fn tick(&mut self, enabled: bool, client: &reqwest::Client) -> Result<()> {
         #[cfg(target_os = "macos")]
         self.permission_requests.retain_mut(|(child, started)| {
             started.elapsed() < Duration::from_secs(120) && matches!(child.try_wait(), Ok(None))
@@ -148,7 +142,7 @@ impl Runtime {
             && (!cfg!(target_os = "macos") || self.permission.is_none())
             && Instant::now() >= self.start_at
         {
-            self.start(directory).await?;
+            self.start().await?;
         }
         if let Some(child) = &self.child {
             let port = self.desktop["port"].as_u64().unwrap_or(0);
@@ -182,7 +176,7 @@ impl Runtime {
         Ok(())
     }
 
-    async fn start(&mut self, directory: &Path) -> Result<()> {
+    async fn start(&mut self) -> Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         drop(listener);
@@ -198,14 +192,6 @@ impl Runtime {
             .env("LIGHTOS_REMOTE_DESKTOP_AUTH_USER", "lightos")
             .env("LIGHTOS_REMOTE_DESKTOP_AUTH_PASSWORD", &password)
             .env("LIGHTOS_REMOTE_DESKTOP_SUBFOLDER", "")
-            .env(
-                "LIGHTOS_REMOTE_DESKTOP_MCP_SETTINGS",
-                directory.join("mcp.json"),
-            )
-            .env(
-                "LIGHTOS_REMOTE_DESKTOP_RDP_SETTINGS",
-                directory.join("rdp.json"),
-            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -91,8 +91,6 @@ impl Connection {
         );
         let mut config =
             Config::try_parse_from(["test", "--password", "test-scaling-secret"]).unwrap();
-        config.mcp_settings = Some(directory.path().join("mcp.json"));
-        config.rdp.rdp_settings = Some(directory.path().join("rdp.json"));
         config.physical_wayland_socket = Some(directory.path().join("no-physical-desktop"));
         let (capture, frames) = watch::channel(Some(Arc::new(Frame::test_frame(1280, 800))));
         let (input_sender, mut commands) = mpsc::channel(128);

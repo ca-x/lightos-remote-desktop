@@ -581,9 +581,6 @@ fn run(
                         unreachable!()
                     }
                 }
-                if let Some(guard) = guard {
-                    guard.text_done.notify_one();
-                }
             }
         }
         Ok(())

@@ -57,7 +57,7 @@ create authentication or activate services. It is distinct from standalone
 `--stage-only`, which installs standalone files. See [offline package builds](aur.md#offline-rootfs--oci-builds)
 for the explicit AUR hook environment and required per-instance activation.
 
-Official binaries enable `bundled-jpeg,rdp,portal`. Portal support links
+Official binaries enable `bundled-jpeg,portal`. Portal support links
 `libpipewire-0.3.so.0` even when private audio is disabled. Building that feature
 requires the PipeWire/SPA development headers, pkg-config and libclang in
 addition to the existing Wayland, XKB, Pulse and codec build tools. CI installs

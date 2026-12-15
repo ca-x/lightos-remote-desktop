@@ -55,29 +55,12 @@ license notices from the installed production dependency graph into
 web/dist/NOTICE.frontend.txt; CI includes this as licenses/frontend.txt. Lucide's
 ISC/MIT notices must be retained, including inherited Feather attribution.
 
-The optional `rdp` feature uses rcgen (MIT/Apache-2.0) to generate persistent self-signed TLS identities without external commands, plus IronRDP 0.13 and its protocol crates
-(MIT OR Apache-2.0), Tokio-rustls/rustls and the selected AWS-LC provider.
-Published Linux, Windows, and macOS hosts include the feature with RDP disabled by default;
-default source builds omit it. CI traverses the locked MCP/RDP runtime dependency
-graph (including TLS, AWS-LC and codec IPC dependencies) and retains upstream
-notices in `licenses/protocol-dependencies.txt`. RustDesk remains a read-only AGPL reference; no
-RustDesk source is copied. FreeRDP and Xvfb are external, opt-in interoperability
-test tools and are not linked into or shipped with the application.
-MCP uses the official `modelcontextprotocol/rust-sdk` crates `rmcp` and
-`rmcp-macros` 3.1.2 (Apache-2.0), with schemars (MIT) for tool schemas. Credential
-creation uses rand's OS randomness and RustCrypto sha2 (MIT/Apache-2.0); no custom
-cryptographic primitive or MCP framing is implemented. Cargo.lock records exact
-versions. CI collects their upstream notices using `scripts/mcp-notices.py` into
-`licenses/protocol-dependencies.txt`. The rmcp 3.1.2 crate archives omit a license file; the upstream
-root LICENSE from VCS commit `02c62aef2e331e5cf79c06c744eb1eb052cc8ebd` (including its
-licensing transition notice and both license texts) is retained verbatim in
-`docs/licenses/rmcp.txt` and used as the packaging fallback for both SDK crates.
-The Cua repository was consulted as interface documentation only; no Cua runtime,
-images or source are embedded.
+CI runs `scripts/runtime-notices.py` to collect notices for the locked runtime
+dependencies of each target, including desktop backends, networking and codec
+IPC. Linux packages include the notices in `licenses/protocol-dependencies.txt`.
+RustDesk remains a read-only reference. Xvfb is an external test tool.
 
 Some protocol dependencies omit their repository license files from crate archives.
 `docs/licenses/protocols/sources.json` records the exact published VCS revisions
 and SHA256 hashes of retained upstream notices. Packaging verifies these before
-using them. The sse-stream source revision itself has no license file; its original
-manifest's license declaration and attribution are retained with the standard
-Apache-2.0 text, as documented in its notice.
+using them.

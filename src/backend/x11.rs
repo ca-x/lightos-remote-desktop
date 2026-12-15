@@ -1536,6 +1536,8 @@ fn process_input(
                 // A physical-session lock cancels the guard between individual
                 // characters. The worker IPC call itself cannot be interrupted.
                 let batch_size = if guard.is_some() { 1 } else { 16 };
+                #[cfg(test)]
+                let mut probe = guard.as_ref().and_then(|g| g.probe.as_ref());
                 for batch in chars.chunks(batch_size) {
                     if shared.stopped.load(Ordering::Acquire)
                         || guard.as_ref().is_some_and(|g| !g.active())
@@ -1552,27 +1554,17 @@ fn process_input(
                         bail!("X11 Unicode input: {message}");
                     }
                     #[cfg(test)]
-                    if let Some(probe) = guard.as_ref().and_then(|g| g.probe.as_ref()) {
-                        probe.characters.fetch_add(batch.len(), Ordering::AcqRel);
-                        if probe.batches.fetch_add(1, Ordering::AcqRel) == 0 {
-                            let _ = probe.first_batch.send(());
-                            let _ = probe
-                                .resume
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .recv_timeout(Duration::from_secs(5));
-                        }
+                    if let Some(probe) = probe.take() {
+                        let _ = probe.first_batch.send(());
+                        let _ = probe
+                            .resume
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .recv_timeout(Duration::from_secs(5));
                     }
                 }
                 Ok(())
             })();
-            if let Some(guard) = guard {
-                #[cfg(test)]
-                if let Some(probe) = &guard.probe {
-                    probe.restored.store(true, Ordering::Release);
-                }
-                guard.text_done.notify_one();
-            }
             if let Err(ref error) = result {
                 tracing::warn!("X11 Unicode input failed: {error:#}");
             }
@@ -2722,9 +2714,6 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
         );
         guard.probe = Some(Arc::new(super::super::TextProbe {
-            characters: std::sync::atomic::AtomicUsize::new(0),
-            batches: std::sync::atomic::AtomicUsize::new(0),
-            restored: AtomicBool::new(false),
             first_batch: entered,
             resume: Mutex::new(resume_rx),
         }));

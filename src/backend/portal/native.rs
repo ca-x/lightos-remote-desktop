@@ -674,9 +674,6 @@ async fn apply_input(
         return Ok(());
     };
     if guard.as_ref().is_some_and(|guard| !guard.active()) {
-        if matches!(command, InputCommand::Text { .. }) {
-            guard.as_ref().unwrap().text_done.notify_one();
-        }
         return Ok(());
     }
     match command {
@@ -806,9 +803,6 @@ async fn apply_input(
                     )
                     .await?;
             }
-            if let Some(guard) = guard {
-                guard.text_done.notify_one();
-            }
         }
         InputCommand::Guarded { .. } | InputCommand::PendingMove { .. } => {
             unreachable!("guard was removed by into_active")
@@ -852,12 +846,6 @@ fn live_or_release(command: InputCommand) -> Option<(InputCommand, Option<InputG
             ) =>
         {
             Some((*command, None))
-        }
-        InputCommand::Guarded { command, guard } if !guard.active() => {
-            if matches!(&*command, InputCommand::Text { .. }) {
-                guard.text_done.notify_one();
-            }
-            None
         }
         command => command.into_active(),
     }
@@ -1463,13 +1451,12 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn expired_text_notifies_the_waiting_caller() {
+    #[test]
+    fn expired_text_is_discarded() {
         let guard = InputGuard::new(
             tokio_util::sync::CancellationToken::new(),
             std::time::Instant::now() - Duration::from_secs(1),
         );
-        let completed = guard.text_done.clone();
         assert!(
             live_or_release(InputCommand::Guarded {
                 command: Box::new(InputCommand::Text { text: "ab".into() }),
@@ -1477,9 +1464,6 @@ mod tests {
             })
             .is_none()
         );
-        timeout(Duration::from_millis(60), completed.notified())
-            .await
-            .unwrap();
     }
 
     #[test]

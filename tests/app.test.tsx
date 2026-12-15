@@ -92,49 +92,6 @@ describe("React shell, menus and dialog lifecycle", () => {
     await waitFor(() => expect(document.activeElement).toBe(within(toolbar).getByRole("menuitem", { name: "Display" })));
   });
 
-  it("clears one-time MCP tokens when switching settings tabs or closing the dialog", async () => {
-    const token = "lrd_test_one_time_secret";
-    vi.stubGlobal("fetch", vi.fn(async (_url, options) => options?.method === "POST"
-      ? Response.json({ token, info: { id: "one", name: "Agent", scope: "observe", created_at: 1 } })
-      : Response.json({ enabled: false, tokens: [] })));
-    render(<App />);
-    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "MCP" }));
-    await within(settings).findByLabelText("Token name");
-    fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "Agent" } });
-    fireEvent.submit(screen.getByRole("form", { name: "Create an MCP token" }));
-    await screen.findByDisplayValue(token);
-    fireEvent.click(within(settings).getByRole("tab", { name: "Display" }));
-    await waitFor(() => expect(screen.queryByDisplayValue(token)).toBeNull());
-    fireEvent.click(within(settings).getByRole("tab", { name: "MCP" }));
-    expect(screen.queryByDisplayValue(token)).toBeNull();
-    fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
-    expect(localStorage.length).toBe(0);
-    expect(createClient).toHaveBeenCalledTimes(1);
-  });
-
-  it("puts RDP only in Settings and cancels its request when switching tabs", async () => {
-    const fetchRdp = vi.fn((_url: unknown, _options?: RequestInit) => new Promise<Response>(() => {}));
-    vi.stubGlobal("fetch", fetchRdp);
-    render(<App />);
-    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    expect(within(screen.getByRole("toolbar", { name: "Session toolbar" })).queryByText("RDP")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "RDP" }));
-    await waitFor(() => expect(fetchRdp).toHaveBeenCalledOnce());
-    const signal = fetchRdp.mock.calls[0][1]?.signal;
-    expect(within(settings).getByRole("checkbox", { name: "Enable RDP" })).toBeTruthy();
-    expect(within(settings).queryByRole("combobox")).toBeNull();
-    fireEvent.click(within(settings).getByRole("tab", { name: "Display" }));
-    expect(signal?.aborted).toBe(true);
-    expect(createClient).toHaveBeenCalledTimes(1);
-  });
-
   it("dismisses portalled menus when collapsing the parent toolbar", async () => {
     render(<App />);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
@@ -179,7 +136,7 @@ describe("React shell, menus and dialog lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const settings = await screen.findByRole("dialog", { name: "Settings" });
     const tabs = within(settings).getAllByRole("tab");
-    expect(tabs.at(-1)?.textContent).toBe("About");
+    expect(tabs.map(tab => tab.textContent)).toEqual(["Display", "Appearance & language", "About"]);
     fireEvent.click(tabs.at(-1)!);
     expect(within(settings).getByRole("heading", { name: "LightOS Remote Desktop" })).toBeTruthy();
     const image = settings.querySelector(".about-brand img")!;

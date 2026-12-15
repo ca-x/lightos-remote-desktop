@@ -319,7 +319,7 @@ impl Frame {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn test_frame(width: u32, height: u32) -> Self {
         Self {
             width,
@@ -328,10 +328,6 @@ impl Frame {
             pixels: [24, 64, 128, 255].repeat((width * height) as usize).into(),
             captured_at: Instant::now(),
             cursor_embedded: false,
-            #[cfg(target_os = "macos")]
-            native: None,
-            #[cfg(target_os = "macos")]
-            native_rgba: OnceLock::new(),
         }
     }
 
@@ -381,16 +377,12 @@ pub struct InputGuard {
     pub(crate) lock_cancellation: Option<CancellationToken>,
     pub(crate) lock_screen_epoch: Option<u64>,
     pub(crate) deadline: Instant,
-    pub(crate) text_done: Arc<tokio::sync::Notify>,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) probe: Option<Arc<TextProbe>>,
 }
 #[cfg(all(test, target_os = "linux"))]
 #[derive(Debug)]
 pub(crate) struct TextProbe {
-    pub(crate) characters: std::sync::atomic::AtomicUsize,
-    pub(crate) batches: std::sync::atomic::AtomicUsize,
-    pub(crate) restored: AtomicBool,
     pub(crate) first_batch: sync_mpsc::SyncSender<()>,
     pub(crate) resume: Mutex<sync_mpsc::Receiver<()>>,
 }
@@ -401,7 +393,6 @@ impl InputGuard {
             lock_cancellation: None,
             lock_screen_epoch: None,
             deadline,
-            text_done: Arc::new(tokio::sync::Notify::new()),
             #[cfg(all(test, target_os = "linux"))]
             probe: None,
         }
@@ -490,7 +481,6 @@ impl InputCommand {
         let (command, guard) = match self {
             Self::Guarded { command, guard } => {
                 if !guard.active() {
-                    guard.text_done.notify_one();
                     return None;
                 }
                 (*command, Some(guard))

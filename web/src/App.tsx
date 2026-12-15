@@ -1,12 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Field, Input, Label, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { Activity, Bot, Check, ChevronRight, Clipboard, Command, Expand, House, Info, Keyboard, List, Menu, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
+import { Activity, Check, ChevronRight, Clipboard, Command, Expand, House, Info, Keyboard, List, Menu, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import * as Menubar from "@radix-ui/react-menubar";
 import { useTranslation } from "react-i18next";
 import { createClient } from "./client";
-import { RdpSettings } from "./RdpSettings";
-import { McpSettings } from "./McpSettings";
 import { LightBook } from "./LightBook";
 import { isMobilePlatform } from "./platform";
 import { supportsLightBook } from "./lightbook-input";
@@ -340,7 +338,7 @@ function Workspace() {
             {!landscape && <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label connection-state"><span className={controls.ready ? "connection-dot online" : "connection-dot"} aria-hidden="true" /><span aria-live="polite">{status.state}</span></Menubar.Label>
               <div className="session-menu-status"><p>{status.performance}</p><p>{status["video-details"]}</p><p role="status">{status["desktop-status"]}</p><p role="status" aria-live="polite">{status.message}</p></div>
-              <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(4)}>{t("about")}</Menubar.Item>
+              <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(2)}>{t("about")}</Menubar.Item>
             </ToolMenu>}
           </Menubar.Root>
           <Button id="audio" className="icon-button toolbar-action" title={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-label={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-pressed={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable}>{controls.audioEnabled ? <Volume2 size={19} aria-hidden="true" /> : <VolumeX size={19} aria-hidden="true" />}</Button>
@@ -401,7 +399,7 @@ function Workspace() {
         <DialogPanel className="settings-dialog">
           <header className="settings-heading settings-heading-compact"><span className="settings-eyebrow">LightOS Remote Desktop</span><DialogTitle className="visually-hidden">{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setSettingsOpen(false)} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
           <TabGroup className="settings-body" selectedIndex={settingsTab} onChange={setSettingsTab}>
-            <TabList className="settings-tabs"><Tab><SlidersHorizontal size={16} aria-hidden="true" />{t("displayMenu")}</Tab><Tab><Palette size={16} aria-hidden="true" />{t("preferences")}</Tab><Tab><Bot size={16} aria-hidden="true" />MCP</Tab><Tab>RDP</Tab><Tab><Info size={16} aria-hidden="true" />{t("about")}</Tab></TabList>
+            <TabList className="settings-tabs"><Tab><SlidersHorizontal size={16} aria-hidden="true" />{t("displayMenu")}</Tab><Tab><Palette size={16} aria-hidden="true" />{t("preferences")}</Tab><Tab><Info size={16} aria-hidden="true" />{t("about")}</Tab></TabList>
             <div className="scroll-area settings-scroll-area"><TabPanels ref={settingsScroll} className="settings-content scroll-viewport" tabIndex={0}>
               <TabPanel unmount={false}>
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
@@ -444,8 +442,6 @@ function Workspace() {
         </section>
 
               </TabPanel>
-              <TabPanel unmount={false}><McpSettings visible={settingsOpen && settingsTab === 2} embedded /></TabPanel>
-              <TabPanel unmount={false}><RdpSettings visible={settingsOpen && settingsTab === 3} /></TabPanel>
               <TabPanel unmount={false}>
                 <section className="settings-section about-section" aria-label={t("about")}>
                   <div className="about-brand"><img src={logo} width="48" height="48" alt="" /><div><h3>LightOS Remote Desktop</h3><p>{t("aboutDescription")}</p></div></div>

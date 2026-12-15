@@ -67,9 +67,9 @@ input[type="checkbox"] { accent-color: var(--accent); }
 textarea { width: 100%; min-height: 70px; max-height: 25dvh; resize: vertical; }
 .clipboard-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .preference-field { margin-top: 12px; }
-.preference-field > label:not(.lightbook-setting-label), .mcp-create label { display: block; margin-bottom: 6px; }
-.preference-field > input:not([type=checkbox]), .mcp-create input { display: block; width: 100%; min-width: 0; }
-.preference-field > select, .mcp-create select { margin-top: 0; }
+.preference-field > label:not(.lightbook-setting-label) { display: block; margin-bottom: 6px; }
+.preference-field > input:not([type=checkbox]) { display: block; width: 100%; min-width: 0; }
+.preference-field > select { margin-top: 0; }
 footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 #software-version { font-variant-numeric: tabular-nums; }
 :focus-visible { outline: none; }
@@ -123,18 +123,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .touch-desktop input, .touch-desktop textarea, .touch-desktop select { font-size: 16px; }
 .touch-desktop .panel { max-height: max(0px, calc(var(--visible-height, 100dvh) - var(--mobile-bar-height, 77px) - var(--lzc-safe-area-inset-top) - 24px)); max-width: max(0px, calc(var(--dock-width, 100vw) - var(--lzc-safe-area-inset-left) - var(--lzc-safe-area-inset-right) - 24px)); }
 
-.mcp-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
-.mcp-create { display: grid; gap: 10px; margin-top: 12px; }
-.mcp-create input, .mcp-create select, .mcp-secret textarea, #mcp-endpoint { width: 100%; min-width: 0; }
-.mcp-secret { margin-top: 12px; padding: 12px; border: 0; border-radius: 9px; background: var(--selected); }
-.mcp-secret p { margin: 0 0 8px; color: var(--text); }
-.mcp-secret textarea, #mcp-endpoint { font-family: ui-monospace, monospace; font-size: 11px; }
-.mcp-secret .toolbar { margin-top: 8px; }
-.mcp-tokens { list-style: none; padding: 0; margin: 12px 0 0; }
-.mcp-tokens li { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding: 10px 12px; border-radius: 9px; background: var(--subtle); }
-.mcp-tokens li div { min-width: 0; overflow-wrap: anywhere; }
-.mcp-tokens strong { display: block; font-size: 12px; font-weight: 550; }
-.mcp-tokens span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
 
 /* A single clipped shell grows out of the handle without scaling its controls. */
 .tool-shell { position: absolute; left: var(--shell-x, 0px); top: var(--shell-y, 0px); width: var(--shell-width, var(--tool-handle-size)); height: var(--shell-height, var(--tool-height)); border-radius: var(--tool-radius); clip-path: inset(var(--clip-top, 0px) var(--clip-right, 0px) var(--clip-bottom, 0px) var(--clip-left, 0px) round var(--tool-radius)); transition: clip-path 200ms var(--ease-out); }
@@ -172,7 +160,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .settings-section h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
 .settings-content input, .settings-content select, .settings-content button, .settings-content p { font-size: 13px; }
 .settings-content input:not([type=checkbox]), .settings-content select { min-height: 40px; }
-.settings-content #mcp-section { margin-top: 20px; border: 0; }
 button { transition: background-color 125ms ease, color 125ms ease, opacity 125ms ease; }
 :root[data-input=keyboard] button, :root[data-input=keyboard] .panel, :root[data-input=keyboard] .submenu, :root[data-input=keyboard] .settings-shell, :root[data-input=keyboard] .settings-dialog, :root[data-input=keyboard] .settings-backdrop { transition: none; }
 :root[data-input=keyboard] button:active { transform: none; }
@@ -194,8 +181,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 
 .view-option { flex-direction: column; gap: 8px; padding: 12px 6px; min-height: 72px; background: transparent; font-size: 12px; }
 .view-option[aria-pressed=true] { background: var(--selected); color: var(--accent); }
-.settings-content .embedded-mcp { margin: 16px 0; padding: 16px; border-radius: 14px; background: var(--card); }
-.embedded-mcp h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
 
 @media (max-width: 360px) { .settings-tabs button > svg { display: none; } }
 
@@ -277,7 +262,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 
 /* Page-owned pickers: the hidden select stores values, never opens an OS menu. */
 .custom-select { min-width: 0; margin-top: 6px; }
-.preference-field > .custom-select, .mcp-create .custom-select { margin-top: 0; }
+.preference-field > .custom-select { margin-top: 0; }
 .custom-select-trigger { display: flex; width: 100%; min-height: 40px; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--field); color: var(--text); text-align: left; font-size: 13px; }
 .custom-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .custom-select-trigger > svg { flex: none; color: var(--muted); transition: transform 160ms var(--ease-out); }
