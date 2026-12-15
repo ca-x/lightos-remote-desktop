@@ -106,18 +106,20 @@ export function DockSettings({controls,view,status,mode,keyboard,display,prefere
     </section>
     {preferences}
     <section className="settings-section"><h3>{t("connectionInfo")}</h3>
-      {["state", "performance", "video-details"].map(key=>status[key] && <p key={key}>{status[key]}</p>)}
-      {(status["desktop-status"] || status.message) && <details>
+      <p>{status.state}</p>
+      {controls.ready && <>
+        <p>{status.performance}</p>
+        <p>{status["video-details"]}</p>
+      </>}
+      {controls.wanted && (status["desktop-status"] || status.message) && <details>
         <summary>{t("sessionDetails")}</summary>
         <p>{status["desktop-status"]}</p>
         {status.message !== status["desktop-status"] && <p>{status.message}</p>}
       </details>}
     </section>
     {about}
-    <section className="settings-section session-action">
-      <button type="button" className="dock-action" data-disconnect={controls.wanted} onClick={()=>invoke("connection")}>
-        {t(controls.wanted?"disconnectSession":"reconnectDesktop")}
-      </button>
-    </section>
+    {controls.wanted && <section className="settings-section session-action">
+      <button type="button" className="dock-action" onClick={()=>invoke("connection")}>{t("disconnectSession")}</button>
+    </section>}
   </>;
 }

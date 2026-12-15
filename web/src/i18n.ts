@@ -3,6 +3,7 @@ import { initReactI18next } from "react-i18next";
 import { languageKey, languages, readPreference, resolveLanguage } from "./preferences";
 
 const en = {
+  productName: "LightOS Remote Desktop", activeEncoder: "Active encoder",
   sessionDetails: "Session details", displayPresets: "Presets",
   controlLayout: "Controls", mobileLayout: "Mobile", pcLayout: "PC", keyboardType: "Keyboard type",
   systemKeys: "System keyboard", keyboardTab: "Keyboard", showTabs: "Show tabs", showKeys: "Show shortcuts",
@@ -28,7 +29,7 @@ const en = {
   desktopControllerHint: "Another controller is connected. Disconnect it, then reconnect here.",
   takeoverConfirmation: "This remote desktop is being used by another device or session. Take over the connection? Confirming will disconnect the previous session and reconnect here. Desktop applications will keep running.",
   takeoverDesktop: "Take over connection", confirmTakeover: "Confirm", cancelTakeover: "Cancel", reconnectDesktop: "Reconnect",
-  desktopNotConnected: "Desktop not connected", desktopRecoveryHint: "Reload the page to reconnect. Open the tools menu to check the status or select another desktop.",
+  desktopNotConnected: "Desktop not connected",
 
   pictureSize: "Picture scale", customResolution: "Custom resolution…", moreDisplaySettings: "Display settings…",
   keyboardMenu: "Keyboard", clipboardMenu: "Clipboard", releaseCapture: "Release keyboard capture", keyboardHelpTitle: "Keyboard help…", exitFullscreen: "Exit fullscreen",
@@ -55,6 +56,7 @@ const en = {
   touchHelp: "Tap to click, drag with one finger, hold to right-click, and scroll with two fingers. Use the leftmost keyboard button to show or hide the keyboard. Highlighted modifiers apply to the next key.",
 };
 const zh: Record<keyof typeof en, string> = {
+  productName: "懒猫远程", activeEncoder: "当前编码器",
   sessionDetails: "会话详情", displayPresets: "预设尺寸",
   controlLayout: "控件模式", mobileLayout: "移动端", pcLayout: "PC 端", keyboardType: "键盘类型",
   systemKeys: "系统键盘", keyboardTab: "键盘", showTabs: "显示标签栏", showKeys: "显示快捷键",
@@ -80,7 +82,7 @@ const zh: Record<keyof typeof en, string> = {
   desktopControllerHint: "其他控制端正在连接，请先断开该连接，再在此重新连接。",
   takeoverConfirmation: "当前远程桌面正在被另一个设备或会话占用，是否抢占连接？点击确定后，原会话的远程连接将断开，当前窗口将重新连接，桌面中已打开的应用保持运行。",
   takeoverDesktop: "抢占连接", confirmTakeover: "确定", cancelTakeover: "取消", reconnectDesktop: "重新连接",
-  desktopNotConnected: "桌面尚未连接", desktopRecoveryHint: "刷新页面可重新连接，打开工具菜单可查看状态或切换桌面。",
+  desktopNotConnected: "桌面尚未连接",
 
   pictureSize: "画面缩放", customResolution: "自定义分辨率…", moreDisplaySettings: "显示设置…",
   keyboardMenu: "键盘", clipboardMenu: "剪贴板", releaseCapture: "释放键盘捕获", keyboardHelpTitle: "键盘使用帮助…", exitFullscreen: "退出全屏",

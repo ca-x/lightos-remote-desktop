@@ -281,7 +281,9 @@ function Workspace() {
     <div id="desktop-recovery" className="desktop-recovery" hidden={controls.ready || controls.wanted}>
       <div role="status">
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
-        <p className="desktop-recovery-message">{ownership ? t(ownership === "unavailable" ? "desktopControllerHint" : "desktopOccupiedHint") : status.message || t("desktopRecoveryHint")}</p>
+        {(ownership || status.message) && <p className="desktop-recovery-message">
+          {ownership ? t(ownership === "unavailable" ? "desktopControllerHint" : "desktopOccupiedHint") : status.message}
+        </p>}
       </div>
       {canUseVirtual && <p className="desktop-recovery-hint">{t(sharedPrimary ? "sharedDesktopHint" : "virtualDesktopHint")}</p>}
       <div className="desktop-recovery-actions">
@@ -372,7 +374,11 @@ function Workspace() {
             </ToolMenu>
             <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label connection-state"><span className={controls.ready ? "connection-dot online" : "connection-dot"} aria-hidden="true" /><span aria-live="polite">{status.state}</span></Menubar.Label>
-              <div className="session-menu-status"><p>{status.performance}</p><p>{status["video-details"]}</p><p role="status">{status["desktop-status"]}</p><p role="status" aria-live="polite">{status.message}</p></div>
+              <div className="session-menu-status">
+                {controls.ready && <><p>{status.performance}</p><p>{status["video-details"]}</p></>}
+                {controls.wanted && <p role="status">{status["desktop-status"]}</p>}
+                <p role="status" aria-live="polite">{status.message}</p>
+              </div>
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(2)}>{t("about")}</Menubar.Item>
             </ToolMenu>
           </Menubar.Root>
@@ -464,7 +470,7 @@ function Workspace() {
         <section id="stream-section" className="settings-section"><h3>{t("streamSettings")}</h3>
           <Field className="preference-field"><Label htmlFor="video-codec-trigger">{t("videoCodec")}</Label><Select id="video-codec" aria-label={t("videoCodec")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="h264">H.264</option><option value="jpeg">JPEG</option></Select></Field>
           <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
-          <p id="encoder-status" role="status" />
+          <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
           <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>
           {!showDeck && <p>{t("streamHelp")}</p>}
         </section>
@@ -492,13 +498,26 @@ function Workspace() {
           </Field>
         </TouchOptions>}
     </>)}
-    {about.render(<>
-        <section className="settings-section about-section" aria-label={t("about")}>
-                  <div className="about-brand"><img src={logo} width="48" height="48" alt="" /><div><h3>LightOS Remote Desktop</h3><p>{t("aboutDescription")}</p></div></div>
-                  <dl className="about-details"><div><dt>{t("version")}</dt><dd id="software-version">{view.version || (version && version !== "__LIGHTOS_VERSION__" ? `v${version}` : t("developmentBuild"))}</dd></div><div><dt>{t("license")}</dt><dd>PolyForm Noncommercial License 1.0.0</dd></div></dl>
-                  <div className="about-links"><a href="https://github.com/ca-x/lightos-remote-desktop" target="_blank" rel="noreferrer">{t("projectRepository")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/releases" target="_blank" rel="noreferrer">{t("releaseNotes")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/issues" target="_blank" rel="noreferrer">{t("reportIssue")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/blob/main/LICENSE" target="_blank" rel="noreferrer">{t("license")}</a></div>
-                </section>
-    </>)}
+    {about.render(
+      <section className="settings-section about-section" aria-label={t("about")}>
+        <div className="about-brand">
+          <img src={logo} width="48" height="48" alt="" />
+          <div>
+            <h3>{t("productName")}</h3>
+            <p id="software-version" aria-label={t("version")}>
+              {view.version || (version && version !== "__LIGHTOS_VERSION__" ? `v${version}` : t("developmentBuild"))}
+            </p>
+          </div>
+        </div>
+        <div className="about-links">
+          <a href="https://github.com/ponzS/lightos-remote-desktop" target="_blank" rel="noreferrer">{t("projectRepository")}</a>
+          <a href="https://github.com/ponzS/lightos-remote-desktop/releases" target="_blank" rel="noreferrer">{t("releaseNotes")}</a>
+          <a href="https://github.com/ponzS/lightos-remote-desktop/issues" target="_blank" rel="noreferrer">{t("reportIssue")}</a>
+        </div>
+        <a className="about-license" href="https://github.com/ponzS/lightos-remote-desktop/blob/main/LICENSE"
+          target="_blank" rel="noreferrer">PolyForm Noncommercial License 1.0.0</a>
+      </section>
+    )}
   </main><Scrollbars target={viewport} /></div>;
 }
 

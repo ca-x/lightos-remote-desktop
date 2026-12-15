@@ -8,7 +8,12 @@ import { trackpadClickFeedback } from "./platform";
 const panels = ["keyboard", "trackpad", "settings"] as const;
 export type Panel = typeof panels[number];
 const icons = [Keyboard, Touchpad, Settings2];
-const shortcuts = [...MOBILE_ROWS.flat(), {label: "Super+Space", key: "Space", modifiers: ["MetaLeft"]}, ...Array.from({length: 12}, (_, i) => ({ label: "F" + (i+1), key: "F" + (i+1) }))];
+const shortcuts = [
+  ...MOBILE_ROWS.flat(),
+  {label: "Ctrl+Space", key: "Space", modifiers: ["ControlLeft"]},
+  {label: "Super+Space", key: "Space", modifiers: ["MetaLeft"]},
+  ...Array.from({length: 12}, (_, i) => ({ label: "F" + (i+1), key: "F" + (i+1) })),
+];
 
 const Shortcut = memo(function Shortcut({ item, ready }: { item: MobileShortcut; ready: boolean }) {
   const { t } = useTranslation();
@@ -66,7 +71,7 @@ export function ControlDock({ active, ready, panel, select, haptics, landscapeSh
           })}
         </div>
         <div className="dock-shortcuts" inert={!expanded} role="toolbar" aria-label={t("mobileShortcuts")}>
-          {shortcuts.map(item => <Shortcut key={item.key ?? item.label} item={item} ready={ready}/>)}
+          {shortcuts.map(item => <Shortcut key={item.label} item={item} ready={ready}/>)}
         </div>
       </div>
       <a className="dock-edge" href={homeHref} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>

@@ -182,6 +182,10 @@ export function createClient(options: ClientOptions = {}) {
   let videoScaleTimer: Timer | null = null;
   const frameSourceSizes = new Map<number, { width: number; height: number }>();
   let videoRequestId = 0;
+  const encoderNames: Record<string, string> = {
+    vaapi: "VA-API", nvenc: "NVENC", qsv: "Intel QSV", amf: "AMF", videotoolbox: "VideoToolbox",
+    openh264: "OpenH264", turbojpeg: "TurboJPEG",
+  };
   let activeBackend: string | null = null;
   let decodePreference: HardwareAcceleration = "no-preference";
   let waitingForBackend = false;
@@ -603,7 +607,7 @@ export function createClient(options: ClientOptions = {}) {
     const socketVideo = codec === "H.264";
     const parts = [socketVideo ? "WebSocket · H.264" : codec, canvas.width + " × " + canvas.height];
     if ((socketVideo || codec.startsWith("WebRTC")) && activeBackend) {
-      parts.push(activeBackend === "vaapi" ? "VA-API" : activeBackend);
+      parts.push(encoderNames[activeBackend] ?? activeBackend);
       // WebCodecs reports the selected preference, not the running decoder.
       if (socketVideo && decodePreference !== "no-preference") {
         parts.push(translate(decodePreference === "prefer-hardware" ? "Hardware decode preferred" : "Software decode preferred"));
@@ -862,6 +866,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    setText("encoder-status", "");
     rtcAvailable = false;
     releasePeer();
     desktopInitializing = false;
@@ -1522,7 +1527,8 @@ export function createClient(options: ClientOptions = {}) {
     pendingFrame = null;
     waitingForBackend = false;
     activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
-    setText("encoder-status", [activeBackend, typeof value.fallback_reason === "string" ? value.fallback_reason : ""].filter(Boolean).join(" · "));
+    const encoder = activeBackend && (encoderNames[activeBackend] ?? activeBackend);
+    setText("encoder-status", [encoder, typeof value.fallback_reason === "string" ? value.fallback_reason : ""].filter(Boolean).join(" · "));
     if (value.codec === "jpeg") { message("Video: JPEG compatibility mode."); return; }
     if (!/^avc1\.[0-9a-f]{6}$/i.test(value.codec) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo(); return; }
     const token = videoToken;
@@ -2178,8 +2184,11 @@ export function createClient(options: ClientOptions = {}) {
     else connect();
   }
   listen(element("connection"), "click", () => {
-    if (wanted) disconnect();
-    else reconnect();
+    if (wanted) {
+      disconnect();
+      // A previous success message is not a reason for disconnecting.
+      message("");
+    } else reconnect();
   });
   listen(element("takeover-connection"), "click", () => reconnect(true));
   listen(element("audio"), "click", () => { void toggleAudio(); });
