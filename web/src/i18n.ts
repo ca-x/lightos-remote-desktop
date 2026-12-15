@@ -33,10 +33,10 @@ const en = {
   title: "Remote desktop", viewport: "Remote desktop viewport", canvas: "Remote desktop. Focus here to send keyboard and pointer input.",
   open: "Open desktop tools", close: "Close desktop tools", fit: "Fit window", actual: "Actual size", fullscreen: "Fullscreen", audioOn: "Enable audio", audioOff: "Mute audio",
   clipboard: "Text & clipboard", settings: "Settings", source: "Desktop source", monitor: "Display",
-  followViewport: "Match window (also changes local screen)", restoreDisplay: "Restore original resolution", followHint: "By default the shared desktop follows your window. On mobile, pinch to see the full desktop. The local display resets when you turn this off or disconnect.",
+  restoreDisplay: "Restore original resolution", fitHint: "Fit window temporarily adjusts the shared display. Choose Actual size or disconnect to restore it. On mobile, pinch to see the full desktop.",
   keyboard: "Keyboard & shortcuts", capture: "Capture keyboard in fullscreen", chord: "Send a shortcut to the remote desktop", mainKey: "Main key", sendChord: "Send shortcut",
   remoteInput: "Use remote input method", keyboardHelp: "PC keyboards use the remote input method by default. Uncheck this option for local composition. Phones and tablets use local input with the system keyboard. The full keyboard sends remote keys. Ctrl+Alt+Shift+Esc releases capture.",
-  resolution: "Display & resolution", autoResolution: "Match browser resolution", width: "Width", height: "Height", resize: "Apply resolution",
+  resolution: "Display & resolution", width: "Width", height: "Height", resize: "Apply resolution",
   input: "Text input / clipboard", sendText: "Send text", getClipboard: "Read remote clipboard", setClipboard: "Write remote clipboard", pasteLocal: "Paste local text or image",
   preferences: "Appearance & language", language: "Language", theme: "Theme", system: "Follow system", browser: "Follow browser", light: "Light", dark: "Dark",
   version: "Software version", waiting: "Waiting for video", connecting: "Connecting. Your browser handles authentication.",
@@ -78,10 +78,10 @@ const zh: Record<keyof typeof en, string> = {
   title: "远程桌面", viewport: "远程桌面视口", canvas: "远程桌面，聚焦此处发送键盘和鼠标输入。",
   open: "打开桌面工具栏", close: "收起桌面工具栏", fit: "适应窗口", actual: "原始大小", fullscreen: "全屏", audioOn: "开启声音", audioOff: "关闭声音",
   clipboard: "文字与剪贴板", settings: "设置", source: "桌面来源", monitor: "显示器",
-  followViewport: "跟随窗口（同步调整本机）", restoreDisplay: "恢复本机原分辨率", followHint: "默认跟随窗口调整本机屏幕。手机优先铺满可用区域，双指缩小可查看完整桌面。关闭跟随或断开后恢复原分辨率。",
+  restoreDisplay: "恢复本机原分辨率", fitHint: "“适应窗口”会临时调整被控机屏幕。选择“原始大小”或断开连接可恢复原分辨率。手机上可双指缩小查看完整桌面。",
   keyboard: "键盘与组合键", capture: "全屏捕获键盘", chord: "发送任意组合键到远程", mainKey: "主键", sendChord: "发送组合键",
   remoteInput: "使用远端输入法", keyboardHelp: "PC 默认使用远端输入法，取消勾选后可在本地选词。手机和平板的系统键盘默认使用本地输入法，屏幕全键盘直接发送按键。Ctrl+Alt+Shift+Esc 释放键盘捕获。",
-  resolution: "画面与分辨率", autoResolution: "跟随浏览器窗口分辨率", width: "宽", height: "高", resize: "调整分辨率",
+  resolution: "画面与分辨率", width: "宽", height: "高", resize: "调整分辨率",
   input: "文字输入 / 剪贴板", sendText: "发送文字", getClipboard: "读取远程剪贴板", setClipboard: "写入远程剪贴板", pasteLocal: "粘贴本地文字或图片",
   preferences: "外观与语言", language: "语言", theme: "主题", system: "跟随系统", browser: "跟随浏览器", light: "浅色", dark: "深色",
   version: "软件版本", waiting: "等待画面", connecting: "正在连接，身份验证使用浏览器登录对话框。",
@@ -102,7 +102,7 @@ const clientPairs: [string, string][] = [
   ["Encode", "编码"], ["Socket send", "连接发送"], ["Decode / draw", "解码 / 绘制"],
   ["Current desktop", "当前桌面"],
   ["This display could not switch modes. Pinch to see the full desktop.", "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"],
-  ["Could not resize the desktop. Window matching is off.", "无法调整桌面，已停止跟随窗口"],
+  ["Could not change the display resolution. Requested the original resolution.", "无法调整桌面，已请求恢复原分辨率"],
   ["Temporarily resize the local desktop. Restored on disconnect.", "临时调整本机桌面，断开后恢复"],
   ["This display cannot use the requested size or layout", "当前显示器不支持请求的尺寸或布局"],
   ["Audio", "音频"], ["Buffer", "缓冲"], ["Underruns", "欠载次数"], ["Dropped samples", "丢弃采样数"],
@@ -176,7 +176,7 @@ export function translateClient(text: string): string {
     .replaceAll("连接失败，请检查会话是否可用，或切回虚拟桌面", " connection failed; check the session or switch to Virtual desktop")
     .replaceAll("列表已刷新，当前连接尚未确认", "List refreshed; connection not yet confirmed")
     .replaceAll("刷新失败：", "Refresh failed: ").replaceAll("仍可切回虚拟桌面", "You can switch back to Virtual desktop")
-    .replaceAll("跟随窗口：", "Following window: ").replaceAll("缩放", "scale").replaceAll("位置", "position")
+    .replaceAll("适应窗口：", "Fit window: ").replaceAll("缩放", "scale").replaceAll("位置", "position")
     .replaceAll("不可用", "unavailable").replaceAll("切换桌面来源", "Switch desktop source").replaceAll("超时", "timeout")
     .replaceAll("。", ". ").replaceAll("；", "; ").replaceAll("，", ", ").replaceAll("：", ": ");
 }

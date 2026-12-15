@@ -59,7 +59,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 #keyboard-capture { width: 100%; margin-top: 12px; }
 #keyboard-capture[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
 #send-shortcut { width: 100%; margin-top: 10px; }
-.fit-control { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
 .resolution-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .resolution-grid input { display: block; width: 100%; min-width: 0; margin-top: 5px; }
 #apply-size { grid-column: 1 / -1; }

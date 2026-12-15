@@ -52,7 +52,7 @@ function Submenu({ label, children, disabled = false }: { label: string; childre
   </Menubar.Sub>;
 }
 
-const initialView: SessionView = { mode: "fit", fullscreen: false, autoResolution: true, strategy: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
+const initialView: SessionView = { mode: "fit", fullscreen: false, strategy: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
 
 function ToolbarChevron({ edge, direction, expanded }: { edge: ToolbarEdge; direction: ToolbarDirection; expanded: boolean }) {
   const pointsRight = (direction === "right") !== expanded;
@@ -206,13 +206,6 @@ function Workspace() {
   const showSettings = (tab = settingsTab) => { setMenu(""); setSettingsTab(tab); setSettingsOpen(true); };
   const showUtility = (mode: "clipboard" | "keyboard") => { setMenu(""); setUtility(mode); };
   const noResize = !controls.ready || !controls.resizeAvailable;
-  const followControl = (
-    <Menubar.CheckboxItem className="session-menu-item" disabled={noResize} checked={view.autoResolution} onSelect={(event) => event.preventDefault()} onCheckedChange={(checked) => {
-      const node = document.getElementById("auto-resolution") as HTMLInputElement;
-      node.checked = checked === true;
-      node.dispatchEvent(new Event("change", { bubbles: true }));
-    }}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</Menubar.CheckboxItem>
-  );
   const canUseVirtual = !ownership && controls.desktopMode !== "virtual"
     && controls.choices.some((choice) => choice.mode === "virtual" && choice.available);
   const entry = new URL(window.location.href);
@@ -299,11 +292,9 @@ function Workspace() {
               <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke(value === "actual" ? "mode-actual" : "mode-fit")}>
                 <Choice value="fit">{t("fit")}</Choice><Choice value="actual">{t("actual")}</Choice>
               </Menubar.RadioGroup>
-              {controls.desktopMode === "physical" && controls.resizeAvailable && followControl}
               <Submenu label={`${t("resolution")} · ${view.width} × ${view.height}`} disabled={noResize}>
-                {controls.desktopMode !== "physical" && followControl}
                 {controls.desktopMode === "physical" && <Menubar.Item className="session-menu-item" onSelect={() => invoke("restore-display")}>{t("restoreDisplay")}</Menubar.Item>}
-                <Menubar.Separator className="session-menu-separator" />
+                {controls.desktopMode === "physical" && <Menubar.Separator className="session-menu-separator" />}
                 {["1280×720", "1600×900", "1920×1080", "2560×1440"].map((size) => <Menubar.Item className="session-menu-item" key={size} onSelect={() => {
                   const [width, height] = size.split("×");
                   (document.getElementById("width") as HTMLInputElement).value = width;
@@ -411,8 +402,7 @@ function Workspace() {
             <div className="scroll-area settings-scroll-area"><TabPanels ref={settingsScroll} className="settings-content scroll-viewport" tabIndex={0}>
               <TabPanel unmount={false}>
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
-          <label className="fit-control"><input id="auto-resolution" type="checkbox" defaultChecked disabled={noResize} />{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</label>
-          {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("followHint")}</p>}
+          {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
           <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><Button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</Button></div>
           {!controls.resizeAvailable && <p>{t("physicalResize")}</p>}
           <form id="resize" className="resolution-grid" aria-label={t("resolution")}>

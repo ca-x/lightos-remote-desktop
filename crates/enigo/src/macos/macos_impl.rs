@@ -19,7 +19,7 @@ use core_graphics::{
     },
     event_source::{CGEventSource, CGEventSourceStateID},
 };
-use foreign_types_shared::ForeignTypeRef as _;
+use foreign_types_shared::{ForeignType as _, ForeignTypeRef as _};
 use log::{debug, error, info};
 use objc2::msg_send;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -77,7 +77,9 @@ unsafe extern "C" {
 /// The main struct for handling the event emitting
 pub struct Enigo {
     event_source: CGEventSource,
-    display: CGDisplay,
+    // HID posting is asynchronous. Keep the target for an immediately
+    // following click or drag even if the system has not consumed the move.
+    posted_pointer: Option<(Instant, CGPoint)>,
     held: (Vec<Key>, Vec<CGKeyCode>), // Currently held keys
     event_source_user_data: i64,
     release_keys_when_dropped: bool,
@@ -100,10 +102,9 @@ pub struct Enigo {
 unsafe impl Send for Enigo {}
 
 impl Mouse for Enigo {
-    // Sends a button event to the X11 server via `XTest` extension
     fn button(&mut self, button: Button, direction: Direction) -> InputResult<()> {
         debug!("\x1b[93mbutton(button: {button:?}, direction: {direction:?})\x1b[0m");
-        let (current_x, current_y) = self.location()?;
+        let dest = self.pointer_target()?;
 
         if direction == Direction::Click || direction == Direction::Press {
             let click_count = self.nth_button_press(button, Direction::Press);
@@ -118,7 +119,6 @@ impl Mouse for Enigo {
                 Button::ScrollLeft => return self.scroll(-1, Axis::Horizontal),
                 Button::ScrollRight => return self.scroll(1, Axis::Horizontal),
             };
-            let dest = CGPoint::new(current_x as f64, current_y as f64);
 
             let Ok(event) =
                 CGEvent::new_mouse_event(self.event_source.clone(), event_type, dest, button)
@@ -158,7 +158,6 @@ impl Mouse for Enigo {
                     return Ok(());
                 }
             };
-            let dest = CGPoint::new(current_x as f64, current_y as f64);
             let Ok(event) =
                 CGEvent::new_mouse_event(self.event_source.clone(), event_type, dest, button)
             else {
@@ -185,11 +184,11 @@ impl Mouse for Enigo {
     fn move_mouse(&mut self, x: i32, y: i32, coordinate: Coordinate) -> InputResult<()> {
         debug!("\x1b[93mmove_mouse(x: {x:?}, y: {y:?}, coordinate:{coordinate:?})\x1b[0m");
         let pressed = unsafe { NSEvent::pressedMouseButtons() };
-        let (current_x, current_y) = self.location()?;
+        let point = self.pointer_target()?;
+        let (current_x, current_y) = (point.x.round() as i32, point.y.round() as i32);
 
         let (absolute, relative) = match coordinate {
-            // TODO: Check the bounds
-            Coordinate::Abs => ((x, y), (current_x - x, current_y - y)),
+            Coordinate::Abs => ((x, y), (x - current_x, y - current_y)),
             Coordinate::Rel => ((current_x + x, current_y + y), (x, y)),
         };
 
@@ -228,6 +227,7 @@ impl Mouse for Enigo {
         );
         event.set_flags(self.event_flags);
         event.post(CGEventTapLocation::HID);
+        self.posted_pointer = Some((Instant::now(), dest));
         self.update_wait_time();
         Ok(())
     }
@@ -245,17 +245,14 @@ impl Mouse for Enigo {
 
     fn main_display(&self) -> InputResult<(i32, i32)> {
         debug!("\x1b[93mmain_display()\x1b[0m");
-        Ok((
-            self.display.pixels_wide() as i32,
-            self.display.pixels_high() as i32,
-        ))
+        let display = CGDisplay::main();
+        Ok((display.pixels_wide() as i32, display.pixels_high() as i32))
     }
 
     fn location(&self) -> InputResult<(i32, i32)> {
         debug!("\x1b[93mlocation()\x1b[0m");
-        let pt = unsafe { NSEvent::mouseLocation() };
-        let (x, y_inv) = (pt.x as i32, pt.y as i32);
-        Ok((x, self.display.pixels_high() as i32 - y_inv))
+        let (x, y) = Self::pointer_location()?;
+        Ok((x.round() as i32, y.round() as i32))
     }
 }
 
@@ -494,6 +491,39 @@ impl Keyboard for Enigo {
 }
 
 impl Enigo {
+    /// Read the global Quartz point used by both input and cursor capture.
+    /// A cached primary display can be offline after a mirror change. Never
+    /// invert AppKit coordinates using its pixel height.
+    pub fn pointer_location() -> InputResult<(f64, f64)> {
+        unsafe extern "C" {
+            fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        }
+        // A null source queries the current session even for an injector
+        // with a private keyboard event source. CGEvent owns the +1 result.
+        let raw = unsafe { CGEventCreate(std::ptr::null()) };
+        if raw.is_null() {
+            return Err(InputError::Simulate("cannot read the system pointer"));
+        }
+        let event = unsafe { CGEvent::from_ptr(raw.cast()) };
+        let point = event.location();
+        Ok((point.x, point.y))
+    }
+
+    fn pointer_target(&self) -> InputResult<CGPoint> {
+        if let Some((sent, point)) = self.posted_pointer
+            && sent.elapsed() < Duration::from_millis(50)
+        {
+            return Ok(point);
+        }
+        let (x, y) = Self::pointer_location()?;
+        Ok(CGPoint::new(x, y))
+    }
+
+    /// Forget unconsumed motion when a controller or display changes.
+    pub fn reset_pointer_target(&mut self) {
+        self.posted_pointer = None;
+    }
+
     /// Create a new Enigo struct to establish the connection to simulate input
     /// with the specified settings
     ///
@@ -558,7 +588,7 @@ impl Enigo {
         let last_event = (Instant::now(), Duration::from_secs(0));
         Ok(Enigo {
             event_source,
-            display: CGDisplay::main(),
+            posted_pointer: None,
             held,
             release_keys_when_dropped: *release_keys_when_dropped,
             event_flags,
@@ -919,6 +949,7 @@ impl Enigo {
             return Err(InputError::Simulate("failed creating event to scroll"));
         };
 
+        event.set_location(self.pointer_target()?);
         event.set_integer_value_field(
             EventField::EVENT_SOURCE_USER_DATA,
             self.event_source_user_data,

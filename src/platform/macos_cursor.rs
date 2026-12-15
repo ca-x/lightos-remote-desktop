@@ -71,10 +71,7 @@ pub(super) fn capture(output: &DisplayOutput) -> Result<Option<CursorFrame>> {
             CGContextDrawImage(context, rect, Retained::as_ptr(&cg).cast());
             CGContextRelease(context);
         }
-        let event = unsafe { CGEventCreate(std::ptr::null()) };
-        ensure!(!event.is_null(), "cursor position unavailable");
-        let point = unsafe { CGEventGetLocation(event) };
-        unsafe { core_foundation_sys::base::CFRelease(event) };
+        let (x, y) = enigo::Enigo::pointer_location()?;
         let hx = (hotspot.x * sx).round().max(0.) as u32;
         let hy = (hotspot.y * sy).round().max(0.) as u32;
         let mut hash = DefaultHasher::new();
@@ -84,8 +81,8 @@ pub(super) fn capture(output: &DisplayOutput) -> Result<Option<CursorFrame>> {
             // Some applications install an empty image while composing.
             visible: unsafe { CGCursorIsVisible() }
                 && pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
-            x: (point.x - bounds.origin.x) / bounds.size.width,
-            y: (point.y - bounds.origin.y) / bounds.size.height,
+            x: (x - bounds.origin.x) / bounds.size.width,
+            y: (y - bounds.origin.y) / bounds.size.height,
             width,
             height,
             hotspot_x: hx,
@@ -112,7 +109,5 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn CGContextDrawImage(context: *mut c_void, rect: CGRect, image: *const c_void);
     fn CGContextRelease(context: *mut c_void);
-    fn CGEventCreate(source: *const c_void) -> *const c_void;
-    fn CGEventGetLocation(event: *const c_void) -> super::CGPoint;
     fn CGCursorIsVisible() -> bool;
 }

@@ -2142,7 +2142,7 @@ pub(crate) async fn handle_command(
                     || state.backend.paused()
                     || state.backend.lock_screen_epoch().is_some())
             {
-                let status = json!({"type":"viewport","id":value["id"],"error":"请先解锁桌面并选择跟随窗口"});
+                let status = json!({"type":"viewport","id":value["id"],"error":"请先解锁桌面并选择适应窗口"});
                 return Ok(Some(Message::Text(status.to_string().into())));
             }
             let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);

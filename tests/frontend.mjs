@@ -458,13 +458,12 @@ test("initialization failures preserve server reasons while automatic retries co
 test("physical desktop cannot resize, monitor switches are encoded and virtual restores resize", async () => {
   const app = harness();
   const socket = app.ready();
-  app.nodes["auto-resolution"].checked = true;
   desktopReady(socket, "physical");
-  for (const id of ["width", "height", "apply-size", "auto-resolution"]) assert.equal(app.nodes[id].disabled, true);
+  for (const id of ["width", "height", "apply-size"]) assert.equal(app.nodes[id].disabled, true);
   app.nodes.viewport.clientWidth = 1600;
   app.nodes.viewport.clientHeight = 900;
   app.window.fire("resize");
-  app.nodes["auto-resolution"].fire("change");
+  app.nodes["mode-fit"].fire("click");
   app.nodes.resize.fire("submit");
   assert.equal(socket.sent.filter((command) => command.type === "resize").length, 0);
   app.nodes["mode-fit"].fire("click");
@@ -489,7 +488,7 @@ test("physical desktop cannot resize, monitor switches are encoded and virtual r
   virtual.open();
   desktopReady(virtual);
   assert.equal(app.nodes["monitor-controls"].hidden, true);
-  for (const id of ["width", "height", "apply-size", "auto-resolution"]) assert.equal(app.nodes[id].disabled, false);
+  for (const id of ["width", "height", "apply-size"]) assert.equal(app.nodes[id].disabled, false);
 });
 
 test("failed physical connection can return virtual without enabling unconfirmed input", () => {
@@ -952,18 +951,17 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
 test("fullscreen temporarily follows browser resolution after actual-size mode, including Escape exit", async () => {
   const app = harness();
   const socket = app.ready();
-  app.nodes["auto-resolution"].checked = true;
   app.nodes["mode-actual"].fire("click");
   await flush();
   app.nodes.viewport.clientWidth = 1920;
   app.nodes.viewport.clientHeight = 1080;
   app.nodes.fullscreen.fire("click");
   await flush();
-  assert.equal(app.nodes["auto-resolution"].checked, true);
+  assert.equal(app.nodes.fullscreen.attributes["aria-pressed"], "true");
   app.tick();
   assert.deepEqual(socket.sent.at(-1), { type: "resize", width: 1920, height: 1080 });
   await app.document.exitFullscreen();
-  assert.equal(app.nodes["auto-resolution"].checked, false);
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   assert.equal(app.nodes.viewport.classList.contains("fit"), false);
   assert.equal(app.timers.size, 0);
 });
@@ -1049,7 +1047,6 @@ test("automatic resolution follows viewport CSS pixels with debounce, even dimen
   const socket = app.ready();
   app.nodes.viewport.clientWidth = 1919;
   app.nodes.viewport.clientHeight = 1079;
-  app.nodes["auto-resolution"].checked = true;
   for (let count = 0; count < 10; count++) app.window.fire("resize");
   assert.equal(app.timers.size, 1);
   assert.equal(app.tick(), 250);
@@ -1058,10 +1055,12 @@ test("automatic resolution follows viewport CSS pixels with debounce, even dimen
   app.tick();
   assert.equal(socket.sent.filter((command) => command.type === "resize").length, 1);
   app.nodes["mode-actual"].fire("click");
-  assert.equal(app.nodes["auto-resolution"].checked, false);
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   app.window.fire("resize");
   assert.equal(app.timers.size, 0);
-  app.nodes["auto-resolution"].checked = true;
+  app.nodes["mode-fit"].fire("click");
+  assert.equal(app.tick(), 250);
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
   app.window.fire("resize");
   app.nodes.connection.fire("click");
   assert.equal(app.timers.size, 0);
@@ -1072,7 +1071,6 @@ test("PC follows native pixel density and changes density without a CSS viewport
   const socket = app.ready();
   socket.json({ type: "ready", width: 1280, height: 800, resize_scale: true, resize_scales: [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] });
   app.nodes.viewport.clientWidth = 1280; app.nodes.viewport.clientHeight = 800;
-  app.nodes["auto-resolution"].checked = true;
   app.window.fire("resize"); app.tick();
   assert.deepEqual(socket.sent.at(-1), { type: "resize", width: 2560, height: 1600, scale: 2 });
   app.window.devicePixelRatio = 1.25;
@@ -1089,7 +1087,6 @@ test("PC uses only negotiated scales and retains manual resolution opt-out", () 
   const socket = app.ready();
   socket.json({ type: "ready", width: 1280, height: 800, resize_scale: true });
   app.nodes.viewport.clientWidth = 1280; app.nodes.viewport.clientHeight = 800;
-  app.nodes["auto-resolution"].checked = true;
   app.window.fire("resize"); app.tick();
   assert.deepEqual(socket.sent.at(-1), { type: "resize", width: 1280, height: 800, scale: 1 });
   app.nodes["mode-actual"].fire("click");
@@ -1117,13 +1114,11 @@ test("PC fit does not stretch rounded encoder pixels even on a standard-density 
   const socket = app.ready();
   socket.json({ type: "ready", width: 1280, height: 720, resize_scale: true });
   app.nodes.viewport.clientWidth = 1919; app.nodes.viewport.clientHeight = 1079;
-  app.nodes["auto-resolution"].checked = true;
   app.window.fire("resize"); app.tick();
   socket.binary(jpeg(1)); app.decodes.at(-1).resolve(bitmap(1918, 1078)); await flush();
   assert.equal(app.nodes.viewport.classList.contains("native-pixel-fit"), true);
   assert.equal(app.nodes.desktop.style.values["--desktop-native-width"], "1918px");
-  app.nodes["auto-resolution"].checked = false;
-  app.nodes["auto-resolution"].fire("change");
+  app.nodes["mode-actual"].fire("click");
   assert.equal(app.nodes.viewport.classList.contains("native-pixel-fit"), false);
 });
 
@@ -1133,7 +1128,6 @@ for (const acknowledgeInitialResize of [false, true]) {
     const socket = app.ready();
     app.nodes.viewport.clientWidth = 640;
     app.nodes.viewport.clientHeight = 360;
-    app.nodes["auto-resolution"].checked = true;
     app.window.fire("resize");
     app.tick();
     if (acknowledgeInitialResize) {

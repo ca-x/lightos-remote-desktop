@@ -1056,6 +1056,8 @@ fn button(code: u32) -> Result<Button> {
 }
 impl Held {
     pub(super) fn release(&mut self, enigo: &mut Enigo) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        enigo.reset_pointer_target();
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         let mut result = Ok(());

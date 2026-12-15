@@ -196,8 +196,11 @@ export function createClient(options: ClientOptions = {}) {
   let frameAcknowledgements = false;
   let losslessAvailable = false;
   let losslessChain = Promise.resolve();
-  let windowMode = "fit";
-  let fullscreenAutoResolution: boolean | null = null;
+  // Fit drives both the presentation and the remote display. A manual
+  // resolution stays visible at window scale without issuing more resizes.
+  let windowMode: SessionView["mode"] = "fit";
+  let fullscreenFit = false;
+  const followsWindow = () => windowMode === "fit" || (fullscreenFit && !nativeViewport);
   let desktopFullscreen = false;
   let fullscreenFallback = false;
   let pictureRotated = false;
@@ -553,7 +556,7 @@ export function createClient(options: ClientOptions = {}) {
     if (mobileLandscape !== landscapeViewport()) {
       screenRotation.toggle();
     }
-    viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || windowMode === "fit");
+    viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || windowMode !== "actual");
     setToolsOpen(false);
     options.onLandscape?.(mobileLandscape);
     mobile.refreshLayout();
@@ -705,8 +708,8 @@ export function createClient(options: ClientOptions = {}) {
   function publishSessionView() {
     if (!options.onSessionView) return;
     const next: SessionView = {
-      mode: isDesktopFullscreen() || windowMode !== "actual" ? "fit" : "actual",
-      fullscreen: isDesktopFullscreen(), autoResolution: element("auto-resolution").checked,
+      mode: followsWindow() ? "fit" : windowMode,
+      fullscreen: isDesktopFullscreen(),
       strategy: strategyPreference, width: sourceWidth, height: sourceHeight,
       keyboardCaptured, remoteInput, version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
     };
@@ -725,9 +728,9 @@ export function createClient(options: ClientOptions = {}) {
   function updateCanvasDensity() {
     const ratio = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     canvas.style.setProperty("--desktop-native-width", `${sourceWidth / ratio}px`);
-    const matchedDensity = element("auto-resolution").checked && lastAutoResolution === `${sourceWidth}x${sourceHeight}@${ratio}`;
+    const matchedDensity = followsWindow() && lastAutoResolution === `${sourceWidth}x${sourceHeight}@${ratio}`;
     const view = viewerSize();
-    const follow = nativeViewport && element("auto-resolution").checked && lockScreenEpoch === null;
+    const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
     const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
     // Fit a close driver mode edge-to-edge so the taskbar and title bar
     // stay reachable. For a larger mismatch keep the aspect and let users
@@ -750,7 +753,7 @@ export function createClient(options: ClientOptions = {}) {
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
-    for (const id of ["width", "height", "apply-size", "auto-resolution"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
+    for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
     element("resize").setAttribute("title", translate(nativeViewport ? "临时调整本机桌面，断开后恢复" : resizeAvailable ? "调整虚拟桌面分辨率" : "物理桌面不支持更改显示器分辨率"));
     element("desktop-controls").hidden = desktopChoices.length === 0;
@@ -1168,7 +1171,7 @@ export function createClient(options: ClientOptions = {}) {
       desktopConfirmed = true;
       // Keep a manual opt-out across reconnects to the same desktop kind.
       const followsPhysical = desktopMode === "physical" && value.viewport === true;
-      if (nativeViewport !== followsPhysical) element("auto-resolution").checked = windowMode !== "actual";
+      if (nativeViewport !== followsPhysical && windowMode === "manual") windowMode = "fit";
       nativeViewport = followsPhysical;
       finishViewport();
       updateCanvasDensity();
@@ -2209,19 +2212,14 @@ export function createClient(options: ClientOptions = {}) {
         viewport.classList.toggle("fit", true);
         synchronizeFullscreen();
       } else {
-        windowMode = mode === "actual" ? "actual" : "fit";
+        const next = mode === "actual" || mode === "manual" ? mode : "fit";
+        if (next !== windowMode) lastAutoResolution = lastRequestedSize = null;
+        windowMode = next;
         fullscreenFallback = false;
         mobile?.setFullscreen(false);
         if (document.fullscreenElement) await document.exitFullscreen();
         synchronizeFullscreen();
-        if (windowMode === "actual") {
-          lastAutoResolution = null;
-          element("auto-resolution").checked = false;
-          restoreDisplay();
-          cancelTimer(autoResizeTimer);
-          autoResizeTimer = null;
-        }
-        viewport.classList.toggle("fit", mobileLandscape || windowMode === "fit");
+        if (windowMode === "actual") restoreDisplay();
       }
       canvas.focus({ preventScroll: true });
       if (mode === "fullscreen") await captureKeyboard();
@@ -2239,7 +2237,7 @@ export function createClient(options: ClientOptions = {}) {
     element("mode-fit").setAttribute("aria-pressed", String(mode === "fit"));
     element("mode-actual").setAttribute("aria-pressed", String(mode === "actual"));
     element("fullscreen").setAttribute("aria-pressed", String(mode === "fullscreen"));
-    setText("display-mode", mode === "actual" ? "原始大小 · 按设定分辨率 1:1 显示" : mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : "适应窗口");
+    setText("display-mode", mode === "actual" ? "原始大小 · 按设定分辨率 1:1 显示" : mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : mode === "manual" ? translate("当前桌面") + " · " + sourceWidth + " × " + sourceHeight : "适应窗口");
     for (const attribute of ["aria-label", "title", "data-tip"]) element("fullscreen").setAttribute(attribute, translate(mode === "fullscreen" ? "退出全屏" : "全屏"));
   }
   listen(element("mode-fit"), "click", () => { void displayMode("fit"); });
@@ -2262,7 +2260,7 @@ export function createClient(options: ClientOptions = {}) {
     return sent;
   }
   function viewportFailed(reason?: string) {
-    if (mobile?.isTouch() && lastAutoResolution && element("auto-resolution").checked) {
+    if (mobile?.isTouch() && lastAutoResolution && followsWindow()) {
       // Keep the current desktop usable. Retry only for a new size, not on
       // every layout notification from the same unsupported orientation.
       finishViewport();
@@ -2275,8 +2273,10 @@ export function createClient(options: ClientOptions = {}) {
       scheduleAutoResize();
       message([reason, translate("系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面")].filter(Boolean).join(" · "));
     } else {
+      if (windowMode === "fit") windowMode = "manual";
       restoreDisplay();
-      message(reason || translate("无法调整桌面，已停止跟随窗口"));
+      updateDisplayMode();
+      message(reason || translate("无法调整桌面，已请求恢复原分辨率"));
     }
   }
   function restoreDisplay() {
@@ -2284,20 +2284,22 @@ export function createClient(options: ClientOptions = {}) {
     lastAutoResolution = lastRequestedSize = null;
     finishViewport();
     ++viewportRequest;
-    element("auto-resolution").checked = false;
     release();
     send({type:"restore_display"});
     updateCanvasDensity();
     publishSessionView();
   }
-  listen(element("restore-display"), "click", restoreDisplay);
+  listen(element("restore-display"), "click", () => { void displayMode("actual"); });
   function scheduleAutoResize() {
     cancelTimer(autoResizeTimer);
     autoResizeTimer = null;
-    if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportTimeout !== null || mobile?.keyboardActive() || !element("auto-resolution").checked) return;
+    const measurable = () => ready && resizeAvailable && !desktopPaused && lockScreenEpoch === null &&
+      viewportTimeout === null && !mobile?.keyboardActive() && followsWindow() &&
+      !document.hidden && viewport.clientWidth > 0 && viewport.clientHeight > 0;
+    if (!measurable()) return;
     autoResizeTimer = setTimeout(() => {
       autoResizeTimer = null;
-      if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportTimeout !== null || mobile?.keyboardActive() || !element("auto-resolution").checked || document.hidden || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
+      if (!measurable()) return;
       const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
       if (viewWidth <= 0 || viewHeight <= 0) return;
       const scaled = resizeScaleAvailable;
@@ -2320,7 +2322,7 @@ export function createClient(options: ClientOptions = {}) {
         updateCanvasDensity();
         element("width").value = String(width);
         element("height").value = String(height);
-        message(`跟随窗口：${width} × ${height}`);
+        message(`适应窗口：${width} × ${height}`);
       }
     }, nativeViewport ? 500 : 250);
   }
@@ -2330,16 +2332,6 @@ export function createClient(options: ClientOptions = {}) {
     if (query) listen(query, "change", () => { updateCanvasDensity(); scheduleAutoResize(); scheduleVideoScale(); watchPixelRatio(); }, { once: true });
   }
   watchPixelRatio();
-  listen(element("auto-resolution"), "change", () => {
-    lastAutoResolution = lastRequestedSize = null;
-    if (!element("auto-resolution").checked) restoreDisplay();
-    else if (nativeViewport && windowMode === "actual") {
-      windowMode = "fit";
-      viewport.classList.toggle("fit", true);
-      updateDisplayMode();
-    }
-    updateCanvasDensity(); scheduleAutoResize(); publishSessionView();
-  });
   const viewportObserver = window.ResizeObserver ? new window.ResizeObserver(() => {
     scheduleAutoResize(); scheduleVideoScale();
   }) : null;
@@ -2353,19 +2345,12 @@ export function createClient(options: ClientOptions = {}) {
     desktopFullscreen = fullscreen;
     if (entering && mobile?.isTouch()) release();
     mobile?.setFullscreen(fullscreen);
-    updateCanvasDensity();
-    if (fullscreen) {
-      if (fullscreenAutoResolution === null) {
-        fullscreenAutoResolution = element("auto-resolution").checked;
-        if (resizeAvailable && !nativeViewport) element("auto-resolution").checked = true;
-      }
-    } else if (fullscreenAutoResolution !== null) {
-      if (!nativeViewport) element("auto-resolution").checked = fullscreenAutoResolution;
-      fullscreenAutoResolution = null;
-    }
+    // Virtual desktops can temporarily match fullscreen while preserving
+    // the selected window mode for Escape. Never override a physical opt-out.
+    if (entering || !fullscreen) fullscreenFit = fullscreen && !nativeViewport;
     if (!fullscreen) { if (!mobileLandscape) screenRotation.reset(); release(); unlockKeyboard(); }
     updateDisplayMode();
-    viewport.classList.toggle("fit", mobileLandscape || fullscreen || windowMode === "fit");
+    viewport.classList.toggle("fit", mobileLandscape || fullscreen || windowMode !== "actual");
     scheduleAutoResize();
     if (entering) {
       keyboardCaptureWanted = true;
@@ -2446,8 +2431,9 @@ export function createClient(options: ClientOptions = {}) {
       return;
     }
     release();
-    element("auto-resolution").checked = false;
-    updateCanvasDensity();
+    if (windowMode === "fit") windowMode = "manual";
+    fullscreenFit = false;
+    updateDisplayMode();
     cancelTimer(autoResizeTimer);
     autoResizeTimer = null;
     lastRequestedSize = null;

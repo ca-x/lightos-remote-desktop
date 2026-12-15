@@ -35,9 +35,8 @@ export type ToolbarEdge = "left" | "right" | "top" | "bottom";
 export type ToolbarDirection = "left" | "right";
 
 export interface SessionView {
-  mode: "fit" | "actual";
+  mode: "fit" | "actual" | "manual";
   fullscreen: boolean;
-  autoResolution: boolean;
   strategy: "auto" | "low_latency" | "smooth" | "quality_first";
   width: number;
   height: number;
@@ -74,7 +73,6 @@ export interface Elements {
   text: HTMLTextAreaElement;
   width: HTMLInputElement;
   height: HTMLInputElement;
-  "auto-resolution": HTMLInputElement;
   "restore-display": HTMLButtonElement;
   "video-codec": HTMLSelectElement;
   "stream-strategy": HTMLSelectElement;
