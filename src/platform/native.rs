@@ -1011,16 +1011,17 @@ impl Held {
                 }
             }
             InputCommand::Text { text } => {
+                // IMEs already resolved the layout and modifiers. Mapping their
+                // committed text back to physical keys can turn it into "a".
                 for character in text.chars() {
                     if !active() {
                         break;
                     }
-                    let key = match character {
-                        '\n' | '\r' => enigo::Key::Return,
-                        '\t' => enigo::Key::Tab,
-                        c => enigo::Key::Unicode(c),
-                    };
-                    enigo.key(key, Direction::Click)?;
+                    match character {
+                        '\n' | '\r' => enigo.key(enigo::Key::Return, Direction::Click)?,
+                        '\t' => enigo.key(enigo::Key::Tab, Direction::Click)?,
+                        c => enigo.text(c.encode_utf8(&mut [0; 4]))?,
+                    }
                 }
             }
             InputCommand::Release | InputCommand::ReleaseSync { .. } => self.release(enigo)?,

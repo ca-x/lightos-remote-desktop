@@ -44,3 +44,19 @@ PC 与移动端在页面内拦截浏览器捏合、Ctrl/Command 加滚轮以及�
 
 
 手机系统键盘确认的文本保持 Unicode 字符身份，包含英文、数字、空格和标点，避免远端 Rime 把这些确认文字重新当作拼音按键收集。屏幕全键盘的普通按键仍按物理键处理，继续支持远端输入法候选与 Ctrl＋空格切换。
+
+### PC 与手机键盘回归
+
+手机系统键盘已经确认的内容在 macOS 和 Windows 上通过系统 Unicode 文本接口输入。PC 物理键、屏幕全键盘的普通键和组合键继续使用远端键盘布局。回车与制表符保留原有按键行为。
+
+在隔离、已解锁的测试桌面执行下列检查。测试使用当前构建的被控端，临时口令只用于本机回环连接。需要屏幕采集和输入权限、Node.js 24，以及 macOS 上的 Chrome 与 Swift 或 Windows 上的 Edge 与带 Tk 的 Python 3。Playwright 仅用于开发测试。
+
+```sh
+npm install --no-save --package-lock=false playwright-core@1.52.0
+cargo build --locked --features bundled-jpeg --bin lightos-remoted
+node --test spec-tests/keyboard.cjs
+```
+
+测试经过实际网页、WebSocket 和独立编辑窗口。请勿在运行时操作桌面。PC 先输入 73 并退格，移动浏览器输入 `bcQ!`，组合中的拼音不应提前出现在远端。确认「手机」后输入空格和 9，再回到 PC 输入 4，最终内容应恰为 `7bcQ!手机 94`。失焦或未收到预期文字会导致测试失败。
+
+移动浏览器使用触屏仿真。发布前需另用真实 PC 和 iOS、Android 手机分别连接 macOS、Windows、Linux，打开远端中文输入法复测上述步骤，确认各字符只出现一次、没有变成 `a`。再切换中英文输入法、连续使用快捷键、断开重连，检查后续文字正确且无残留修饰键。按控制端和被控端分别记录结果。
