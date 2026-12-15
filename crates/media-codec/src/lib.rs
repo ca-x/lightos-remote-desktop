@@ -85,6 +85,11 @@ pub struct CodecCapability {
 }
 
 pub trait VideoEncoder: Send {
+    /// Request a random access frame without losing rate control or the GPU
+    /// context. Return false if the caller must reopen the encoder instead.
+    fn request_keyframe(&mut self) -> bool {
+        false
+    }
     fn accepts_native(&self) -> bool {
         false
     }

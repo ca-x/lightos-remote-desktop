@@ -33,7 +33,9 @@ pub(super) fn open(
         } else {
             None
         },
-        qp: 18..=51,
+        // VA-API starts rate control at the midpoint of these bounds. Avoid
+        // a coarse first frame after a bitrate change, especially on text.
+        qp: 16..=44,
         color: Color::BT709,
     })?;
     Ok(Box::new(move |pixels, bps, key| {

@@ -168,14 +168,31 @@ impl AdaptiveRate {
                 self.reduce_fps(now, true);
                 return;
             }
+            // Once the automatic budget has fallen to 60%, trade frames
+            // before sacrificing more text detail. A very slow connection
+            // can still use the full range at minimum FPS or during a stall.
+            let floor =
+                if self.strategy == SchedulingStrategy::Auto && self.target.fps > self.min_fps() {
+                    60
+                } else {
+                    20
+                };
             if self.bad >= 2
                 && self.quality_scalable()
-                && self.target.quality_percent > 20
+                && self.target.quality_percent > floor
                 && self
                     .last_quality_cut
                     .is_none_or(|at| now.saturating_duration_since(at) >= QUALITY_COOLDOWN)
             {
-                self.target.quality_percent = (self.target.quality_percent * 3 / 4).max(20);
+                // Avoid large visible quality steps on a short queue spike.
+                // Keep aggressive braking for sustained stalls and low latency.
+                let percent = if self.strategy == SchedulingStrategy::Auto {
+                    85
+                } else {
+                    75
+                };
+                self.target.quality_percent =
+                    (self.target.quality_percent * percent / 100).max(floor);
                 self.last_quality_cut = Some(now);
                 self.bad = 0;
                 self.changed(now, "encoder_budget");
@@ -206,7 +223,13 @@ impl AdaptiveRate {
                 .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
         {
             let before = self.target;
-            self.target.quality_percent = (self.target.quality_percent + 10).min(100);
+            if self.strategy != SchedulingStrategy::Auto
+                || self
+                    .last_quality_cut
+                    .is_none_or(|at| now.saturating_duration_since(at) >= QUALITY_COOLDOWN)
+            {
+                self.target.quality_percent = (self.target.quality_percent + 10).min(100);
+            }
             let gradual = (self.target.fps + self.target.fps.div_ceil(10).max(1)).min(self.cap);
             self.target.fps = if self.good >= 4 && self.sustained_fps > gradual {
                 self.restored_at = Some(now);

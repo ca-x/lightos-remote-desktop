@@ -1,5 +1,6 @@
 //! Shared native host runtime. OS providers own capture/session APIs; enigo and
 //! arboard own native input and clipboard integration.
+use super::viewport::{Lease, Mailbox, Request};
 use super::*;
 use crate::backend::{BackendAvailability, Frame, InputCommand, MAX_CLIPBOARD_BYTES};
 use anyhow::{Context, bail};
@@ -37,31 +38,44 @@ impl SessionLifecycle for NativeSession {
         false
     }
 }
-struct NativeDisplays(Arc<dyn NativePlatform>);
+struct NativeDisplays(Arc<dyn NativePlatform>, Option<Arc<Mailbox>>);
 impl DisplayController for NativeDisplays {
     fn outputs(&self) -> Result<Vec<DisplayOutput>> {
         self.0.displays()
     }
     fn capabilities(&self) -> BoxFuture<'_, DisplayCapabilities> {
         Box::pin(async {
-            DisplayCapabilities::unavailable(
-                "physical desktop resolution is controlled by the local user",
-            )
+            DisplayCapabilities {
+                resize: self.1.is_some(),
+                resize_scale: self.1.is_some() && cfg!(target_os = "macos"),
+                reason: None,
+            }
         })
+    }
+    fn restore(&self) {
+        if let Some(mailbox) = &self.1 {
+            mailbox.restore();
+        }
     }
     fn resize<'a>(
         &'a self,
         _: Option<&'a str>,
-        _: DisplayMode,
+        mode: DisplayMode,
         _: u32,
     ) -> BoxFuture<'a, Result<DisplayMode>> {
-        Box::pin(async { bail!("resize requires an owned virtual desktop") })
+        Box::pin(async move {
+            self.1
+                .as_ref()
+                .context("desktop is not connected")?
+                .resize(mode)
+                .await
+        })
     }
 }
 
 impl HostPlatform for NativeHost {
     fn physical_displays(&self, _: &Config) -> Result<Arc<dyn DisplayController>> {
-        Ok(Arc::new(NativeDisplays(self.platform.clone())))
+        Ok(Arc::new(NativeDisplays(self.platform.clone(), None)))
     }
     fn physical_key(&self, _: &Config) -> Result<String> {
         self.platform.session_key()
@@ -107,7 +121,6 @@ impl HostPlatform for NativeHost {
             .platform
             .session_surface(&key)?
             .context("desktop is locked or unavailable")?;
-        let output = super::extended::select(self.platform.as_ref(), output, surface, &cancelled)?;
         let outputs = self.platform.displays()?;
         let selected = match (surface, output.as_deref()) {
             (NativeSurface::Desktop, Some(name)) => outputs.iter().find(|o| o.name == name),
@@ -123,8 +136,11 @@ impl HostPlatform for NativeHost {
             cancelled,
         )?);
         Ok(HostSession {
+            displays: Arc::new(NativeDisplays(
+                self.platform.clone(),
+                Some(backend.shared.viewport.clone()),
+            )),
             backend,
-            displays: Arc::new(NativeDisplays(self.platform.clone())),
             lifecycle: Box::new(NativeSession {
                 platform: self.platform.clone(),
                 key,
@@ -145,6 +161,8 @@ struct Shared {
     cursors: watch::Sender<Option<Arc<crate::backend::CursorFrame>>>,
     output: Mutex<DisplayOutput>,
     publish_gate: Mutex<()>,
+    viewport: Arc<Mailbox>,
+    typing: AtomicBool,
 }
 impl Shared {
     fn pause(&self) {
@@ -152,6 +170,7 @@ impl Shared {
         if !self.paused.swap(true, Ordering::AcqRel) {
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
+        self.typing.store(false, Ordering::Release);
         self.frames.send_replace(None);
         self.cursors.send_replace(None);
     }
@@ -160,6 +179,7 @@ impl Shared {
         self.stopped.store(true, Ordering::Release);
         self.paused.store(true, Ordering::Release);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.typing.store(false, Ordering::Release);
         self.frames.send_replace(None);
         self.cursors.send_replace(None);
     }
@@ -228,6 +248,8 @@ impl NativeBackend {
             cursors,
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
+            viewport: Arc::default(),
+            typing: AtomicBool::new(false),
         });
         let (input, receive) = mpsc::channel(64);
         let (ready, started) = std::sync::mpsc::sync_channel(2);
@@ -266,7 +288,20 @@ impl NativeBackend {
                                 && cursor_state.epoch.load(Ordering::Acquire) == epoch
                             {
                                 cursor_state.cursors.send_if_modified(|latest| {
-                                    let next = frame.ok().flatten().map(Arc::new);
+                                    let mut next = frame.ok().flatten();
+                                    // AppKit hides the pointer while typing. Keep rendering the
+                                    // last real shape until the next pointer event, scoped to
+                                    // this capture epoch and never across lock or display changes.
+                                    if cfg!(target_os = "macos")
+                                        && cursor_state.typing.load(Ordering::Acquire)
+                                    {
+                                        if let Some(frame) = next.as_mut() {
+                                            frame.visible = true;
+                                        } else if latest.is_some() {
+                                            return false;
+                                        }
+                                    }
+                                    let next = next.map(Arc::new);
                                     if *latest == next {
                                         return false;
                                     }
@@ -589,6 +624,9 @@ fn run_capture(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let mut target = selected.clone();
+    let mut lease = Lease::default();
+    let mut pending: Option<tokio::sync::oneshot::Sender<Result<DisplayMode>>> = None;
     let mut last_check = None;
     let mut capture_surface = None;
     let mut surface_started = Instant::now();
@@ -596,7 +634,50 @@ fn run_capture(
     let mut stream_produced_frame = false;
     let mut last_frame = Instant::now();
     while keep_running(shared, cancelled) {
-        let Some(surface) = platform.session_surface(key)? else {
+        let current_surface = platform.session_surface(key)?;
+        let mut request = shared.viewport.take();
+        if current_surface != Some(NativeSurface::Desktop) {
+            if let Some(Request::Resize(_, reply)) = request.take() {
+                let _ = reply.send(Err(anyhow::anyhow!("请先解锁当前桌面")));
+            }
+            if lease.active() {
+                request = Some(Request::Restore);
+            }
+        }
+        if pending
+            .as_ref()
+            .is_some_and(|r| r.is_closed() || surface_started.elapsed() > Duration::from_secs(4))
+        {
+            request = Some(Request::Restore);
+        }
+        if let Some(change) = request {
+            let reset = matches!(&change, Request::Restore);
+            if !reset || lease.active() {
+                shared.pause();
+                capture.take();
+                pending.take();
+                target = selected.clone();
+                if let Request::Resize(mode, reply) = change {
+                    let result = lease.apply(&selected.name, mode);
+                    match result {
+                        Ok(name) => {
+                            target.name = name;
+                            pending = Some(reply);
+                        }
+                        Err(err) => {
+                            lease.restore()?;
+                            let _ = reply.send(Err(err));
+                        }
+                    }
+                } else {
+                    lease.restore()?;
+                }
+                surface_started = Instant::now();
+                last_check = None;
+                continue;
+            }
+        }
+        let Some(surface) = current_surface else {
             shared.pause();
             capture.take();
             capture_surface = None;
@@ -625,6 +706,7 @@ fn run_capture(
             continue;
         }
         let may_retry = surface == NativeSurface::LockScreen
+            || pending.is_some()
             || surface_started.elapsed() < Duration::from_secs(4);
         if last_check.is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(500)) {
             let old = shared
@@ -632,7 +714,7 @@ fn run_capture(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let current = match platform.display_for_surface(&selected, surface) {
+            let current = match platform.display_for_surface(&target, surface) {
                 Ok(output) => output,
                 Err(_) if may_retry => {
                     shared.pause();
@@ -715,6 +797,14 @@ fn run_capture(
             validate_frame(&frame)?;
             frame.cursor_embedded = false;
             if shared.publish(frame, epoch, surface) {
+                if let Some(reply) = pending.take() {
+                    let output = shared.output.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = reply.send(Ok(DisplayMode {
+                        width: output.width,
+                        height: output.height,
+                        scale: output.scale,
+                    }));
+                }
                 #[cfg(windows)]
                 {
                     stream_produced_frame = true;
@@ -835,6 +925,17 @@ fn run_input(
                         .session_surface(key)
                         .is_ok_and(|current| current == surface)
             };
+            if cfg!(target_os = "macos") && !locked && active() {
+                match &command {
+                    InputCommand::Key { pressed: true, .. }
+                    | InputCommand::Text { .. }
+                    | InputCommand::Chord { .. } => shared.typing.store(true, Ordering::Release),
+                    InputCommand::Move { .. }
+                    | InputCommand::Button { .. }
+                    | InputCommand::Scroll { .. } => shared.typing.store(false, Ordering::Release),
+                    _ => {}
+                }
+            }
             let result = if !active()
                 || (locked
                     && matches!(&command, InputCommand::Text { .. })
@@ -1198,6 +1299,8 @@ mod tests {
             cursors: watch::channel(None).0,
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
+            viewport: Arc::default(),
+            typing: AtomicBool::new(false),
         });
         let backend = NativeBackend {
             platform: Arc::new(TestPlatform {

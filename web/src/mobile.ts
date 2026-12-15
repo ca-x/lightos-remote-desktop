@@ -72,7 +72,6 @@ interface MobileOptions {
     gesture: (from: { x: number; y: number }, to: { x: number; y: number }, ratio: number) => void;
   };
   hardwareKey?: (event: KeyboardEvent) => boolean;
-  hardwareInput?: (event: InputEvent) => boolean;
   composition?: () => void;
   paste?: (event: ClipboardEvent) => void;
 }
@@ -169,7 +168,7 @@ export function createMobileControls(options: MobileOptions) {
     viewport.classList.toggle("mobile-landscape", landscape);
     viewport.classList.toggle("touch-desktop", touch);
     viewport.classList.toggle("mobile-fullscreen", touch && fullscreen);
-    viewport.classList.toggle("software-keyboard-open", focused() || closingTimer !== null);
+    viewport.classList.toggle("software-keyboard-open", touch && (focused() || closingTimer !== null));
     // Portrait uses the dock as the entry point for the floating tools.
     if (floating) {
       floating.tabIndex = touch && !landscape ? -1 : 0;
@@ -229,7 +228,7 @@ export function createMobileControls(options: MobileOptions) {
     viewport.style.setProperty("--dock-top", `${bounds.top}px`);
     viewport.style.setProperty("--visible-height", `${bounds.height}px`);
     viewport.style.setProperty("--keyboard-inset", `${inset}px`);
-    viewport.classList.toggle("software-keyboard-open", focused() || closingTimer !== null);
+    viewport.classList.toggle("software-keyboard-open", touch && (focused() || closingTimer !== null));
     const keyboardVisible = inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
     viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
@@ -429,14 +428,12 @@ export function createMobileControls(options: MobileOptions) {
   });
   listen(input, "beforeinput", (event: InputEvent) => {
     if (composing || event.isComposing || !event.cancelable) return;
-    if (options.hardwareInput?.(event)) { event.preventDefault(); resetField(); return; }
     if (physicalInput) { event.preventDefault(); physicalInput = false; resetField(); return; }
     const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
     if (code) { event.preventDefault(); key(code); resetField(); }
   });
   listen(input, "input", (event: InputEvent) => {
     if (composing || event.isComposing) return;
-    if (options.hardwareInput?.(event)) { resetField(); return; }
     const value = input.value.startsWith(SENTINEL) ? input.value.slice(1) : input.value;
     const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
     if (physicalInput) physicalInput = false;
@@ -446,7 +443,7 @@ export function createMobileControls(options: MobileOptions) {
     resetField();
   });
   listen(input, "keydown", (event: KeyboardEvent) => {
-    if (event.isComposing || composing || event.keyCode === 229) return;
+    if (event.isComposing || composing || event.keyCode === 229) { physicalInput = false; return; }
     committed = "";
     if (!touch && options.hardwareKey) { physicalInput = options.hardwareKey(event); return; }
     const code = event.code || ({ Enter: "Enter", Backspace: "Backspace", Delete: "Delete", Tab: "Tab", Escape: "Escape" } as Record<string, string>)[event.key];

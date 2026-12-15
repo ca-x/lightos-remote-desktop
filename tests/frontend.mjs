@@ -648,7 +648,7 @@ test("toolbar tap opens without moving, cancelled drag restores location and rel
   assert.equal(handle.hasPointerCapture(2), false);
 });
 
-test("fullscreen requests all available keys and emergency escape releases capture", async () => {
+test("fullscreen reserves shortcuts without taking the local input method and emergency escape releases capture", async () => {
   const app = harness();
   const requests = [];
   let unlocks = 0;
@@ -657,7 +657,7 @@ test("fullscreen requests all available keys and emergency escape releases captu
   app.nodes.fullscreen.fire("click");
   await flush();
   assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0], [], "Keyboard Lock with no key list requests all available keys");
+  assert.deepEqual(Array.from(requests[0][0]), ["Escape", "Tab", "F1", "F3", "F5", "F11", "F12"]);
   assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "true");
   app.fireKey("Escape", { ctrlKey: true, altKey: true, shiftKey: true });
   assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "false");
@@ -737,6 +737,7 @@ test("desktop capture sends Super+Enter and Ctrl+V as physical remote chords", a
   const app = harness();
   app.navigator.keyboard = { lock: async () => {}, unlock() {} };
   const socket = app.ready();
+  app.run("client.setRemoteInput(true)");
   app.nodes["keyboard-capture"].fire("click");
   await flush();
   socket.sent.length = 0;
@@ -1376,13 +1377,13 @@ test("mobile keyboard commits printable text and IME input without duplicating p
   assert.equal(socket.sent.some(c => c.code === 49), false, "initial IME key must not leak remotely");
 });
 
-test("desktop canvas retains physical keyboard focus when physical setup finishes", () => {
+test("desktop focuses the local input method when physical setup finishes", () => {
   const app=harness();app.nodes.desktop.focus();
   const socket=app.ready();
   socket.json({type:'ready',desktop:'physical',width:1280,height:720,resize:false});
-  assert.equal(app.document.activeElement,app.nodes.desktop);
+  assert.equal(app.document.activeElement,app.nodes["mobile-input"]);
   app.nodes.desktop.fire('pointerdown',{button:0,pointerId:1,clientX:50,clientY:50});
-  assert.equal(app.document.activeElement,app.nodes.desktop);
+  assert.equal(app.document.activeElement,app.nodes["mobile-input"]);
 });
 
 test("repeated shortcut sender uses atomic chords and restores desktop keyboard focus", () => {

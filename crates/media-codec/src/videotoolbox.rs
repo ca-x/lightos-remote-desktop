@@ -101,6 +101,10 @@ impl Drop for VideoToolbox {
     }
 }
 impl VideoEncoder for VideoToolbox {
+    fn request_keyframe(&mut self) -> bool {
+        self.key = true;
+        true
+    }
     fn dimensions(&self) -> (u32, u32) {
         (self.settings.width, self.settings.height)
     }

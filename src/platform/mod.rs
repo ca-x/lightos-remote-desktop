@@ -11,20 +11,14 @@ use crate::{
     config::Config,
 };
 
-#[cfg(any(windows, target_os = "macos"))]
-pub mod extended;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod native;
-pub fn extension_status() -> serde_json::Value {
-    #[cfg(any(windows, target_os = "macos"))]
-    return extended::info();
-    #[cfg(not(any(windows, target_os = "macos")))]
-    serde_json::Value::Null
-}
+#[cfg(any(windows, target_os = "macos"))]
+mod viewport;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

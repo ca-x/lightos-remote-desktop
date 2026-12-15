@@ -9,13 +9,17 @@ use worker_protocol::EncoderDevice;
 mod linux;
 #[cfg(windows)]
 mod mf;
+mod nv12;
+use nv12::convert;
 
 struct Request {
+    force_key: bool,
     rgba: Arc<[u8]>,
     rate: EncoderRate,
     reply: oneshot::Sender<Result<EncodedFrame>>,
 }
 struct Native {
+    force_key: bool,
     queue: mpsc::SyncSender<Request>,
     settings: EncoderSettings,
     rate: EncoderRate,
@@ -68,7 +72,8 @@ pub fn open(
                         driver = Some(native);
                     }
                     convert(&req.rgba, &mut nv12, width as usize, height as usize);
-                    let data = driver.as_mut().unwrap()(&nv12, req.rate.bitrate_bps, first)?;
+                    let force_key = first || req.force_key;
+                    let data = driver.as_mut().unwrap()(&nv12, req.rate.bitrate_bps, force_key)?;
                     ensure!(
                         data.len() <= 16 * 1024 * 1024 && !data.is_empty(),
                         "invalid hardware output"
@@ -78,7 +83,7 @@ pub fn open(
                     } else {
                         h264_packet_info(&data)
                     };
-                    ensure!(!first || key, "missing initial random access frame");
+                    ensure!(!force_key || key, "missing requested random access frame");
                     Ok(EncodedFrame { data, key, codec })
                 })();
                 let failed = result.is_err();
@@ -88,12 +93,17 @@ pub fn open(
             }
         })?;
     Ok(Box::new(Native {
+        force_key: false,
         queue: tx,
         settings,
         rate,
     }))
 }
 impl VideoEncoder for Native {
+    fn request_keyframe(&mut self) -> bool {
+        self.force_key = true;
+        true
+    }
     fn dimensions(&self) -> (u32, u32) {
         (self.settings.width, self.settings.height)
     }
@@ -112,6 +122,7 @@ impl VideoEncoder for Native {
             if self
                 .queue
                 .try_send(Request {
+                    force_key: std::mem::take(&mut self.force_key),
                     rgba,
                     rate: self.rate,
                     reply,
@@ -125,28 +136,6 @@ impl VideoEncoder for Native {
                 .context("GPU frame timeout")?
                 .context("driver exited")?
         })
-    }
-}
-
-// BT.709 studio range. Average all four pixels before 4:2:0 subsampling.
-fn convert(rgba: &[u8], nv12: &mut [u8], width: usize, height: usize) {
-    let (y, uv) = nv12.split_at_mut(width * height);
-    for row in (0..height).step_by(2) {
-        for col in (0..width).step_by(2) {
-            let i = row * width + col;
-            let (mut r, mut g, mut b) = (0, 0, 0);
-            for p in [i, i + 1, i + width, i + width + 1] {
-                let src = &rgba[4 * p..4 * p + 3];
-                let (a, c, d) = (src[0] as i32, src[1] as i32, src[2] as i32);
-                y[p] = (16 + ((47 * a + 157 * c + 16 * d + 128) >> 8)) as u8;
-                r += a;
-                g += c;
-                b += d;
-            }
-            let j = row / 2 * width + col;
-            uv[j] = (128 + ((-26 * r - 87 * g + 113 * b + 512) >> 10)) as u8;
-            uv[j + 1] = (128 + ((112 * r - 102 * g - 10 * b + 512) >> 10)) as u8;
-        }
     }
 }
 

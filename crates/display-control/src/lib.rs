@@ -99,6 +99,9 @@ impl DisplayCapabilities {
 }
 
 pub trait DisplayController: Send + Sync {
+    /// Reset a temporary mode when the controlling connection ends.
+    /// Independent sessions retain their resolution across reconnects.
+    fn restore(&self) {}
     /// Blocking, bounded query; callers on an async executor should use spawn_blocking.
     fn outputs(&self) -> Result<Vec<DisplayOutput>>;
     /// Read-only probe against this session, never against ambient desktop variables.

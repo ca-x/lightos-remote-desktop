@@ -296,8 +296,9 @@ function Workspace() {
                 <Menubar.CheckboxItem className="session-menu-item" checked={view.autoResolution} onSelect={(event) => event.preventDefault()} onCheckedChange={(checked) => {
                   const node = document.getElementById("auto-resolution") as HTMLInputElement;
                   node.checked = checked === true; node.dispatchEvent(new Event("change", { bubbles: true }));
-                }}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{t("autoResolution")}</Menubar.CheckboxItem>
+                }}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</Menubar.CheckboxItem>
                 <Menubar.Separator className="session-menu-separator" />
+                {controls.desktopMode === "physical" && <Menubar.Item className="session-menu-item" onSelect={() => invoke("restore-display")}>{t("restoreDisplay")}</Menubar.Item>}
                 {["1280×720", "1600×900", "1920×1080", "2560×1440"].map((size) => <Menubar.Item className="session-menu-item" key={size} onSelect={() => {
                   const [width, height] = size.split("×");
                   (document.getElementById("width") as HTMLInputElement).value = width;
@@ -318,15 +319,14 @@ function Workspace() {
                 </Menubar.RadioGroup>
               </Submenu></>}
               {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={!controls.ready || controls.switchingDesktop}>
-                <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{controls.extension?.name === output.name ? t("sharedDisplay") : output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>
-                {controls.extension && !controls.extension.name && <Menubar.Item className="session-menu-item" disabled={!controls.extension.available} onSelect={() => choose("monitor-source", "lzc-extended")}>
-                  {controls.extension.available ? t("createDisplay") : translateClient(controls.extension.reason)}
-                </Menubar.Item>}
-                {controls.extension?.owned && <Menubar.Item className="session-menu-item" onSelect={() => choose("monitor-source","lzc-release-extended")}>{t("releaseDisplay")}</Menubar.Item>}
+                <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>
               </Submenu>}
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(0)}>{t("moreDisplaySettings")}<SlidersHorizontal className="menu-trailing" size={15} aria-hidden="true" /></Menubar.Item>
             </ToolMenu>
             <ToolMenu edge={edge} id="keyboard-toggle" label={t("keyboardMenu")} icon={mobile ? <Command size={18} aria-hidden="true" /> : <Keyboard size={18} aria-hidden="true" />}>
+              {!mobile && <Menubar.CheckboxItem className="session-menu-item" disabled={!controls.ready} checked={!!view.remoteInput} onCheckedChange={value => lifecycle.current?.setRemoteInput(value === true)}>
+                <span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{t("remoteInput")}
+              </Menubar.CheckboxItem>}
               {!mobile && <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("keyboard-capture")}>{t(view.keyboardCaptured ? "releaseCapture" : "capture")}</Menubar.Item>}
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("switch-input-method")}>{t("switchRemoteInput")}<span className="menu-trailing">Ctrl+Space</span></Menubar.Item>
               <Menubar.Separator className="session-menu-separator" />
@@ -407,7 +407,9 @@ function Workspace() {
             <div className="scroll-area settings-scroll-area"><TabPanels ref={settingsScroll} className="settings-content scroll-viewport" tabIndex={0}>
               <TabPanel unmount={false}>
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
-          <label className="fit-control"><input id="auto-resolution" type="checkbox" defaultChecked disabled={noResize} />{t("autoResolution")}</label>
+          <label className="fit-control"><input id="auto-resolution" type="checkbox" defaultChecked disabled={noResize} />{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</label>
+          {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("followHint")}</p>}
+          <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><Button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</Button></div>
           {!controls.resizeAvailable && <p>{t("physicalResize")}</p>}
           <form id="resize" className="resolution-grid" aria-label={t("resolution")}>
             <Field><Label>{t("width")}</Label><Input id="width" type="number" min="320" max="3840" step="1" defaultValue="1280" required disabled={noResize} /></Field>

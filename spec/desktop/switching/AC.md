@@ -78,21 +78,21 @@ Then 用户可以在同一连接中继续使用原有桌面会话，仍能看到
 When 被控设备在连接期间再次锁屏
 Then 当前连接显示系统锁屏界面，用户可再次输入密码解锁并继续原会话
 
-# 共享登录会话的虚拟扩展屏
-ID: SC-SHARED-EXTENDED-DISPLAY
+# 当前登录桌面跟随观看窗口
+ID: SC-SHARED-DESKTOP-FOLLOW-WINDOW
 Profile: draft
 Gate: required
-Given macOS 或 Windows 被控端已授权，具备可用的虚拟显示能力
-When 用户选择创建虚拟扩展屏
-Then 页面明确提示该屏与物理屏共享登录会话，用户可将窗口移入扩展屏
-And 远程画面只显示所选屏，四角点击、PC 键盘、移动端文本输入在目标窗口生效
-And 切回物理屏再重连后能继续使用扩展屏，主动结束时保留既有显示器
+Given macOS 或 Windows 被控端已授权，原桌面有正在使用的应用
+When 用户看到被控机同步调整的提示并开启跟随窗口，随后拖动窗口或切换横竖屏
+Then 当前桌面根据可用区域调整，页面显示实际尺寸，已有窗口与新启动的应用可直接操作
+And 四角点击、拖动、PC 键盘与移动端文本输入仍对准目标，弹出软键盘不会反复重设显示模式
+And 关闭跟随、锁屏、切换或断开时恢复原显示模式，不覆盖用户中途自行修改的配置
 
-# 扩展屏不可用
-ID: SC-EXTENDED-DISPLAY-UNAVAILABLE
+# 当前桌面不支持请求的模式
+ID: SC-SHARED-DESKTOP-MODE-UNAVAILABLE
 Profile: draft
 Gate: required
-Given 被控端缺少虚拟显示驱动、权限或系统能力
-When 用户查看可用显示器或尝试创建扩展屏
-Then 提示具体原因，保留原显示模式和可用的远程连接
-And 未经用户确认不安装驱动，目标消失后原输入不重定向到其他屏幕
+Given 系统无法提供请求的精确尺寸或方向
+When 用户开启跟随窗口或调整观看窗口
+Then 采用可用的接近模式并反馈实际尺寸，无法调整时说明原因并恢复原桌面
+And 不把用户送进空白扩展屏，不安装显示驱动

@@ -948,6 +948,15 @@ async fn stream_connection(
             }),
         )
     });
+    // The base physical backend can outlive a controller. Reset when this
+    // stream is cancelled too, including takeover during a pending resize.
+    struct RestoreDisplay(Arc<dyn DisplayController>);
+    impl Drop for RestoreDisplay {
+        fn drop(&mut self) {
+            self.0.restore();
+        }
+    }
+    let _restore = RestoreDisplay(state.displays.clone());
     let display_capabilities = state.displays.capabilities().await;
     let cursor_scope = state.cursor_hub.start(state.backend.clone());
     let clipboard_cancellation = cursor_scope.cancellation();
@@ -981,7 +990,7 @@ async fn stream_connection(
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"extension":crate::platform::extension_status(),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"viewport":state.desktop==DesktopMode::Physical && display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),
@@ -1058,9 +1067,14 @@ async fn stream_connection(
             () => {
                 if let Some(old)=rtc.take() {
                     let id=old.id;
+                    let was_live = old.live;
                     drop(old);
-                    reset_private_video!();
-                    selected_backend=if h264 {choose_h264_backend(backend_preference,&codec_capabilities,&excluded_backends)}else{None};
+                    // Until Ready the existing WebSocket encoder owns the stream.
+                    // A failed ICE probe must not restart its GOP or ACK window.
+                    if was_live {
+                        reset_private_video!();
+                        selected_backend=if h264 {choose_h264_backend(backend_preference,&codec_capabilities,&excluded_backends)}else{None};
+                    }
                     let stopped=Message::Text(json!({"type":"rtc_stopped","id":id}).to_string().into());
                     if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(stopped)).await,Ok(Ok(()))){break;}
                 }
@@ -1074,6 +1088,11 @@ async fn stream_connection(
                 observed_epoch = current_epoch;
             }
             let live = rtc.as_ref().is_some_and(|link| link.live);
+            let can_encode = if live {
+                rtc.as_ref().is_some_and(|link| link.writable)
+            } else {
+                !pacing.borrow().waiting()
+            };
             let hevc = live && rtc.as_ref().is_some_and(|link| link.hevc);
             let frame_deadline = if live {
                 rtc.as_ref().map(|link| link.deadline)
@@ -1088,7 +1107,7 @@ async fn stream_connection(
                 };
             let mut outgoing_epoch = None;
             let outgoing = tokio::select! {
-                changed = wait_for_video_frame(&mut frames, refresh_requested, frame_deadline), if state.codec_capabilities.initialized() && (live || !pacing.borrow().waiting() || state.backend.paused()) => {
+                changed = wait_for_video_frame(&mut frames, refresh_requested, frame_deadline), if state.codec_capabilities.initialized() && (can_encode || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A frame can win this select before the capability update.
                     // Select from the completed probe before encoding that frame.
@@ -1208,8 +1227,10 @@ async fn stream_connection(
                                         if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(msg)).await,Ok(Ok(()))){break;}
                                         discard_stale_frame!(frame_epoch);
                                     }
-                                    link.submit(encode_started,encoded.data,encoder_fps);
-                                    if link.refresh {encoder.take();}
+                                    if link.submit(encode_started,encoded.data,encoder_fps).is_err() {
+                                        // An encoded reference frame was lost before transmission.
+                                        encoder.take();
+                                    }
                                     continue;
                                 }
                                 if encoded.data.is_empty() {
@@ -1338,7 +1359,14 @@ async fn stream_connection(
                             tracing::info!(?backend,h265,"RTC media connected");
                             None
                         }
-                        rtc::Event::Key=>{link.refresh=true;encoder.take();None}
+                        rtc::Event::Writable=>{link.writable=true;None}
+                        rtc::Event::Key=>{
+                            link.refresh=true;
+                            if encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
+                                encoder.take();
+                            }
+                            None
+                        }
                         rtc::Event::Rate(bps)=>{link.budget=bps;None}
                         rtc::Event::Stop=>{stop_rtc!();None}
                     }
@@ -1415,9 +1443,14 @@ async fn stream_connection(
                                 match parse_video_bounds(&value) {
                                     Ok(bounds) => {
                                         if video_bounds != bounds {
-                                            if let Some(link)=rtc.as_mut(){link.refresh=true;}
                                             video_bounds = bounds;
-                                            pacing_tx.send_modify(FrameScheduler::reset);
+                                            // begin_frame resets pacing if the actual encoded
+                                            // dimensions changed. A new bound alone is not a resize.
+                                            if let Some(link)=rtc.as_mut().filter(|link|link.live) {
+                                                link.refresh=true;
+                                            } else {
+                                                pacing_tx.send_modify(FrameScheduler::frame_skipped);
+                                            }
                                         }
                                     }
                                     Err(error) => {
@@ -2100,7 +2133,18 @@ pub(crate) async fn handle_command(
             }
             result?;
         }
+        "restore_display" if state.desktop == DesktopMode::Physical => {
+            state.displays.restore();
+        }
         "resize" => {
+            if state.desktop == DesktopMode::Physical {
+                anyhow::ensure!(
+                    value["viewport"] == true
+                        && !state.backend.paused()
+                        && state.backend.lock_screen_epoch().is_none(),
+                    "请先解锁桌面并选择跟随窗口"
+                );
+            }
             let width = value.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
             let height = value.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
             let resolution = DisplayMode {
@@ -2113,10 +2157,23 @@ pub(crate) async fn handle_command(
                         .ok_or_else(|| anyhow::anyhow!("invalid desktop scale"))?,
                 },
             };
-            state
+            let result = state
                 .displays
                 .resize(state.output.as_deref(), resolution, state.config.fps)
-                .await?;
+                .await;
+            if state.desktop == DesktopMode::Physical {
+                let mut status = json!({"type":"viewport","id":value["id"]});
+                match result {
+                    Ok(actual) => {
+                        status["width"] = actual.width.into();
+                        status["height"] = actual.height.into();
+                        status["scale"] = actual.scale.into();
+                    }
+                    Err(error) => status["error"] = error.to_string().into(),
+                }
+                return Ok(Some(Message::Text(status.to_string().into())));
+            }
+            result?;
         }
         "video_flow" => anyhow::bail!("unsupported scheduling strategy"),
         "audio" => {

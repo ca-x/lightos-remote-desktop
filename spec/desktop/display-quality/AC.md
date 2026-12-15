@@ -20,7 +20,7 @@ And 关闭跟随后不自动覆盖用户的手动分辨率
 ID: SC-PC-PHYSICAL-NATIVE-PIXELS
 Profile: draft
 Gate: required
-Given PC 正以适应窗口模式查看 1920×1080 的物理桌面且设备像素比为 2
+Given 用户未启用跟随窗口，PC 正以适应窗口模式查看 1920×1080 的物理桌面且设备像素比为 2
 When 可用窗口为 1280×800 个 CSS 像素
 Then 显示区域为 1280×720 个 CSS 像素并保持原画面宽高比
 And 物理显示器分辨率及缩放不变

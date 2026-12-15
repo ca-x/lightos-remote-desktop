@@ -29,7 +29,6 @@ export interface ControlState {
   refreshingDesktops: boolean;
   choices: DesktopChoice[];
   outputs: DesktopOutput[];
-  extension?: { available: boolean; owned: boolean; name: string; reason: string };
 }
 
 export type ToolbarEdge = "left" | "right" | "top" | "bottom";
@@ -43,6 +42,7 @@ export interface SessionView {
   width: number;
   height: number;
   keyboardCaptured: boolean;
+  remoteInput?: boolean;
   version: string;
   output: string;
 }
@@ -75,6 +75,7 @@ export interface Elements {
   width: HTMLInputElement;
   height: HTMLInputElement;
   "auto-resolution": HTMLInputElement;
+  "restore-display": HTMLButtonElement;
   "video-codec": HTMLSelectElement;
   "stream-strategy": HTMLSelectElement;
   "shortcut-ctrl": HTMLInputElement;

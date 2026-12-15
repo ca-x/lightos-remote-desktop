@@ -11,6 +11,7 @@ use tokio::net::UdpSocket;
 pub(super) enum Event {
     Signal(serde_json::Value),
     Ready(EncoderBackend, bool),
+    Writable,
     Key,
     Rate(u64),
     Stop,
@@ -22,6 +23,7 @@ pub(super) struct Link {
     pub live: bool,
     pub hevc: bool,
     pub refresh: bool,
+    pub writable: bool,
     pub deadline: Instant,
     pub budget: u64,
     pub metadata: Option<(u32, u32, bool)>,
@@ -66,6 +68,7 @@ impl Link {
             live: false,
             hevc: false,
             refresh: true,
+            writable: false,
             deadline: Instant::now(),
             budget: 4_000_000,
             metadata: None,
@@ -85,7 +88,7 @@ impl Link {
             bitrate_bps: base.min(budget),
         }
     }
-    pub fn submit(&mut self, at: Instant, data: Vec<u8>, fps: u32) {
+    pub fn submit(&mut self, at: Instant, data: Vec<u8>, fps: u32) -> Result<(), ()> {
         let fps = fps.min(match self.budget {
             0..=500_000 => 8,
             500_001..=1_200_000 => 15,
@@ -93,7 +96,15 @@ impl Link {
             _ => 120,
         });
         self.deadline = at + Duration::from_secs_f64(1. / f64::from(fps));
-        self.refresh = data.is_empty() || self.video.try_send((at, data)).is_err();
+        // Skipping a raw frame for rate control preserves the reference chain.
+        // Only dropping a completed access unit requires a new keyframe.
+        self.refresh = true;
+        if !data.is_empty() {
+            self.video.try_send((at, data)).map_err(|_| ())?;
+            self.writable = false;
+            self.refresh = false;
+        }
+        Ok(())
     }
 }
 struct Transport {
@@ -230,6 +241,7 @@ impl Transport {
         let mut opus = [0; 3840];
         let mut samples = 0u64;
         let mut connected = false;
+        let mut granted = false;
         let mut audio_start: Option<tokio::task::JoinHandle<_>> = None;
         loop {
             ensure!(self.current(), "desktop changed");
@@ -257,6 +269,14 @@ impl Transport {
                     Output::Closed(reason) => bail!("RTC closed: {reason:?}"),
                 }
             };
+            // Grant one frame at a time. While the RTP pacer drains, the
+            // capture watch retains just the latest raw frame. Dropping an
+            // already encoded reference would require another IDR.
+            let writable = connected && rtc.video_ready(Instant::now());
+            if writable && !granted {
+                self.event(Event::Writable).await?;
+                granted = true;
+            }
             if self.state.backend.audio_paused() {
                 audio.take();
                 audio_start.take();
@@ -267,7 +287,8 @@ impl Transport {
                     rtc.receive(Instant::now(),peer,&buf[..len])?;
                 }
                 _=tokio::time::sleep_until(next.into())=>rtc.handle_timeout(Instant::now())?,
-                next=self.frames.recv(),if connected=>{
+                next=self.frames.recv(),if writable=>{
+                    granted = false;
                     let Some((at,data))=next else {break};
                     match rtc.write_video(selected.video.codec,at,data) {
                         Ok(())=>{},

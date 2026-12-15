@@ -3,19 +3,19 @@ fn main() {
         Ok("macos") => {
             println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
             cc::Build::new()
-                .file("native/extended.m")
+                .file("native/viewport.m")
                 .file("native/permissions.m")
                 .flag("-fobjc-arc")
-                .compile("lrd_extended");
-            println!("cargo:rerun-if-changed=native/extended.m");
+                .compile("lrd_viewport");
+            println!("cargo:rerun-if-changed=native/viewport.m");
             println!("cargo:rerun-if-changed=native/permissions.m");
         }
         Ok("windows") => {
             cc::Build::new()
-                .file("native/extended.cpp")
+                .file("native/viewport.cpp")
                 .cpp(true)
-                .compile("lrd_extended");
-            println!("cargo:rerun-if-changed=native/extended.cpp");
+                .compile("lrd_viewport");
+            println!("cargo:rerun-if-changed=native/viewport.cpp");
             println!("cargo:rustc-link-lib=delayimp");
             println!("cargo:rustc-link-arg=/DELAYLOAD:mfplat.dll");
         }
