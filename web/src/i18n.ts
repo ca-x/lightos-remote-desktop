@@ -102,6 +102,7 @@ const clientPairs: [string, string][] = [
   ["Encode", "编码"], ["Socket send", "连接发送"], ["Decode / draw", "解码 / 绘制"],
   ["Current desktop", "当前桌面"],
   ["This display could not switch modes. Pinch to see the full desktop.", "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"],
+  ["This display could not switch modes. The original desktop now fills the window.", "系统未接受目标尺寸，已将原桌面缩放至整个窗口"],
   ["Could not change the display resolution. Requested the original resolution.", "无法调整桌面，已请求恢复原分辨率"],
   ["Temporarily resize the local desktop. Restored on disconnect.", "临时调整本机桌面，断开后恢复"],
   ["This display cannot use the requested size or layout", "当前显示器不支持请求的尺寸或布局"],

@@ -228,6 +228,7 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardToken = 0;
   let desktopMode = "virtual";
   let remoteMac = false;
+  let remoteWindows = false;
   let desktopConfirmed = false;
   let selectedOutput: string | null = null;
   let desktopChoices: DesktopChoice[] = [];
@@ -732,11 +733,13 @@ export function createClient(options: ClientOptions = {}) {
     const view = viewerSize();
     const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
     const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
-    // Fit a close driver mode edge-to-edge so the taskbar and title bar
-    // stay reachable. For a larger mismatch keep the aspect and let users
-    // pan or pinch back to the complete desktop.
+    // Windows drivers often only offer fixed aspect ratios. On PC, fit the
+    // whole desktop to the input rectangle so both window controls and the
+    // taskbar stay in view. Touch viewers can pan a larger mismatch instead.
+    const fitWindowsPC = remoteWindows && !view.bounds;
     const difference = Math.abs(sourceWidth * view.height / (sourceHeight * view.width) - 1);
-    const matched = follow && view.width > 0 && view.height > 0 && difference <= (mobileFollow ? 0.10 : 0.01);
+    const matched = follow && view.width > 0 && view.height > 0 &&
+      (fitWindowsPC || difference <= (mobileFollow ? 0.10 : 0.01));
     viewport.classList.toggle("match-viewport", matched);
     const cover = (mobileFollow && !matched) ||
       (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
@@ -1168,6 +1171,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       desktopMode = value.desktop === "physical" ? "physical" : "virtual";
       remoteMac = value.desktop_backend === "macos";
+      remoteWindows = value.desktop_backend === "windows";
       desktopConfirmed = true;
       // Keep a manual opt-out across reconnects to the same desktop kind.
       const followsPhysical = desktopMode === "physical" && value.viewport === true;
@@ -2260,7 +2264,8 @@ export function createClient(options: ClientOptions = {}) {
     return sent;
   }
   function viewportFailed(reason?: string) {
-    if (mobile?.isTouch() && lastAutoResolution && followsWindow()) {
+    const touch = mobile?.isTouch();
+    if ((touch || remoteWindows) && lastAutoResolution && followsWindow()) {
       // Keep the current desktop usable. Retry only for a new size, not on
       // every layout notification from the same unsupported orientation.
       finishViewport();
@@ -2271,7 +2276,9 @@ export function createClient(options: ClientOptions = {}) {
       element("height").value = String(sourceHeight);
       updateCanvasDensity();
       scheduleAutoResize();
-      message([reason, translate("系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面")].filter(Boolean).join(" · "));
+      const fallback = touch ? "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"
+        : "系统未接受目标尺寸，已将原桌面缩放至整个窗口";
+      message([reason, translate(fallback)].filter(Boolean).join(" · "));
     } else {
       if (windowMode === "fit") windowMode = "manual";
       restoreDisplay();
