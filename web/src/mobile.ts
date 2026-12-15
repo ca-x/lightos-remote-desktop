@@ -14,13 +14,14 @@ export interface MobileShortcut {
 
 export const MOBILE_ROWS: readonly (readonly MobileShortcut[])[] = [
   [
+    { label: "Esc", key: "Escape" },
     { label: "Ctrl", key: "ControlLeft", modifier: true },
     { label: "Alt", key: "AltLeft", modifier: true },
     { label: "Shift", key: "ShiftLeft", modifier: true },
     { label: "Super", key: "MetaLeft", modifier: true },
-    { label: "Tab", key: "Tab" }, { label: "Esc", key: "Escape" },
-    { label: "↑", key: "ArrowUp" }, { label: "↓", key: "ArrowDown" },
-    { label: "←", key: "ArrowLeft" }, { label: "→", key: "ArrowRight" },
+    { label: "Tab", key: "Tab" },
+    { label: "←", key: "ArrowLeft" }, { label: "↑", key: "ArrowUp" },
+    { label: "↓", key: "ArrowDown" }, { label: "→", key: "ArrowRight" },
     { label: "Enter", key: "Enter" },
   ],
   [
@@ -61,6 +62,7 @@ interface MobileOptions {
   lightBook?: () => boolean;
   send: (command: Record<string, unknown>) => boolean;
   chord: (codes: string[]) => void;
+  modifier?: (code: string, pressed: boolean) => boolean;
   text: (text: string) => void;
   move: (point: { clientX: number; clientY: number }) => void;
   tools: (open: boolean) => void;
@@ -94,7 +96,7 @@ for (const [code, plain, shifted] of [
 export function createMobileControls(options: MobileOptions) {
   const { canvas, viewport, input, bar, toggle } = options;
   const floating = viewport.querySelector?.<HTMLButtonElement>("#tools-toggle");
-  const landscapeKeyboard = viewport.querySelector?.<HTMLButtonElement>("#landscape-keyboard");
+  const docked = () => !!options.lightBook?.();
   const rotationHint = viewport.querySelector?.<HTMLElement>("#mobile-rotation-hint");
   const lifecycle = new AbortController();
   const coarse = window.matchMedia?.("(any-pointer: coarse)");
@@ -108,12 +110,31 @@ export function createMobileControls(options: MobileOptions) {
   let frame: number | null = null;
   let closingTimer: ReturnType<typeof setTimeout> | null = null;
   let keyboardReference = 0;
+  let fullFrame = { width: 0, height: 0 };
   let keyboardWasVisible = false;
   const sticky = new Set<string>();
   const keyButtons = Array.from(bar.querySelectorAll?.<HTMLButtonElement>("[data-mobile-key]") ?? []);
-  const buttons = Array.from(bar.querySelectorAll?.<HTMLButtonElement>("button") ?? []);
-  const keyboardButtons = [toggle, ...Array.from(bar.querySelectorAll?.<HTMLButtonElement>('[data-mobile-action="keyboard"]') ?? [])];
-  if (landscapeKeyboard) keyboardButtons.push(landscapeKeyboard);
+  const buttons = Array.from(bar.querySelectorAll?.<HTMLButtonElement>("[data-mobile-key], [data-mobile-text], [data-mobile-action]") ?? []);
+  const applied = new Set<string>();
+  function beginModifiedAction() {
+    const held = shortcutPointer?.button.dataset.mobileKey;
+    if (shortcutPointer && !shortcutPointer.moved && held && MODIFIERS.has(held) && !sticky.has(held)) {
+      sticky.add(held);
+      shortcutPointer.repeated = true;
+      update();
+    }
+    for (const code of sticky) {
+      if (!applied.has(code) && options.modifier?.(code, true)) applied.add(code);
+    }
+  }
+  function endModifiedAction() {
+    if (!applied.size) return;
+    const codes = [...applied];
+    applied.clear();
+    sticky.clear();
+    for (const code of codes) options.modifier?.(code, false);
+    update();
+  }
   const activeTouches = new Map<number, { x: number; y: number; startX: number; startY: number }>();
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
   let dragging = false;
@@ -164,9 +185,9 @@ export function createMobileControls(options: MobileOptions) {
 
   function update() {
     const landscape = touch && !!options.landscape?.();
-    bar.hidden = !touch || (landscape ? bar.dataset?.panels !== "true" : fullscreen && !focused() && options.ready());
+    bar.hidden = !docked() && (!touch || (landscape ? bar.dataset?.panels !== "true" : fullscreen && !focused() && options.ready()));
     viewport.classList.toggle("mobile-landscape", landscape);
-    viewport.classList.toggle("touch-desktop", touch);
+    viewport.classList.toggle("touch-desktop", touch || docked());
     viewport.classList.toggle("mobile-fullscreen", touch && fullscreen);
     viewport.classList.toggle("software-keyboard-open", touch && (focused() || closingTimer !== null));
     // Portrait uses the dock as the entry point for the floating tools.
@@ -176,22 +197,18 @@ export function createMobileControls(options: MobileOptions) {
     }
     for (const button of buttons) {
       const action = button.dataset.mobileAction;
-      if (!button.dataset.mobileKey && !button.dataset.mobileText && !action && button !== toggle) continue;
       button.disabled = !["menu", "fullscreen"].includes(action ?? "") && (!options.ready() || (action === "audio" && !options.audioAvailable?.()));
     }
     input.disabled = !options.ready();
     toggle.disabled = !options.ready();
-    for (const button of keyboardButtons) {
-      button.disabled = !options.ready();
-      button.setAttribute("aria-pressed", String(focused()));
-      for (const attribute of ["title", "aria-label"]) button.setAttribute(attribute, options.translate(focused() ? "Hide keyboard" : "Show keyboard"));
-    }
+    toggle.setAttribute("aria-pressed", String(focused()));
+    for (const attribute of ["title", "aria-label"]) toggle.setAttribute(attribute, options.translate(focused() ? "Hide keyboard" : "Show keyboard"));
     for (const button of keyButtons) {
       if (MODIFIERS.has(button.dataset.mobileKey!)) button.setAttribute("aria-pressed", String(sticky.has(button.dataset.mobileKey!)));
     }
   }
 
-  function geometry() {
+  function visualBounds() {
     const visual = window.visualViewport;
     return {
       width: visual?.width ?? window.innerWidth,
@@ -199,6 +216,18 @@ export function createMobileControls(options: MobileOptions) {
       top: visual?.offsetTop ?? 0,
       left: visual?.offsetLeft ?? 0,
     };
+  }
+
+  // Some embedded browsers resize innerHeight as well as the visual viewport
+  // for an IME. Keep the last unobscured frame until the keyboard has closed.
+  function geometry() {
+    const bounds = visualBounds();
+    if (!docked()) return bounds;
+    const width = window.innerWidth;
+    const obscured = (focused() || closingTimer !== null || bar.contains?.(document.activeElement)) && fullFrame.width === width
+      && window.innerHeight < fullFrame.height - 80;
+    if (!obscured) fullFrame = { width, height: window.innerHeight };
+    return { ...fullFrame, left: 0, top: 0 };
   }
 
   function barHeight() {
@@ -209,16 +238,19 @@ export function createMobileControls(options: MobileOptions) {
 
   function layout() {
     frame = null;
-    if (!touch || disposed) return;
+    if ((!touch && !docked()) || disposed) return;
     const bounds = geometry();
-    if (focused()) {
+    if (focused() && !docked()) {
       if (bounds.height < keyboardReference - 80) keyboardWasVisible = true;
       else if (keyboardWasVisible && bounds.height >= keyboardReference - 40) {
         hideKeyboard(); // Android Back can dismiss the IME without blurring its input.
         return;
       }
     }
-    const inset = Math.max(0, window.innerHeight - bounds.height - bounds.top);
+    const visual = visualBounds();
+    const inset = Math.max(0, (docked() ? bounds.height : window.innerHeight) - visual.height - visual.top);
+    const editing = docked() && inset > 80 && bar.contains?.(document.activeElement);
+    viewport.classList.toggle("editing-settings", !!editing);
     viewport.style.setProperty("--mobile-height", `${bounds.height}px`);
     viewport.style.setProperty("--mobile-width", `${bounds.width}px`);
     viewport.style.setProperty("--mobile-top", `${bounds.top}px`);
@@ -229,7 +261,8 @@ export function createMobileControls(options: MobileOptions) {
     viewport.style.setProperty("--visible-height", `${bounds.height}px`);
     viewport.style.setProperty("--keyboard-inset", `${inset}px`);
     viewport.classList.toggle("software-keyboard-open", touch && (focused() || closingTimer !== null));
-    const keyboardVisible = inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
+    const keyboardVisible = docked() ? focused() && inset > 80 :
+      inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
     viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
     options.layout();
@@ -253,7 +286,7 @@ export function createMobileControls(options: MobileOptions) {
   }
 
   function toolbarBounds() {
-    if (!touch) return null;
+    if (!touch && !docked()) return null;
     if (!options.landscape?.() || !options.rotated?.()) return contentBounds();
     const bounds = geometry();
     return { top: 0, left: 0, width: bounds.height, height: bounds.width, bar: barHeight() };
@@ -266,7 +299,7 @@ export function createMobileControls(options: MobileOptions) {
   }
 
   function requestLayout() {
-    if (touch && frame === null && !disposed) frame = requestAnimationFrame(layout);
+    if ((touch || docked()) && frame === null && !disposed) frame = requestAnimationFrame(layout);
   }
 
   function hideKeyboard() {
@@ -285,6 +318,11 @@ export function createMobileControls(options: MobileOptions) {
       return;
     }
     if (rotationHint) rotationHint.hidden = true;
+    if (focused()) {
+      if (composing || viewport.classList.contains("software-keyboard-visible")) return;
+      // A user gesture on the selected tab can re-open a suppressed IME.
+      input.blur();
+    }
     touch = isMobilePlatform();
     update();
     options.tools(false);
@@ -351,8 +389,8 @@ export function createMobileControls(options: MobileOptions) {
 
   listen(options.fullscreenRotate, "pointerdown", (event: PointerEvent) => event.preventDefault());
   listen(options.fullscreenRotate, "click", () => { options.rotateScreen?.(); revealFullscreenExit(); });
-  listen(landscapeKeyboard, "pointerdown", (event: PointerEvent) => event.preventDefault());
-  listen(landscapeKeyboard, "click", toggleKeyboard);
+  listen(toggle, "pointerdown", (event: PointerEvent) => event.preventDefault());
+  listen(toggle, "click", toggleKeyboard);
 
   listen(bar, "pointerdown", (event: PointerEvent) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
@@ -393,10 +431,10 @@ export function createMobileControls(options: MobileOptions) {
   });
   listen(bar, "pointercancel", () => { shortcutPointer = null; cancelRepeat(); });
   listen(bar, "lostpointercapture", (event: PointerEvent) => { if (shortcutPointer?.id === event.pointerId) { shortcutPointer = null; cancelRepeat(); } });
-  listen(bar, "mousedown", (event: MouseEvent) => event.preventDefault());
+  listen(bar, "mousedown", (event: MouseEvent) => { if ((event.target as Element).closest(".dock-strip")) event.preventDefault(); });
   listen(bar, "click", (event: MouseEvent) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
-    if (!button) return;
+    if (!button || button === toggle || !button.dataset.mobileKey && !button.dataset.mobileText && !button.dataset.mobileAction) return;
     if (suppressClick === button && event.detail !== 0) { suppressClick = null; return; }
     action(button);
   });
@@ -600,6 +638,7 @@ export function createMobileControls(options: MobileOptions) {
     cancelRepeat();
     if (shortcutPointer?.button.hasPointerCapture?.(shortcutPointer.id)) shortcutPointer.button.releasePointerCapture(shortcutPointer.id);
     shortcutPointer = null;
+    endModifiedAction();
     sticky.clear();
     physicalInput = false;
     hideKeyboard();
@@ -622,7 +661,7 @@ export function createMobileControls(options: MobileOptions) {
   update();
   requestLayout();
   return {
-    handlePointer, reset, update, setFullscreen, hideKeyboard, cancelTouches, toolbarBounds, toolbarPoint,
+    handlePointer, reset, update, setFullscreen, hideKeyboard, showKeyboard, beginModifiedAction, endModifiedAction, cancelTouches, toolbarBounds, toolbarPoint,
     landscapeChanged() {
       if (rotationHint) rotationHint.hidden = true;
       hideFullscreenExit(); update(); requestLayout();
@@ -635,10 +674,10 @@ export function createMobileControls(options: MobileOptions) {
       if (!focused()) { resetField(); input.focus({ preventScroll: true }); }
       return true;
     },
-    keyboardActive: () => touch && (focused() || closingTimer !== null),
+    keyboardActive: () => !docked() && touch && (focused() || closingTimer !== null),
     touching: () => activeTouches.size > 0 || nativePair.active(),
     lostPointer: (id: number) => { if (nativePair.active()) activeTouches.delete(id); else if (activeTouches.has(id)) cancelTouches(); },
-    bounds: () => touch ? contentBounds() : null,
+    bounds: () => touch || docked() ? contentBounds() : null,
     dispose() {
       reset();
       nativePair.dispose();

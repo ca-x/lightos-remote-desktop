@@ -25,7 +25,7 @@ const source = previewSource + "\n" + decoderSource + "\n" + nativeInputSource +
 
   .replace(/^import .* from .*;$/gm, "")
   .replace(/^export /gm, "") + '\nconst workerUrl = "./video-worker.js"; const audioWorkerUrl = "./audio-worker.js"; const audioWorkletUrl = "./audio-worklet.js"; const client = createClient(clientOptions);';
-const html = readFileSync(new URL("../web/src/App.tsx", import.meta.url), "utf8");
+const html = ["App", "ControlDock"].map(name => readFileSync(new URL(`../web/src/${name}.tsx`, import.meta.url), "utf8")).join("\n");
 const builtHtml = readFileSync(new URL("../web/dist/index.html", import.meta.url), "utf8");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -1345,8 +1345,7 @@ test("composition and explicit Unicode text do not duplicate physical keys", () 
 test("mobile keyboard commits printable text and IME input without duplicating physical keys", () => {
   const app = harness("/", new Map(), {}, 1, 5, "iPad");
   const socket = app.ready();
-  app.nodes["mobile-keyboard"].dataset = {};
-  app.nodes["mobile-shortcuts"].fire("click", { target: { closest: () => app.nodes["mobile-keyboard"] } });
+  app.run("client.setLightBook(true); client.showSystemKeyboard()");
   const input = app.nodes["mobile-input"];
   assert.equal(app.document.activeElement, input);
   assert.equal(input.disabled, false);

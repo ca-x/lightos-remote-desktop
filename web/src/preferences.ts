@@ -44,3 +44,26 @@ export const lightBookModes = ["off", "on"] as const;
 export const screenControlKey = "lightos-desktop-screen-control";
 export const screenControlModes = ["trackpad", "touchscreen"] as const;
 export type ScreenControlMode = typeof screenControlModes[number];
+
+export interface TouchPreferences {
+  pointer: number;
+  scroll: number;
+  natural: boolean;
+  inertia: boolean;
+  tap: boolean;
+  haptics: boolean;
+}
+export const touchKey = "lightos-desktop-touch";
+export function readTouchPreferences(): TouchPreferences {
+  const defaults = { pointer: 1, scroll: 1, natural: true, inertia: true, tap: true, haptics: true };
+  try {
+    const raw = JSON.parse(localStorage.getItem(touchKey) ?? "{}");
+    for (const key of ["pointer", "scroll"] as const) {
+      if (Number.isFinite(raw[key])) defaults[key] = Math.max(.4, Math.min(2, raw[key]));
+    }
+    for (const key of ["natural", "inertia", "tap", "haptics"] as const) {
+      if (typeof raw[key] === "boolean") defaults[key] = raw[key];
+    }
+  } catch { /* storage can be unavailable in private sessions */ }
+  return defaults;
+}

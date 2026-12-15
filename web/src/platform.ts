@@ -19,21 +19,27 @@ export function isDesktopClient() {
   return /\b(?:LazyCatClientDesktop|lzc-client-desktop)\//i.test(navigator.userAgent || "");
 }
 
-export function trackpadClickFeedback() {
+export type TouchFeedback = "selection" | "tap" | "secondary" | "grab" | "release";
+
+export function trackpadClickFeedback(kind: TouchFeedback = "tap") {
+  const milliseconds = { selection: 4, tap: 9, secondary: 15, grab: 24, release: 6 }[kind];
+  const level = { selection: 0, tap: 1, secondary: 2, grab: 3, release: 0 }[kind];
   const host = window as Window & {
     lzc_vibrate?: { Vibrate?: (level: number) => void };
     webkit?: { messageHandlers?: { VibrateDevice?: { postMessage: (message: { duration: number }) => unknown } } };
   };
   try {
     if (host.lzc_vibrate?.Vibrate) {
-      host.lzc_vibrate.Vibrate(0);
+      // Prefer a short pulse over the host's sustained vibration presets.
+      if (navigator.vibrate?.(milliseconds)) return;
+      host.lzc_vibrate.Vibrate(level >= 2 ? 1 : 0);
       return;
     }
     const ios = host.webkit?.messageHandlers?.VibrateDevice;
     if (ios) {
-      void Promise.resolve(ios.postMessage({ duration: 0 })).catch(() => {});
+      void Promise.resolve(ios.postMessage({ duration: level })).catch(() => {});
       return;
     }
   } catch {}
-  try { navigator.vibrate?.(10); } catch {}
+  try { navigator.vibrate?.(milliseconds); } catch {}
 }

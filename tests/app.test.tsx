@@ -18,7 +18,7 @@ beforeEach(async () => {
   vi.mocked(createClient).mockImplementation(() => {
     expect(document.getElementById("tools-toggle")).not.toBeNull();
     expect(document.getElementById("tool-panel")).not.toBeNull();
-    return { destroy, refreshLanguage, layoutTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput() {}, setScreenControl() {}, toggleLandscape() {}, switchLightBookPanel() {}, layoutMobile() {} };
+    return { destroy, refreshLanguage, layoutTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput() {}, setScreenControl() {}, toggleLandscape() {}, switchLightBookPanel() {}, showSystemKeyboard() {}, layoutMobile() {} };
   });
 });
 
@@ -148,35 +148,37 @@ describe("React shell, menus and dialog lifecycle", () => {
 
 });
 
-it("places full keyboard mode below theme, off by default, and only enables it for mobile touch devices", async () => {
+it("lets a phone choose the full keyboard without leaving the settings panel", async () => {
   vi.stubGlobal("navigator", { maxTouchPoints: 5, userAgent: "Android", platform: "Linux", languages: ["en-US"], language: "en-US" });
+  vi.stubGlobal("innerWidth", 390);
   render(<App />);
   await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-  const dialog = await screen.findByRole("dialog", { name: "Settings" });
-  fireEvent.click(within(dialog).getByRole("tab", { name: "Appearance & language" }));
-  const toggle = within(dialog).getByRole("switch", { name: "Full keyboard mode" }) as HTMLInputElement;
-  expect(toggle.checked).toBe(false);expect(toggle.disabled).toBe(false);
-  expect(document.getElementById("theme")!.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  fireEvent.click(toggle);
+  const dock = document.getElementById("mobile-shortcuts")!;
+  expect(dock.dataset.panel).toBe("keyboard");
+  fireEvent.click(document.getElementById("tab-settings")!);
+  expect(within(dock).getByRole("button", {name:"System keyboard"}).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(within(dock).getByRole("button", {name:"Full keyboard"}));
   expect(localStorage.getItem("lightos-desktop-lightbook")).toBe("on");
-  expect(document.querySelector(".lightbook-brand")!.textContent).toBe("LightOS");
-  expect(document.querySelector(".lightbook-deck")!.hasAttribute("hidden")).toBe(false);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Close settings" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+  expect(dock.dataset.panel).toBe("settings");
+  fireEvent.click(document.getElementById("tab-keyboard")!);
   expect(within(document.querySelector(".lightbook-deck") as HTMLElement).getAllByRole("button",{name:"Super"})).toHaveLength(2);
 });
 
-
-it("places synchronized audio and fullscreen shortcuts before the full keyboard IME entry", async () => {
+it("retains the selected panel when replacing tabs with shortcuts and synchronizes audio", async () => {
   vi.stubGlobal("navigator", { maxTouchPoints:5,userAgent:"Android",platform:"Linux",languages:["en-US"],language:"en-US" });
-  localStorage.setItem("lightos-desktop-lightbook","on");
   render(<App/>);await waitFor(()=>expect(createClient).toHaveBeenCalledTimes(1));
-  const actions=Array.from(document.querySelectorAll<HTMLButtonElement>('.lightbook-controls [data-mobile-action]'));
-  expect(actions.map(button=>button.dataset.mobileAction)).toEqual(["audio","fullscreen","keyboard","menu"]);
-  expect(actions[0].disabled).toBe(true);expect(actions[1].disabled).toBe(false);
+  const dock = document.getElementById("mobile-shortcuts")!;
+  const toggle = dock.querySelector(".dock-toggle")!;
+  fireEvent.click(document.getElementById("tab-settings")!);
+  fireEvent.click(toggle);
+  expect(dock.dataset.keys).toBe("true");
+  expect(dock.dataset.panel).toBe("settings");
+  fireEvent.click(toggle);
+  expect(dock.dataset.keys).toBe("false");
+  const sound = dock.querySelector<HTMLInputElement>(".touch-option input[role=switch]")!;
+  expect(sound.disabled).toBe(true);
   const callbacks=vi.mocked(createClient).mock.calls[0][0]!;
   await act(async()=>callbacks.onControls?.({ready:true,wanted:true,audioAvailable:true,audioEnabled:true,resizeAvailable:true,desktopMode:"virtual",switchingDesktop:false,refreshingDesktops:false,choices:[],outputs:[]}));
-  expect(actions[0].disabled).toBe(false);expect(actions[0].getAttribute('aria-pressed')).toBe('true');expect(actions[0].getAttribute('aria-label')).toBe('Mute audio');
+  expect(sound.disabled).toBe(false);
+  expect(sound.checked).toBe(true);
 });

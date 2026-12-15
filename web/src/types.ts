@@ -1,4 +1,4 @@
-import type { ScreenControlMode } from "./preferences";
+import type { ScreenControlMode, TouchPreferences } from "./preferences";
 
 export interface DesktopChoice {
   shared_session?: boolean;
@@ -49,6 +49,7 @@ export interface SessionView {
 
 export interface ClientOptions {
   lightBook?: boolean;
+  touch?: () => TouchPreferences;
   screenControl?: ScreenControlMode;
   onLandscape?: (active: boolean) => void;
   onStatus?: (id: "state" | "performance" | "video-details" | "message" | "desktop-status", text: string) => void;
@@ -67,7 +68,7 @@ export interface Elements {
   "remote-cursor": HTMLImageElement;
   "mobile-input": HTMLTextAreaElement;
   "mobile-shortcuts": HTMLElement;
-  "mobile-keyboard": HTMLButtonElement;
+  "landscape-keyboard": HTMLButtonElement;
   "mobile-fullscreen-exit": HTMLButtonElement;
   "mobile-fullscreen-rotate": HTMLButtonElement;
   viewport: HTMLElement;

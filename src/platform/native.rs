@@ -1279,9 +1279,12 @@ impl Held {
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    enigo.scroll(scroll_steps(&mut self.scroll_y, *y, 100.0), Axis::Vertical)?;
-                    enigo.scroll(
-                        scroll_steps(&mut self.scroll_x, *x, 100.0),
+                    // Browser wheel ticks are 100 CSS px, Win32 uses 120 units.
+                    const UNIT: f64 = 100.0 / 120.0;
+                    enigo
+                        .scroll_delta(scroll_steps(&mut self.scroll_y, *y, UNIT), Axis::Vertical)?;
+                    enigo.scroll_delta(
+                        scroll_steps(&mut self.scroll_x, *x, UNIT),
                         Axis::Horizontal,
                     )?;
                 }

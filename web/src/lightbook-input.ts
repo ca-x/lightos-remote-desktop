@@ -1,4 +1,6 @@
 import { createTouchPair, type TouchPairSample } from "./touch-pair";
+import type { TouchPreferences } from "./preferences";
+import type { TouchFeedback } from "./platform";
 import { isMobilePlatform } from "./platform";
 
 export function supportsLightBook() {
@@ -21,7 +23,10 @@ interface TrackpadOptions {
   scroll: (x: number, y: number) => void;
   zoom?: (steps: number) => void;
   picture?: { active: () => boolean; gesture: (from: Point, to: Point, ratio: number) => void };
-  clickFeedback?: () => void;
+  clickFeedback?: (kind: TouchFeedback) => void;
+  preferences?: () => TouchPreferences;
+  modified?: () => boolean;
+  momentum?: ReturnType<typeof createMomentum>;
   engage?: () => void;
 }
 interface Options extends TrackpadOptions {
@@ -43,7 +48,11 @@ export function createLightBookInput(options: Options) {
   let caps = false;
   const live = () => options.active() && options.ready();
   const listen = (target: EventTarget, name: string, callback: (event: any) => void) => target.addEventListener(name, callback, {signal:lifecycle.signal,passive:false});
-  const trackpad = createTrackpadInput(pad, { ...options, actionStarted: usedModifiers, actionEnded: consumeLatches });
+  const trackpad = createTrackpadInput(pad, {
+    ...options,
+    actionStarted() { usedModifiers(); options.actionStarted?.(); },
+    actionEnded: consumeLatches,
+  });
   const held = (code:string) => [...keyTouches.values()].some(key=>key.code===code);
   function visual() {
     for (const button of keyButtons) {
@@ -65,6 +74,7 @@ export function createLightBookInput(options: Options) {
   function usedModifiers() { for(const key of keyTouches.values()) if(key.modifier) key.used=true; }
   function consumeLatches() {
     if ([...keyTouches.values()].some(key=>!key.modifier)) return;
+    options.actionEnded?.();
     const old=[...latched]; latched.clear();
     for(const code of old) releaseKey(code);
     visual();
@@ -87,7 +97,7 @@ export function createLightBookInput(options: Options) {
     options.engage?.();
     const code=button.dataset.lightbookKey!;
     const modifier=isModifier(code);
-    if(!modifier)usedModifiers();
+    if(!modifier){usedModifiers();options.actionStarted?.();}
     keyTouches.set(event.pointerId,{button,code,modifier,used:false,latched:latched.has(code)});
     press(code);
     button.setPointerCapture?.(event.pointerId);visual();
@@ -102,7 +112,7 @@ export function createLightBookInput(options: Options) {
     if(!button||button.disabled)return;
     const code=button.dataset.lightbookKey!;
     if(isModifier(code)){if(latched.delete(code))releaseKey(code);else{latched.add(code);press(code);}}
-    else{usedModifiers();press(code);releaseKey(code);consumeLatches();}
+    else{usedModifiers();options.actionStarted?.();press(code);releaseKey(code);consumeLatches();}
     visual();
   });
   function reset(){
@@ -119,12 +129,58 @@ export function createLightBookInput(options: Options) {
   return {reset,cancel,usedModifiers,consumeLatches,touching:trackpad.touching,dispose(){cancel();trackpad.dispose();lifecycle.abort();}};
 }
 
+// Both touch surfaces control the same remote pointer. A new contact on
+// either surface must brake the previous fling before recognizing a tap.
+export function createMomentum() {
+  let frame: number | null = null;
+  let current: Point | null = null;
+  function stop() {
+    const residual = current;
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    current = null;
+    return residual;
+  }
+  function coast(velocity: Point, live: () => boolean, scroll: TrackpadOptions["scroll"]) {
+    stop();
+    const speed = Math.hypot(velocity.x, velocity.y);
+    if (speed < .16) return;
+    let last = performance.now(), gain = Math.min(1, 3.2 / speed);
+    const decay = 190;
+    current = { x: velocity.x * gain, y: velocity.y * gain };
+    function tick() {
+      current = null;
+      frame = null;
+      const now = performance.now(), elapsed = now - last;
+      if (!live() || elapsed > 100) return;
+      last = now;
+      const next = gain * Math.exp(-elapsed / decay);
+      const distance = (gain - next) * decay;
+      if (distance > 0) scroll(velocity.x * distance, velocity.y * distance);
+      gain = next;
+      if (speed * gain > .035 && live()) {
+        current = { x: velocity.x * gain, y: velocity.y * gain };
+        frame = requestAnimationFrame(tick);
+      }
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  return { stop, coast };
+}
+
 export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) {
   const lifecycle = new AbortController();
   const contacts = new Map<number, Point & { start: Point }>();
   let position = {x:.5,y:.5}, last: TouchPairSample | null = null;
   let origin: TouchPairSample | null = null;
   let zoomRemainder = 0;
+  const momentum = options.momentum ?? createMomentum();
+  let velocity = {x:0,y:0}, sampleTime = 0, pointerTime = 0;
+  let braked = false, secondTap = false;
+  let residual: Point | null = null;
+  const feedback = (kind: TouchFeedback) => {
+    if (options.preferences?.().haptics !== false) options.clickFeedback?.(kind);
+  };
   let gesture: "single" | "pending" | "scroll" | "pan" | "pinch" | "ignore" = "single";
   let pairFrame: number | null = null;
   let moved = false, dragging = false, began = 0, lastTap = -Infinity;
@@ -145,16 +201,53 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
   const visual = () => pad.classList.toggle("is-dragging", dragging);
   function pressButton(button: number) {
     options.actionStarted?.();
-    if (!options.button(button, true)) return false;
-    options.clickFeedback?.();
-    return true;
+    return options.button(button, true);
   }
   function tapButton(button: number) {
-    if (pressButton(button)) options.button(button, false);
+    if (braked || options.preferences?.().tap === false) return;
+    if (pressButton(button)) {
+      options.button(button, false);
+      feedback(button === 2 ? "secondary" : "tap");
+    }
   }
-  function stopDrag(){if(dragging){dragging=false;options.button(0,false);}visual();}
+  function startDrag() {
+    if (braked || dragging || !pressButton(0)) return;
+    dragging = true;
+    feedback("grab");
+    visual();
+  }
+  function stopDrag() {
+    if (dragging) {
+      dragging = false;
+      options.button(0,false);
+      feedback("release");
+      moved = true;
+      options.actionEnded?.();
+    }
+    visual();
+  }
+  function scrollBy(x: number, y: number) {
+    const settings = options.preferences?.();
+    const gain = (settings?.scroll ?? 1) * (settings?.natural === false ? -1 : 1);
+    if (Math.abs(x) < Math.abs(y) * .23) x = 0;
+    if (Math.abs(y) < Math.abs(x) * .23) y = 0;
+    if (!x && !y) return;
+    x *= gain; y *= gain;
+    const now = performance.now(), elapsed = Math.max(8, now - sampleTime);
+    sampleTime = now;
+    const weight = elapsed > 75 || velocity.x*x + velocity.y*y <= 0 ? 1 : 1 - Math.exp(-elapsed / 22);
+    velocity.x += (x / elapsed - velocity.x) * weight;
+    velocity.y += (y / elapsed - velocity.y) * weight;
+    options.scroll(x, y);
+  }
   function movePointer(dx:number,dy:number){
     const size=options.dimensions();if(size.width<=0||size.height<=0)return;
+    const now = performance.now(), elapsed = now - pointerTime;
+    pointerTime = now;
+    const speed = Math.hypot(dx, dy) / Math.max(8, elapsed);
+    const gain = (options.preferences?.().pointer ?? 1) *
+      (elapsed <= 0 || elapsed > 100 ? 1 : .65 + 1.65 * speed * speed / (speed * speed + 1.2));
+    dx *= gain; dy *= gain;
     const rotated = options.rotated?.();
     const x = rotated ? dy / size.height : dx / size.width;
     const y = rotated ? -dx / size.width : dy / size.height;
@@ -166,7 +259,10 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
   function applyPair(next: TouchPairSample) {
     if (!live() || gesture === "ignore" || !last || !origin) return;
     const from = gesture === "pending" ? origin : last;
-    const distanceChanged = Math.abs(next.distance - origin.distance) > Math.max(8, origin.distance * .06);
+    const separation = Math.abs(next.distance - origin.distance);
+    // A tentative pinch should never turn into a secondary click on lift.
+    if (separation > 5) moved = true;
+    const distanceChanged = separation > Math.max(8, origin.distance * .06);
     if ((gesture === "pending" || gesture === "pan") && distanceChanged) gesture = "pinch";
     if (gesture === "pending" && Math.hypot(next.x - origin.x, next.y - origin.y) > 4) {
       gesture = options.picture?.active() ? "pan" : "scroll";
@@ -175,7 +271,9 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
       moved = true;
       const ratio = next.distance / from.distance;
       if (options.picture) {
+        const enlarged = options.picture.active();
         options.picture.gesture(from, next, ratio);
+        if (enlarged && !options.picture.active()) feedback("selection");
       } else {
         zoomRemainder += Math.log(ratio);
         const steps = Math.trunc(zoomRemainder / zoomStep);
@@ -191,7 +289,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     } else if (gesture === "scroll") {
       moved = true;
       options.actionStarted?.();
-      options.scroll(from.x - next.x, from.y - next.y);
+      scrollBy(from.x - next.x, from.y - next.y);
     } else if (next.angle !== undefined && origin.angle !== undefined) {
       // Rotation moves the fingers even if the centroid and distance stay put.
       if (Math.abs(Math.sin((next.angle - origin.angle) / 2)) * origin.distance > 4) moved = true;
@@ -203,6 +301,8 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     gesture = sample ? "pending" : "ignore";
     last = origin = sample;
     zoomRemainder = 0;
+    velocity = {x:0,y:0};
+    sampleTime = performance.now();
     if (!sample) moved = true;
   }
   function flushPair() {
@@ -212,6 +312,17 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     if(sample)applyPair(sample);
   }
   function finishPair() {
+    if (gesture === "scroll" && sampleTime - began >= 16 && !options.modified?.() && performance.now() - sampleTime < 65 &&
+        options.preferences?.().inertia !== false) {
+      // Carry part of an interrupted fling into a quick, aligned second
+      // flick. A reversal or a deliberate slow adjustment starts fresh.
+      if (residual && performance.now()-began < 240 && Math.hypot(velocity.x,velocity.y) > .3 &&
+          residual.x * velocity.x + residual.y * velocity.y > 0) {
+        if (residual.x * velocity.x > 0) velocity.x += residual.x * .45;
+        if (residual.y * velocity.y > 0) velocity.y += residual.y * .45;
+      }
+      momentum.coast(velocity, live, options.scroll);
+    }
     if (gesture === "pending" && !moved && performance.now()-began < 350) tapButton(2);
     if (gesture !== "pan" && (gesture !== "pinch" || !options.picture)) options.actionEnded?.();
     gesture="single";last=origin=null;moved=false;
@@ -241,11 +352,15 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     pad.setPointerCapture?.(event.pointerId);
     if(nativePair.active())return;
     if(contacts.size===1){
-      began=performance.now();moved=false;gesture="single";position=options.position();
-      if (began-lastTap < 300) dragging = pressButton(0);
-      else hold = setTimeout(() => {
+      residual = momentum.stop();
+      braked = residual !== null;
+      pointerTime = began = performance.now();
+      moved=false; gesture="single"; position=options.position();
+      secondTap = !braked && began - lastTap < 300;
+      lastTap = -Infinity;
+      if (!braked) hold = setTimeout(() => {
         hold = null;
-        if (live() && contacts.size === 1 && !moved) { dragging = pressButton(0); visual(); }
+        if (live() && contacts.size === 1 && !moved) startDrag();
       }, 350);
     } else {
       cancelHold();stopDrag();lastTap=-Infinity;
@@ -259,8 +374,14 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     const dx=event.clientX-point.x,dy=event.clientY-point.y;point.x=event.clientX;point.y=event.clientY;
     if(nativePair.active())return;
     if(gesture==="single"){
-      if(Math.hypot(point.x-point.start.x,point.y-point.start.y)>3){moved=true;cancelHold();}
-      movePointer(dx,dy);
+      if (!moved) {
+        const x = point.x-point.start.x, y = point.y-point.start.y;
+        if (Math.hypot(x,y) <= 3) return;
+        moved = true;
+        cancelHold();
+        if (secondTap) startDrag();
+        movePointer(x,y);
+      } else movePointer(dx,dy);
     } else if(contacts.size===2 && gesture!=="ignore" && last && origin){
       if(pairFrame===null)pairFrame=requestAnimationFrame(flushPair);
     }
@@ -277,8 +398,11 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     contacts.delete(event.pointerId);
     if(gesture==="single"){
       if(dragging){stopDrag();lastTap=-Infinity;}
-      else if(!moved&&performance.now()-began<350){tapButton(0);lastTap=performance.now();}
-      options.actionEnded?.();
+      else if (!moved && performance.now()-began < 350) {
+        tapButton(0);
+        if (!braked && options.preferences?.().tap !== false) lastTap = performance.now();
+        options.actionEnded?.();
+      }
     } else if(!contacts.size){
       finishPair();
     }
@@ -288,9 +412,12 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
   listen(pad,"contextmenu",(event:Event)=>event.preventDefault());
   listen(pad,"pointercancel",(event:PointerEvent)=>{if(nativePair.active())contacts.delete(event.pointerId);else cancel();});
   listen(pad,"lostpointercapture",(event:PointerEvent)=>{if(nativePair.active())contacts.delete(event.pointerId);else if(contacts.has(event.pointerId))cancel();});
-  listen(pad,"wheel",(event:WheelEvent)=>{if(options.touchOnly||!live())return;event.preventDefault();if(!event.ctrlKey&&!event.metaKey)options.scroll(event.deltaX,event.deltaY);});
+  listen(pad,"wheel",(event:WheelEvent)=>{if(options.touchOnly||!live())return;event.preventDefault();momentum.stop();if(!event.ctrlKey&&!event.metaKey)options.scroll(event.deltaX,event.deltaY);});
   function reset(){
     nativePair.reset();
+    momentum.stop();
+    residual = null;
+    braked = secondTap = false;
     if(pairFrame!==null)cancelAnimationFrame(pairFrame);pairFrame=null;
     cancelHold();
     const ids=[...contacts.keys()];contacts.clear();

@@ -1617,6 +1617,7 @@ struct WorkerState {
     clipboard: arboard::Clipboard,
     mapped: [bool; 256],
     keys: BTreeSet<u16>,
+    scroll_remainder: [f64; 2],
     buttons: BTreeSet<u32>,
     clipboard_connection: XConnection,
     clipboard_selection: u32,
@@ -1669,6 +1670,7 @@ impl WorkerState {
             clipboard,
             mapped,
             keys: BTreeSet::new(),
+            scroll_remainder: [0.0; 2],
             buttons: BTreeSet::new(),
             clipboard_connection: connection,
             clipboard_selection,
@@ -1686,6 +1688,7 @@ impl WorkerState {
     }
     fn release(&mut self) -> Result<()> {
         let mut first_error = None;
+        self.scroll_remainder = [0.0; 2];
         if let Some(mut enigo) = self.enigo.take() {
             for code in std::mem::take(&mut self.keys) {
                 if let Err(error) = enigo.raw(code, Direction::Release) {
@@ -1770,10 +1773,16 @@ impl WorkerState {
                     x.is_finite() && y.is_finite() && x.abs() <= 1000.0 && y.abs() <= 1000.0,
                     "invalid X11 scroll amount"
                 );
-                for (value, axis) in [(x, Axis::Horizontal), (y, Axis::Vertical)] {
-                    if value != 0.0 {
-                        let steps = value.signum() as i32
-                            * (value.abs() / 100.0).round().clamp(1.0, 20.0) as i32;
+                // XTest only supports whole wheel ticks. Keep the fraction on
+                // each axis so small touchpad samples don't become full ticks.
+                for (index, (value, axis)) in [(x, Axis::Horizontal), (y, Axis::Vertical)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let total = self.scroll_remainder[index] + value;
+                    let steps = (total / 100.0).trunc() as i32;
+                    self.scroll_remainder[index] = total - f64::from(steps) * 100.0;
+                    if steps != 0 {
                         self.enigo()?
                             .scroll(steps, axis)
                             .map_err(|error| anyhow::anyhow!("X11 scroll: {error}"))?;

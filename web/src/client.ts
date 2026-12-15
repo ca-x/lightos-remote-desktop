@@ -2,7 +2,7 @@ import { DesktopPeer } from "./rtc";
 import { createSessionPreview } from "./preview";
 import { pictureNormalizedPoint, pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
-import { createLightBookInput, createTrackpadInput } from "./lightbook-input";
+import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
 import { encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
@@ -217,6 +217,12 @@ export function createClient(options: ClientOptions = {}) {
   const videoFrameIds = new Map<number, number | null>();
   const videoDecodeStarted = new Map<number, number>();
   let autoResizeTimer: Timer | null = null;
+  let editingSize = false;
+  function reflectSize(width:number, height:number) {
+    if (editingSize) return;
+    element("width").value = String(width);
+    element("height").value = String(height);
+  }
   let resizeScaleAvailable = false;
   let resizeScales: readonly number[] = LEGACY_SCALES;
   let lastAutoResolution: string | null = null;
@@ -518,9 +524,9 @@ export function createClient(options: ClientOptions = {}) {
     return { left: rect.left, top: rect.top, right: rect.left + (viewport.clientWidth || rect.width), bottom: rect.top + (viewport.clientHeight || rect.height) };
   }
   const cursor = createCursorLayer(canvas, element("remote-cursor"), () => latestRtt ?? 0, pictureBounds, () => pictureRotated);
-  const screenTrackpadEnabled = () => !!mobile?.isTouch() && screenControl === "trackpad";
+  const screenTrackpadEnabled = () => (lightBookEnabled || !!mobile?.isTouch()) && screenControl === "trackpad";
   const pictureZoom = createPictureZoom({ canvas, viewport, bounds: pictureBounds,
-    enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || mobile?.isTouch() === true),
+    enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || lightBookEnabled || mobile?.isTouch() === true),
     touching: () => !!(mobile?.touching() || screenTrackpad.touching() || lightBook?.touching()), changed: () => { cursor.layout(); scheduleVideoScale(); } });
   const landscapeViewport = () => {
     const orientation = window.screen?.orientation?.type;
@@ -554,12 +560,17 @@ export function createClient(options: ClientOptions = {}) {
     mobile.landscapeChanged();
     if (!mobileLandscape) screenRotation.reset();
     syncLandscape();
-    if (mobileLandscape !== landscapeViewport()) {
-      screenRotation.toggle();
-    }
+
     viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || windowMode !== "actual");
     setToolsOpen(false);
     options.onLandscape?.(mobileLandscape);
+    if (mobileLandscape) {
+      const entered = isDesktopFullscreen() ? Promise.resolve() : displayMode("fullscreen");
+      void entered.then(() => {
+        if (mobileLandscape && !landscapeViewport()) screenRotation.toggle();
+      });
+    }
+    if (!mobileLandscape && isDesktopFullscreen()) void displayMode(windowMode);
     mobile.refreshLayout();
   }
   listen(window, "resize", syncLandscape);
@@ -794,6 +805,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function release() {
     clipboardKeyEvent = null;
+    mobile?.endModifiedAction();
     lightBook?.reset();
     screenTrackpad?.reset();
     if (moveFrame !== null) cancelAnimationFrame(moveFrame);
@@ -868,6 +880,7 @@ export function createClient(options: ClientOptions = {}) {
     resizeScaleAvailable = false;
     resizeScales = LEGACY_SCALES;
     lastAutoResolution = null;
+    mobile?.endModifiedAction();
     lightBook?.reset();
     screenTrackpad?.reset();
     clearTrackpadMove();
@@ -1147,8 +1160,7 @@ export function createClient(options: ClientOptions = {}) {
       cursorEmbedded = value.cursor === "embedded";
       cursor.present(cursorEmbedded);
       if (document.activeElement !== element("width") && document.activeElement !== element("height")) {
-        element("width").value = String(width);
-        element("height").value = String(height);
+        reflectSize(width, height);
       }
       ready = true;
       desktopInitializing = false;
@@ -1238,8 +1250,7 @@ export function createClient(options: ClientOptions = {}) {
       if (typeof value.error === "string" || !validDimensions(value.width, value.height)) {
         viewportFailed(value.error);
       } else {
-        element("width").value = String(value.width);
-        element("height").value = String(value.height);
+        reflectSize(value.width, value.height);
         desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput
           ? { ...output, width: value.width, height: value.height, scale: value.scale ?? output.scale } : output);
         message(translate("当前桌面") + " · " + value.width + " × " + value.height);
@@ -1978,7 +1989,7 @@ export function createClient(options: ClientOptions = {}) {
     keyboardCaptureWanted = true;
     event.preventDefault();
     setToolsOpen(false);
-    if (mobile?.isTouch()) canvas.focus({ preventScroll: true });
+    if (mobile?.isTouch() && !lightBookEnabled) canvas.focus({ preventScroll: true });
     else focusDesktopInput();
     void captureKeyboard();
     syncModifiers(event);
@@ -2225,7 +2236,7 @@ export function createClient(options: ClientOptions = {}) {
         synchronizeFullscreen();
         if (windowMode === "actual") restoreDisplay();
       }
-      canvas.focus({ preventScroll: true });
+      if (!lightBookEnabled || mobileLandscape) canvas.focus({ preventScroll: true });
       if (mode === "fullscreen") await captureKeyboard();
       updateDisplayMode();
     } catch (error) {
@@ -2272,8 +2283,7 @@ export function createClient(options: ClientOptions = {}) {
       ++viewportRequest;
       lastRequestedSize = null;
       send({ type: "restore_display" });
-      element("width").value = String(sourceWidth);
-      element("height").value = String(sourceHeight);
+      reflectSize(sourceWidth, sourceHeight);
       updateCanvasDensity();
       scheduleAutoResize();
       const fallback = touch ? "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"
@@ -2327,8 +2337,7 @@ export function createClient(options: ClientOptions = {}) {
         lastAutoResolution = resolution;
         lastRequestedSize = size;
         updateCanvasDensity();
-        element("width").value = String(width);
-        element("height").value = String(height);
+        reflectSize(width, height);
         message(`适应窗口：${width} × ${height}`);
       }
     }, nativeViewport ? 500 : 250);
@@ -2427,6 +2436,7 @@ export function createClient(options: ClientOptions = {}) {
       keys.delete(code);
     }
   }
+  listen(element("resize"), "input", () => { editingSize = true; });
   listen(element("resize"), "submit", (event) => {
     event.preventDefault();
     lastAutoResolution = null;
@@ -2437,6 +2447,7 @@ export function createClient(options: ClientOptions = {}) {
       message("Resolution must be 320–3840 × 200–2160 whole pixels.");
       return;
     }
+    editingSize = false;
     release();
     if (windowMode === "fit") windowMode = "manual";
     fullscreenFit = false;
@@ -2501,11 +2512,12 @@ export function createClient(options: ClientOptions = {}) {
     wanted = true; updateControls(); connect();
   });
   function setLightBook(enabled: boolean) {
-    const next = enabled && !!mobile?.isTouch();
+    const next = enabled;
     if (next === lightBookEnabled) return;
     release(); mobile?.reset(); pictureZoom.reset();
     lightBookEnabled = next;
     viewport.classList.toggle("lightbook-mode", next);
+    mobile?.update();
     mobile?.refreshLayout();
   }
   function clearTrackpadMove() {
@@ -2578,7 +2590,13 @@ export function createClient(options: ClientOptions = {}) {
       const delta = pictureScrollDelta(x, y, pictureRotated);
       send({ type: "scroll", x: Math.max(-1000, Math.min(1000, delta.x)), y: Math.max(-1000, Math.min(1000, delta.y)) });
     },
+    momentum: createMomentum(),
+    preferences: options.touch,
     clickFeedback: trackpadClickFeedback,
+    actionStarted: () => mobile?.beginModifiedAction(),
+    actionEnded: () => mobile?.endModifiedAction(),
+    modified: () => [KEY_CODES.ControlLeft, KEY_CODES.ControlRight, KEY_CODES.AltLeft, KEY_CODES.AltRight,
+      KEY_CODES.MetaLeft, KEY_CODES.MetaRight, KEY_CODES.ShiftLeft, KEY_CODES.ShiftRight].some(code => keys.has(code)),
   };
   lightBook = createLightBookInput({
     ...trackpadOptions, root: element("mobile-shortcuts"), active: () => lightBookEnabled, zoom: zoomRemoteContent, release,
@@ -2598,11 +2616,11 @@ export function createClient(options: ClientOptions = {}) {
   });
   const screenTrackpad = createTrackpadInput(canvas, {
     ...trackpadOptions, active: screenTrackpadEnabled, touchOnly: true, picture: pictureZoom,
-    actionStarted: () => { if (lightBookEnabled) lightBook?.usedModifiers(); },
-    actionEnded: () => { if (lightBookEnabled) lightBook?.consumeLatches(); },
+    actionStarted: () => { mobile?.beginModifiedAction(); if (lightBookEnabled) lightBook?.usedModifiers(); },
+    actionEnded: () => { if (lightBookEnabled) lightBook?.consumeLatches(); else mobile?.endModifiedAction(); },
   });
   mobile = createMobileControls({
-    canvas, viewport, input: element("mobile-input"), bar: element("mobile-shortcuts"), toggle: element("mobile-keyboard"),
+    canvas, viewport, input: element("mobile-input"), bar: element("mobile-shortcuts"), toggle: element("landscape-keyboard"),
     fullscreenExit: element("mobile-fullscreen-exit"), exitFullscreen: () => { void displayMode(windowMode); },
     fullscreenRotate: element("mobile-fullscreen-rotate"), rotateScreen: toggleLandscape,
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },
@@ -2612,6 +2630,12 @@ export function createClient(options: ClientOptions = {}) {
     isToolsOpen: () => options.isToolsOpen?.() ?? !element("tool-panel").hidden,
     hardwareKey: (event) => hardwareKey(event, true), composition: release,
     paste: (event) => { void clipboard.paste(event); },
+    modifier(name, pressed) {
+      const code = KEY_CODES[name];
+      if (pressed === keys.has(code) || !send({type:"key",code,pressed})) return false;
+      if (pressed) keys.add(code); else keys.delete(code);
+      return true;
+    },
     chord: (codes) => {
       if(!ready||!codes.every(code=>Object.hasOwn(KEY_CODES,code)))return;
       if(codes.includes("KeyV")&&codes.some(code=>code==="ControlLeft"||code==="ControlRight")) {
@@ -2640,7 +2664,8 @@ export function createClient(options: ClientOptions = {}) {
       focusDesktopInput();
       void captureKeyboard();
     },
-    switchLightBookPanel() { release(); mobile?.hideKeyboard(); },
+    switchLightBookPanel() { release(); mobile?.reset(); },
+    showSystemKeyboard() { if (lightBookEnabled && mobile?.isTouch()) mobile.showKeyboard(); },
     setScreenControl(value: ScreenControlMode) {
       if (screenControl === value) return;
       release();

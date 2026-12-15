@@ -1,0 +1,89 @@
+import { memo, useState, type CSSProperties, type ReactNode } from "react";
+import { House, Keyboard, KeyboardMusic, PanelsTopLeft, Settings2, Touchpad } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { LightBook } from "./LightBook";
+import { MOBILE_ROWS, type MobileShortcut } from "./mobile";
+import { trackpadClickFeedback } from "./platform";
+
+const panels = ["keyboard", "trackpad", "settings"] as const;
+export type Panel = typeof panels[number];
+const icons = [Keyboard, Touchpad, Settings2];
+const shortcuts = [...MOBILE_ROWS.flat(), {label: "Super+Space", key: "Space", modifiers: ["MetaLeft"]}, ...Array.from({length: 12}, (_, i) => ({ label: "F" + (i+1), key: "F" + (i+1) }))];
+
+const Shortcut = memo(function Shortcut({ item, ready }: { item: MobileShortcut; ready: boolean }) {
+  const { t } = useTranslation();
+  const names: Record<string, string> = { ArrowUp: t("arrowUp"), ArrowDown: t("arrowDown"), ArrowLeft: t("arrowLeft"), ArrowRight: t("arrowRight"), Backspace: t("backspace") };
+  const label = item.modifier ? t("stickyKey", { key: item.label }) : names[item.key ?? ""] ?? item.label;
+  return <button type="button" className="mobile-key" disabled={!ready}
+    data-mobile-key={item.key} data-mobile-modifiers={item.modifiers?.join(" ")} data-mobile-text={item.text}
+    aria-label={label} title={label} aria-pressed={item.modifier ? false : undefined}>{item.label}</button>;
+});
+
+interface DockProps {
+  active: boolean;
+  ready: boolean;
+  panel: Panel;
+  select: (panel: Panel) => void;
+  haptics: boolean;
+  landscapeShortcuts: boolean;
+  homeHref: string;
+  homeLabel: string;
+  children: ReactNode;
+}
+
+export function ControlDock({ active, ready, panel, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
+  const { t } = useTranslation();
+  const [keys, setKeys] = useState(false);
+  const expanded = active ? keys : landscapeShortcuts;
+  const index = panels.indexOf(panel);
+  const labels = [t("keyboardTab"), t("lightbookTrackpad"), t("settings")];
+  const toggleLabel = keys ? t("showTabs") : t("showKeys");
+  const feedback = () => { if (haptics) trackpadClickFeedback("selection"); };
+  return <nav id="mobile-shortcuts" className="mobile-shortcuts" aria-label={t("controlsHome")} data-panels={active || landscapeShortcuts}
+    data-deck={active} data-panel={panel} data-keys={expanded}>
+    <div className="dock-strip" onPointerDown={event => event.preventDefault()}>
+      <button className="dock-edge dock-toggle" type="button" hidden={!active} aria-label={toggleLabel} title={toggleLabel}
+        aria-pressed={keys} onClick={() => { setKeys(!keys); feedback(); }}>
+        <KeyboardMusic aria-hidden="true"/><PanelsTopLeft aria-hidden="true"/>
+      </button>
+      <div className="dock-center">
+        <div className="dock-tabs" role="tablist" aria-label={t("controlsHome")} inert={expanded}
+          style={{"--tab-index":index} as CSSProperties}>
+          {panels.map((name,i) => {
+            const Icon = icons[i];
+            return <button key={name} id={"tab-"+name} type="button" role="tab" aria-selected={panel===name}
+              tabIndex={panel===name ? 0 : -1} onKeyDown={event => {
+                const to = event.key==="ArrowLeft" ? (i+2)%3 : event.key==="ArrowRight" ? (i+1)%3 :
+                  event.key==="Home" ? 0 : event.key==="End" ? 2 : -1;
+                if (to < 0) return;
+                event.preventDefault();
+                document.getElementById("tab-"+panels[to])?.focus({preventScroll:true});
+                select(panels[to]);
+              }}
+              aria-controls={"panel-"+name} onClick={() => { if (panel!==name) feedback(); select(name); }}>
+              <Icon aria-hidden="true"/><span>{labels[i]}</span>
+            </button>;
+          })}
+        </div>
+        <div className="dock-shortcuts" inert={!expanded} role="toolbar" aria-label={t("mobileShortcuts")}>
+          {shortcuts.map(item => <Shortcut key={item.key ?? item.label} item={item} ready={ready}/>)}
+        </div>
+      </div>
+      <a className="dock-edge" href={homeHref} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>
+    </div>
+    <div className="dock-content" hidden={!active}>
+      <div className="dock-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard" inert={panel!=="keyboard"}>
+        <LightBook active={active} ready={ready}/>
+      </div>
+      <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" inert={panel!=="trackpad"}>
+        <div id="lightbook-trackpad" className="lightbook-trackpad" role="application" aria-label={t("lightbookTrackpad")}
+          aria-disabled={!ready} title={t("lightbookTrackpadHelp")} tabIndex={active && panel==="trackpad" ? 0 : -1}>
+          <Touchpad size={32} strokeWidth={1.35} aria-hidden="true"/>
+        </div>
+      </div>
+      <div className="dock-panel dock-settings" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" inert={panel!=="settings"}>
+        {children}
+      </div>
+    </div>
+  </nav>;
+}

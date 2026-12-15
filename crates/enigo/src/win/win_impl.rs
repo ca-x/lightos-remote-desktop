@@ -214,27 +214,8 @@ impl Mouse for Enigo {
         send_input(&[input])
     }
 
-    // Sends a scroll event to the X11 server via `XTest` extension
     fn scroll(&mut self, length: i32, axis: Axis) -> InputResult<()> {
-        debug!("\x1b[93mscroll(length: {length:?}, axis: {axis:?})\x1b[0m");
-        let input = match axis {
-            Axis::Horizontal => mouse_event(
-                MOUSEEVENTF_HWHEEL,
-                length * (WHEEL_DELTA as i32),
-                0,
-                0,
-                self.dw_extra_info,
-            ),
-            Axis::Vertical => mouse_event(
-                MOUSEEVENTF_WHEEL,
-                -length * (WHEEL_DELTA as i32),
-                0,
-                0,
-                self.dw_extra_info,
-            ),
-        };
-        send_input(&[input])?;
-        Ok(())
+        self.scroll_delta(length * (WHEEL_DELTA as i32), axis)
     }
 
     fn main_display(&self) -> InputResult<(i32, i32)> {
@@ -370,6 +351,19 @@ impl Keyboard for Enigo {
 }
 
 impl Enigo {
+    /// Send high-resolution wheel motion in Win32 units (120 per detent).
+    pub fn scroll_delta(&mut self, delta: i32, axis: Axis) -> InputResult<()> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let (flags, amount) = match axis {
+            Axis::Horizontal => (MOUSEEVENTF_HWHEEL, delta),
+            Axis::Vertical => (MOUSEEVENTF_WHEEL, -delta),
+        };
+        send_input(&[mouse_event(flags, amount, 0, 0, self.dw_extra_info)])
+    }
+
+
     /// Create a new Enigo struct to establish the connection to simulate input
     /// with the specified settings
     ///

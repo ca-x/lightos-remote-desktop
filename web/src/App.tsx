@@ -1,20 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Field, Input, Label, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { Activity, Check, ChevronRight, Clipboard, Command, Expand, House, Info, Keyboard, List, Menu, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
+import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import * as Menubar from "@radix-ui/react-menubar";
 import { useTranslation } from "react-i18next";
 import { createClient } from "./client";
-import { LightBook } from "./LightBook";
+import { ControlDock, type Panel } from "./ControlDock";
+import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
 import { isMobilePlatform } from "./platform";
-import { supportsLightBook } from "./lightbook-input";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
-import { MOBILE_ROWS, type MobileShortcut } from "./mobile";
 import type { ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+import { readTouchPreferences, touchKey, lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
@@ -88,17 +87,21 @@ function Workspace() {
   const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [language, setLanguage] = useState<LanguagePreference>(() => readPreference(languageKey, languages, "system"));
   const [theme, setTheme] = useState<ThemePreference>(() => readPreference(themeKey, themes, "system"));
-  const [lightBookPreference, setLightBookPreference] = useState(() => readPreference(lightBookKey, lightBookModes, "off"));
   const mobile = isMobilePlatform();
-  const lightBookAvailable = supportsLightBook();
+  const [showDeck, setShowDeck] = useState(mobile);
   const [landscape, setLandscape] = useState(false);
   const [landscapeShortcuts, setLandscapeShortcuts] = useState(false);
-  const [trackpadPanel, setTrackpadPanel] = useState(false);
+  const [panel, setPanel] = useState<Panel>("keyboard");
+  const lastPanel = useRef<Panel>("keyboard");
+  const [touch, setTouch] = useState(readTouchPreferences);
+  const [defaultKeyboard] = useState(() => window.innerWidth >= 680 ? "on" : "off");
+  const [lightBookPreference, setLightBookPreference] = useState(() => readPreference(lightBookKey, lightBookModes, defaultKeyboard));
   const [screenControl, setScreenControl] = useState(() => readPreference(screenControlKey, screenControlModes, "trackpad"));
-  const lightBookActive = lightBookAvailable && lightBookPreference === "on";
-  const showDeck = !landscape && lightBookActive;
-  const showShortcuts = landscape ? landscapeShortcuts : !lightBookActive;
-  const inputState = useRef({ showDeck, screenControl });
+  const systemKeyboard = lightBookPreference === "off";
+  const inputState = useRef({ showDeck, screenControl, touch });
+  const displayFields = useSettingsSection(showDeck);
+  const preferences = useSettingsSection(showDeck);
+  const about = useSettingsSection(showDeck);
   const lifecycle = useRef<ReturnType<typeof createClient> | null>(null);
   const popover = useRef({ open, close });
   useAutoRefresh(true, () => lifecycle.current?.refreshDesktops() ?? Promise.resolve());
@@ -113,10 +116,11 @@ function Workspace() {
         translate: translateClient,
         lightBook: inputState.current.showDeck,
         screenControl: inputState.current.screenControl,
+        touch: () => inputState.current.touch,
         onLandscape(active) {
           setLandscape(active);
           setLandscapeShortcuts(false);
-          setTrackpadPanel(false);
+          setShowDeck(!active);
           setMenu("");
         },
         onControls: setControls,
@@ -126,7 +130,7 @@ function Workspace() {
           if (state === "busy") { setSettingsOpen(false); setUtility(null); setMenu(""); }
         },
         onSessionView: setView,
-        onStatus: (id, text) => setStatus((current) => ({ ...current, [id]: text })),
+        onStatus: (id, text) => setStatus(current => current[id] === text ? current : { ...current, [id]: text }),
         onToolbarDock: setEdge,
         onToolbarDirection: setToolDirection,
         isToolsOpen: () => popover.current.open,
@@ -148,14 +152,31 @@ function Workspace() {
   }, []);
 
   useLayoutEffect(() => {
-    inputState.current = { showDeck, screenControl };
+    inputState.current = { showDeck, screenControl, touch };
     lifecycle.current?.setLightBook(showDeck);
     lifecycle.current?.setScreenControl(screenControl);
-  }, [showDeck, screenControl]);
+  }, [showDeck, screenControl, touch]);
   useLayoutEffect(() => {
     lifecycle.current?.layoutMobile();
     lifecycle.current?.layoutTools();
-  }, [landscape, showDeck, showShortcuts]);
+  }, [landscape, showDeck, landscapeShortcuts]);
+
+  useEffect(() => {
+    if (!showDeck || panel !== "keyboard" || !systemKeyboard || !controls.ready) return;
+    const resume = () => {
+      if (!document.hidden && document.activeElement?.id !== "mobile-input") lifecycle.current?.showSystemKeyboard();
+    };
+    resume();
+    // Restore focus once after a fullscreen exit or a modal focus trap finishes.
+    const restore = requestAnimationFrame(resume);
+    document.addEventListener("visibilitychange", resume);
+    document.addEventListener("fullscreenchange", resume);
+    return () => {
+      cancelAnimationFrame(restore);
+      document.removeEventListener("visibilitychange", resume);
+      document.removeEventListener("fullscreenchange", resume);
+    };
+  }, [showDeck, panel, systemKeyboard, controls.ready]);
 
   useEffect(() => {
     const apply = () => {
@@ -183,7 +204,8 @@ function Workspace() {
       if (event.key === languageKey || event.key === null) setLanguage(readPreference(languageKey, languages, "system"));
       if (event.key === themeKey || event.key === null) setTheme(readPreference(themeKey, themes, "system"));
       if (event.key === screenControlKey || event.key === null) setScreenControl(readPreference(screenControlKey, screenControlModes, "trackpad"));
-      if (event.key === lightBookKey || event.key === null) setLightBookPreference(readPreference(lightBookKey, lightBookModes, "off"));
+      if (event.key === touchKey || event.key === null) setTouch(readTouchPreferences());
+      if (event.key === lightBookKey || event.key === null) setLightBookPreference(readPreference(lightBookKey, lightBookModes, defaultKeyboard));
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -192,11 +214,33 @@ function Workspace() {
   useLayoutEffect(() => { lifecycle.current?.layoutTools(); }, [open, controls, language]);
   useEffect(() => { if (!open) setMenu(""); }, [open]);
   useEffect(() => { if (open) void lifecycle.current?.refreshDesktops(); }, [open, menu]);
-  const toggleLandscape = () => lifecycle.current?.toggleLandscape();
-  const toggleTrackpadPanel = () => {
-    lifecycle.current?.switchLightBookPanel();
-    setTrackpadPanel(!trackpadPanel);
+  const selectPanel = (next: Panel) => {
+    if (next !== panel) lifecycle.current?.switchLightBookPanel();
+    if (next === "keyboard" && systemKeyboard) lifecycle.current?.showSystemKeyboard();
+    if (next === "settings") void lifecycle.current?.refreshDesktops();
+    else lastPanel.current = next;
+    setPanel(next);
   };
+  const changeMode = (docked: boolean) => {
+    setMenu(""); setOpen(false); setSettingsOpen(false); setUtility(null);
+    setPanel(lastPanel.current);
+    const incoming = document.getElementById(docked ? "mobile-shortcuts" : "tools");
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (incoming?.animate && !reduced) {
+      incoming.getAnimations().forEach(animation => animation.cancel());
+      incoming.animate([{ opacity: 0, translate: docked ? "0 12px" : "6px 0" }, { opacity: 1, translate: "0 0" }],
+        { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
+    }
+    if (mobile) lifecycle.current?.toggleLandscape();
+    else setShowDeck(docked);
+  };
+  const modePicker = <ModePicker mobile={showDeck} change={changeMode}/>;
+  const keyboardPicker = <Picker label={t("keyboardType")} options={[t("systemKeys"),t("lightbookKeyboard")]}
+    first={systemKeyboard} change={system => {
+      const next = system ? "off" : "on";
+      savePreference(lightBookKey,next);
+      setLightBookPreference(next);
+    }}/>;
   const invoke = (id: string) => document.getElementById(id)?.click();
   const choose = (id: string, value: string) => {
     const node = document.getElementById(id) as HTMLSelectElement;
@@ -217,12 +261,11 @@ function Workspace() {
   const homeHref = viaLightOS ? "/return/lightos" : "/";
   const homeLabel = t(viaLightOS || entry.pathname.startsWith("/remote-desktop/")
     ? "mobileLightOSHome" : managerEntry ? "mobileRemoteHome" : "mobileHome");
-  const shortcut = (item: MobileShortcut) => {
-    const names: Record<string, string> = { ArrowUp: t("arrowUp"), ArrowDown: t("arrowDown"), ArrowLeft: t("arrowLeft"), ArrowRight: t("arrowRight"), Backspace: t("backspace") };
-    const label = item.modifier ? t("stickyKey", { key: item.label }) : names[item.key ?? ""] ?? item.label;
-    return <button key={item.key ?? item.text} type="button" className="mobile-key" disabled={!controls.ready}
-      data-mobile-key={item.key} data-mobile-modifiers={item.modifiers?.join(" ")} data-mobile-text={item.text}
-      aria-label={label} title={label} aria-pressed={item.modifier ? false : undefined}>{item.label}</button>;
+  const applyPreset = (size: string) => {
+    const [width, height] = size.split("×");
+    (document.getElementById("width") as HTMLInputElement).value = width;
+    (document.getElementById("height") as HTMLInputElement).value = height;
+    invoke("apply-size");
   };
   return <div className="scroll-area workspace-scroll-area"><main ref={viewport} id="viewport" className="fit scroll-viewport" aria-label={t("viewport")} data-input="pointer"
     onPointerDownCapture={(event) => {
@@ -257,21 +300,13 @@ function Workspace() {
     <button id="mobile-fullscreen-exit" className="mobile-fullscreen-exit" type="button" hidden aria-label={t("exitFullscreen")} title={t("exitFullscreen")}><Shrink size={22} aria-hidden="true"/></button>
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <p id="mobile-rotation-hint" className="mobile-rotation-hint" role="status" hidden>{t("rotateForSystemKeyboard")}</p>
-    <nav id="mobile-shortcuts" className="mobile-shortcuts" aria-label={t("mobileShortcuts")} data-panels={showDeck || showShortcuts}>
-      <div className="mobile-regular" hidden={!showShortcuts}>
-      <div className="mobile-shortcut-row" role="toolbar" aria-label={t("mobileRow1")}>
-        <button id="mobile-keyboard" className="mobile-key mobile-keyboard" type="button" disabled={!controls.ready} aria-label={t("showKeyboard")} title={t("showKeyboard")} aria-pressed="false"><Keyboard size={18} aria-hidden="true" /></button>
-        <ScrollArea axis="x" className="mobile-key-scroll-frame" contentClassName="mobile-key-scroll">{MOBILE_ROWS[0].map(shortcut)}</ScrollArea>
-      </div>
-      <div className="mobile-shortcut-row" role="toolbar" aria-label={t("mobileRow2")}>
-        <button id="mobile-menu" className="mobile-key" type="button" hidden={landscape} data-mobile-action="menu" aria-label={t("mobileMenu")} title={t("mobileMenu")}><Menu size={18} aria-hidden="true" /></button>
-        <a id="mobile-home" className="mobile-key mobile-home" hidden={landscape} href={homeHref} aria-label={homeLabel} title={homeLabel}><House size={18} aria-hidden="true" /></a>
-        {!landscape && <button className="mobile-key" type="button" onClick={toggleLandscape} aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={18} aria-hidden="true"/></button>}
-        <ScrollArea axis="x" className="mobile-key-scroll-frame" contentClassName="mobile-key-scroll">{MOBILE_ROWS[1].map(shortcut)}</ScrollArea>
-      </div>
-      </div>
-      <LightBook active={showDeck} trackpad={trackpadPanel} onToggleTrackpad={toggleTrackpadPanel} ready={controls.ready} audioAvailable={controls.audioAvailable} audioEnabled={controls.audioEnabled} fullscreen={view.fullscreen} homeHref={homeHref} homeLabel={homeLabel} />
-    </nav>
+    <ControlDock active={showDeck} ready={controls.ready} panel={panel} select={selectPanel}
+      haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
+      <DockSettings controls={controls} view={view} status={status} mode={modePicker} keyboard={keyboardPicker}
+        display={displayFields.dock} preferences={preferences.dock} about={about.dock}
+        setRemoteInput={mobile ? undefined : enabled => lifecycle.current?.setRemoteInput(enabled)}
+        utility={showUtility} choose={choose} invoke={invoke}/>
+    </ControlDock>
     <aside id="tools" className={open ? "is-open" : ""} data-edge={edge} aria-label={t("title")}>
       <div className="tool-shell">
       <button type="button" id="tools-toggle" className="tool-handle" title={t("drag")} aria-label={t(open ? "close" : "open")} aria-expanded={open} aria-controls="tool-panel" onClick={() => { setOpen(!open); setMenu(""); }}>
@@ -299,12 +334,7 @@ function Workspace() {
               <Submenu label={`${t("resolution")} · ${view.width} × ${view.height}`} disabled={noResize}>
                 {controls.desktopMode === "physical" && <Menubar.Item className="session-menu-item" onSelect={() => invoke("restore-display")}>{t("restoreDisplay")}</Menubar.Item>}
                 {controls.desktopMode === "physical" && <Menubar.Separator className="session-menu-separator" />}
-                {["1280×720", "1600×900", "1920×1080", "2560×1440"].map((size) => <Menubar.Item className="session-menu-item" key={size} onSelect={() => {
-                  const [width, height] = size.split("×");
-                  (document.getElementById("width") as HTMLInputElement).value = width;
-                  (document.getElementById("height") as HTMLInputElement).value = height;
-                  invoke("apply-size");
-                }}>{size}</Menubar.Item>)}
+                {sizes.map(size => <Menubar.Item className="session-menu-item" key={size} onSelect={() => applyPreset(size)}>{size}</Menubar.Item>)}
                 <Menubar.Separator className="session-menu-separator" />
                 <Menubar.Item className="session-menu-item" onSelect={() => showSettings(0)}>{t("customResolution")}</Menubar.Item>
               </Submenu>
@@ -340,11 +370,11 @@ function Workspace() {
               <Menubar.Separator className="session-menu-separator" />
               <Menubar.Item className="session-menu-item" onSelect={() => showUtility("clipboard")}>{t("input")}<span className="menu-trailing">…</span></Menubar.Item>
             </ToolMenu>
-            {!landscape && <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
+            <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label connection-state"><span className={controls.ready ? "connection-dot online" : "connection-dot"} aria-hidden="true" /><span aria-live="polite">{status.state}</span></Menubar.Label>
               <div className="session-menu-status"><p>{status.performance}</p><p>{status["video-details"]}</p><p role="status">{status["desktop-status"]}</p><p role="status" aria-live="polite">{status.message}</p></div>
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(2)}>{t("about")}</Menubar.Item>
-            </ToolMenu>}
+            </ToolMenu>
           </Menubar.Root>
           <Button id="audio" className="icon-button toolbar-action" title={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-label={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-pressed={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable}>{controls.audioEnabled ? <Volume2 size={19} aria-hidden="true" /> : <VolumeX size={19} aria-hidden="true" />}</Button>
           <Button id="landscape-keyboard" className="icon-button toolbar-action" hidden={!landscape} title={t("showKeyboard")} aria-label={t("showKeyboard")} aria-pressed={false} disabled={!controls.ready}><Keyboard size={19} aria-hidden="true"/></Button>
@@ -352,7 +382,7 @@ function Workspace() {
           <div className="toolbar-end">
             <Button id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></Button>
             <Button id="fullscreen" hidden={landscape} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</Button>
-            {landscape && <Button className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={toggleLandscape}><Smartphone size={19} aria-hidden="true"/></Button>}
+            {landscape && <Button className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></Button>}
           </div>
         </div>
       </div>
@@ -402,16 +432,30 @@ function Workspace() {
       <DialogBackdrop className="settings-backdrop" />
       <div className="settings-positioner">
         <DialogPanel className="settings-dialog">
-          <header className="settings-heading settings-heading-compact"><span className="settings-eyebrow">LightOS Remote Desktop</span><DialogTitle className="visually-hidden">{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setSettingsOpen(false)} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
+          <header className="settings-heading settings-heading-compact">{!showDeck && modePicker}<DialogTitle className="visually-hidden">{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setSettingsOpen(false)} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
           <TabGroup className="settings-body" selectedIndex={settingsTab} onChange={setSettingsTab}>
             <TabList className="settings-tabs"><Tab><SlidersHorizontal size={16} aria-hidden="true" />{t("displayMenu")}</Tab><Tab><Palette size={16} aria-hidden="true" />{t("preferences")}</Tab><Tab><Info size={16} aria-hidden="true" />{t("about")}</Tab></TabList>
             <div className="scroll-area settings-scroll-area"><TabPanels ref={settingsScroll} className="settings-content scroll-viewport" tabIndex={0}>
-              <TabPanel unmount={false}>
+              <TabPanel unmount={false}>{displayFields.dialog}</TabPanel>
+              <TabPanel unmount={false}>{preferences.dialog}</TabPanel>
+              <TabPanel unmount={false}>{about.dialog}</TabPanel>
+            </TabPanels><Scrollbars target={settingsScroll} axis="y" /></div>
+          </TabGroup>
+        </DialogPanel>
+      </div>
+    </Dialog>
+    {displayFields.render(<>
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
           {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
           <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><Button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</Button></div>
           {!controls.resizeAvailable && <p>{t("physicalResize")}</p>}
-          <form id="resize" className="resolution-grid" aria-label={t("resolution")}>
+          {showDeck && !noResize && <label className="touch-option">{t("displayPresets")}
+            <select value="" onChange={e => applyPreset(e.target.value)}>
+              <option value="" disabled>{view.width} × {view.height}</option>
+              {sizes.map(size => <option key={size}>{size}</option>)}
+            </select>
+          </label>}
+          <form hidden={showDeck && !controls.resizeAvailable} id="resize" className="resolution-grid" aria-label={t("resolution")}>
             <Field><Label>{t("width")}</Label><Input id="width" type="number" min="320" max="3840" step="1" defaultValue="1280" required disabled={noResize} /></Field>
             <Field><Label>{t("height")}</Label><Input id="height" type="number" min="200" max="2160" step="1" defaultValue="720" required disabled={noResize} /></Field>
             <Button id="apply-size" type="submit" disabled={noResize}>{t("resize")}</Button>
@@ -422,19 +466,20 @@ function Workspace() {
           <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
           <p id="encoder-status" role="status" />
           <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>
-          <p>{t("streamHelp")}</p>
+          {!showDeck && <p>{t("streamHelp")}</p>}
         </section>
-
-              </TabPanel>
-              <TabPanel unmount={false}>
+    </>)}
+    {preferences.render(<>
         <section id="preferences-section" className="settings-section"><h3>{t("preferences")}</h3>
           <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
           <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
-          <Field className="preference-field lightbook-setting">
-            <Label className="lightbook-setting-label" htmlFor="lightbook-toggle"><span>{t("fullKeyboardMode")}</span><input id="lightbook-toggle" type="checkbox" role="switch" className="lightbook-switch" checked={lightBookActive} disabled={!lightBookAvailable} aria-describedby="lightbook-setting-help" onChange={(event) => { const value=event.target.checked ? "on" : "off"; savePreference(lightBookKey,value);setLightBookPreference(value); }}/></Label>
-            <p id="lightbook-setting-help">{t(lightBookAvailable ? "lightbookDescription" : "lightbookUnavailable")}</p>
-          </Field>
-          {mobile && <Field className="preference-field">
+          {!showDeck && keyboardPicker}
+        </section>
+        {(mobile || showDeck) && <TouchOptions value={touch} change={next => {
+          savePreference(touchKey, JSON.stringify(next));
+          setTouch(next);
+        }}>
+          <Field className="preference-field">
             <Label htmlFor="screen-control-trigger">{t("screenControlMode")}</Label>
             <Select id="screen-control" aria-label={t("screenControlMode")} value={screenControl} onChange={(event) => {
               const value = event.target.value as ScreenControlMode;
@@ -444,23 +489,16 @@ function Workspace() {
               <option value="trackpad">{t("trackpadMode")}</option>
               <option value="touchscreen">{t("touchscreenMode")}</option>
             </Select>
-          </Field>}
-        </section>
-
-              </TabPanel>
-              <TabPanel unmount={false}>
-                <section className="settings-section about-section" aria-label={t("about")}>
+          </Field>
+        </TouchOptions>}
+    </>)}
+    {about.render(<>
+        <section className="settings-section about-section" aria-label={t("about")}>
                   <div className="about-brand"><img src={logo} width="48" height="48" alt="" /><div><h3>LightOS Remote Desktop</h3><p>{t("aboutDescription")}</p></div></div>
                   <dl className="about-details"><div><dt>{t("version")}</dt><dd id="software-version">{view.version || (version && version !== "__LIGHTOS_VERSION__" ? `v${version}` : t("developmentBuild"))}</dd></div><div><dt>{t("license")}</dt><dd>PolyForm Noncommercial License 1.0.0</dd></div></dl>
                   <div className="about-links"><a href="https://github.com/ca-x/lightos-remote-desktop" target="_blank" rel="noreferrer">{t("projectRepository")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/releases" target="_blank" rel="noreferrer">{t("releaseNotes")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/issues" target="_blank" rel="noreferrer">{t("reportIssue")}</a><a href="https://github.com/ca-x/lightos-remote-desktop/blob/main/LICENSE" target="_blank" rel="noreferrer">{t("license")}</a></div>
-                  <p className="mobile-help">{t(screenControl === "trackpad" ? "screenTrackpadHelp" : "touchHelp")}</p>
                 </section>
-              </TabPanel>
-            </TabPanels><Scrollbars target={settingsScroll} axis="y" /></div>
-          </TabGroup>
-        </DialogPanel>
-      </div>
-    </Dialog>
+    </>)}
   </main><Scrollbars target={viewport} /></div>;
 }
 

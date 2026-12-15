@@ -99,21 +99,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .touch-desktop .mobile-help { display: block; }
 .touch-desktop #tools-toggle { opacity: 0; pointer-events: none; }
 .touch-desktop #tools.is-open #tools-toggle, .mobile-landscape #tools #tools-toggle { opacity: 1; pointer-events: auto; }
-.touch-desktop .mobile-shortcuts { position: fixed; left: var(--dock-left, 0px); bottom: var(--keyboard-inset, 0px); width: var(--dock-width, 100vw); z-index: 12; display: flex; flex-direction: column; gap: 0; background: var(--surface); color: var(--text); }
-.mobile-regular { display: flex; flex-direction: column; gap: 4px; padding: 8px max(5px, var(--lzc-safe-area-inset-right)) calc(8px + var(--lzc-safe-area-inset-bottom)) max(5px, var(--lzc-safe-area-inset-left)); background: var(--surface); color: var(--text); border-top: 1px solid var(--border); }
-.touch-desktop.software-keyboard-visible .mobile-regular,
-.mobile-regular:has(+ .lightbook-deck:not([hidden])) { padding-bottom: 8px; }
-.mobile-landscape .mobile-regular { padding-top: 4px; padding-bottom: max(4px, var(--lzc-safe-area-inset-bottom)); }
-.mobile-landscape .mobile-regular:has(+ .lightbook-deck:not([hidden])) { padding-bottom: 4px; }
-.mobile-shortcut-row { display: flex; gap: 6px; min-width: 0; }
-.mobile-key-scroll { display: flex; gap: 6px; width: max-content; min-width: 100%; touch-action: pan-x; }
-.mobile-key-scroll::-webkit-scrollbar { display: none; }
-.mobile-key { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-width: 28px; height: 28px; min-height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 12px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap; touch-action: pan-x; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.mobile-keyboard, .mobile-home { width: 28px; padding: 0; touch-action: manipulation; }
-#mobile-menu { width: 40px; min-width: 40px; padding: 0; }
-.mobile-key svg { width: 18px; height: 18px; }
-.mobile-key:active:not(:disabled) { transform: translateY(1px); opacity: .72; }
-.mobile-key[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: var(--accent); }
 .mobile-fullscreen-exit { display: none; position: fixed; z-index: 13; top: calc(var(--mobile-top, 0px) + max(8px, var(--lzc-safe-area-inset-top))); left: calc(var(--mobile-left, 0px) + var(--mobile-width, 100vw) - max(8px, var(--lzc-safe-area-inset-right)) - 44px); width: 44px; height: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 10px; background: #24272bd9; color: #fff; touch-action: manipulation; }
 .mobile-fullscreen-rotate { margin-top: 48px; }
 .mobile-fullscreen:not(.mobile-landscape) .mobile-fullscreen-exit { display: inline-flex; }
@@ -124,9 +109,9 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 
 
 /* A single clipped shell grows out of the handle without scaling its controls. */
-.tool-shell { position: absolute; left: var(--shell-x, 0px); top: var(--shell-y, 0px); width: var(--shell-width, var(--tool-handle-size)); height: var(--shell-height, var(--tool-height)); border-radius: var(--tool-radius); clip-path: inset(var(--clip-top, 0px) var(--clip-right, 0px) var(--clip-bottom, 0px) var(--clip-left, 0px) round var(--tool-radius)); transition: clip-path 200ms var(--ease-out); }
+.tool-shell { position: absolute; left: var(--shell-x, 0px); top: var(--shell-y, 0px); width: var(--shell-width, var(--tool-handle-size)); height: var(--shell-height, var(--tool-height)); border-radius: var(--tool-radius); clip-path: inset(var(--clip-top, 0px) var(--clip-right, 0px) var(--clip-bottom, 0px) var(--clip-left, 0px) round var(--tool-radius)); transition: clip-path 180ms var(--ease-out); }
 .tool-shell::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--surface); opacity: 0; transition: opacity 125ms ease 150ms; }
-#tools.is-open .tool-shell { clip-path: inset(0 0 0 0 round var(--tool-radius)); transition: clip-path 240ms var(--ease-out) 40ms; }
+#tools.is-open .tool-shell { clip-path: inset(0 0 0 0 round var(--tool-radius)); transition: clip-path 220ms var(--ease-out); }
 #tools.is-open .tool-shell::before { opacity: 1; transition-delay: 0s; }
 .toolbar-scroll-area { position: absolute !important; left: var(--panel-x, 0px); top: var(--panel-y, 0px); width: max-content; max-width: var(--panel-max-width, calc(100vw - 64px)); }
 .remote-toolbar { position: relative; display: flex; align-items: center; width: max-content; max-width: var(--panel-max-width, calc(100vw - 64px)); height: var(--tool-height); padding: 2px; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; scrollbar-width: none; color: var(--icon); opacity: 0; pointer-events: none; transition: opacity 125ms var(--ease-out); }
@@ -298,7 +283,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .scroll-viewport::-webkit-scrollbar, .textarea-scroll-area textarea::-webkit-scrollbar { display: none; }
 .textarea-scroll-area textarea { display: block; scrollbar-width: none; }
 .menu-scroll-content { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px 6px 6px; }
-.mobile-key-scroll-frame { flex: 1; overflow: hidden; }
 .custom-scrollbars { position: absolute; z-index: 1; pointer-events: none; }
 .workspace-scroll-area > .custom-scrollbars { z-index: 7; }
 .scrollbar-track { position: absolute; opacity: 0; pointer-events: auto; touch-action: none; user-select: none; transition: opacity 180ms ease; }
@@ -318,82 +302,207 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 @media (pointer: coarse) { .scrollbar-track { pointer-events: none; } }
 @media (prefers-reduced-motion: reduce) { .scrollbar-track, .scrollbar-thumb::before, .custom-select-trigger > svg, .custom-select-options { transition: none; } }
 
-/* LightBook keeps its own dark hardware palette, independent of page theme. */
-.lightbook-setting-label { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 16px; }
-.lightbook-switch { appearance: none; width: 38px; height: 22px; min-height: 22px; padding: 2px; border-radius: 999px; background: var(--border); cursor: pointer; }
-.lightbook-switch::after { content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--field); box-shadow: 0 1px 2px #0004; }
-.lightbook-switch:checked { background: var(--accent); border-color: var(--accent); }
-.lightbook-switch:checked::after { transform: translateX(16px); }
-.lightbook-switch:disabled { cursor: default; opacity: .4; }
-#viewport.touch-desktop.lightbook-mode { --lightbook-bottom-safe: var(--lzc-safe-area-inset-bottom); }
-#viewport.touch-desktop.lightbook-mode.software-keyboard-visible { --lightbook-bottom-safe: 0px; }
-/* Size the dock by key width and cap it at half the usable height on short screens. */
-.lightbook-deck {
+/* The viewport and the three panels share one stable keyboard-sized reservation. */
+.touch-desktop .mobile-shortcuts {
+  --strip: 54px; --edge: 48px; --gap: clamp(3px, .85vw, 6px);
+  --inset: clamp(4px, 1.25vw, 12px);
+  --left: max(var(--inset), var(--lzc-safe-area-inset-left));
+  --right: max(var(--inset), var(--lzc-safe-area-inset-right));
+  --safe: max(8px, var(--lzc-safe-area-inset-bottom));
+  --deck-height: min(calc((var(--mobile-height, 100dvh) - var(--lzc-safe-area-inset-top) + var(--safe)) / 2), calc(446px + var(--safe)));
+  --key: #fff; --special-key: #ced2dc; --keybed: #e3e6ec;
+  position: fixed; z-index: 12; left: var(--dock-left, 0px); bottom: var(--keyboard-inset, 0px);
+  width: var(--dock-width, 100vw); background: var(--page); color: var(--text);
+  display: grid; grid-template-rows: var(--strip) minmax(0, 1fr);
+  padding: 0 var(--right) var(--safe) var(--left);
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-  --surface: #000; --control: #303032; --field: #1c1c1e; --text: #eee; --border: transparent; --accent: #eee; --selected: #d6d6d8;
-  --lightbook-gap: clamp(2px, .6vw, 4px); --lightbook-inset: clamp(3px, .8vw, 6px); --lightbook-controls-height: 34px;
-  --lightbook-left: max(var(--lightbook-inset), var(--lzc-safe-area-inset-left)); --lightbook-right: max(var(--lightbook-inset), var(--lzc-safe-area-inset-right));
-  --lightbook-bottom: max(var(--lightbook-inset), var(--lightbook-bottom-safe, 0px));
-  --lightbook-width: calc(var(--mobile-width, 100vw) - var(--lightbook-left) - var(--lightbook-right));
-  --lightbook-key-width: calc((var(--lightbook-width) - 14 * var(--lightbook-gap)) / 15);
-  --lightbook-target-key-height: clamp(32px, calc(var(--lightbook-width) * .096), 48px);
-  --lightbook-panel-padding: calc(var(--lightbook-inset) + var(--lightbook-bottom) + var(--lightbook-controls-height) + 6 * var(--lightbook-gap));
-  --lightbook-panel-limit: calc((var(--mobile-height, 100dvh) - var(--lzc-safe-area-inset-top) + var(--lightbook-bottom-safe, 0px)) / 2);
-  /* The function row, four typing rows and arrow row add up to 6.3fr. */
-  --lightbook-panel-height: min(var(--lightbook-panel-limit), calc(var(--lightbook-panel-padding) + 6.3 * var(--lightbook-target-key-height)));
-  --lightbook-key-height: max(0px, calc((var(--lightbook-panel-height) - var(--lightbook-panel-padding)) / 6.3));
-  --lightbook-key-padding: min(2px, calc(var(--lightbook-key-height) * .16)); --lightbook-legend-ratio: 2;
-  --lightbook-primary-size: min(16px, calc(var(--lightbook-key-width) * .55), calc((var(--lightbook-key-height) - 2 * var(--lightbook-key-padding)) / var(--lightbook-legend-ratio)));
-  display: grid; grid-template-rows: var(--lightbook-controls-height) minmax(0, 1fr);
-  gap: var(--lightbook-gap); height: var(--lightbook-panel-height); min-height: 0; padding: var(--lightbook-inset) var(--lightbook-right) var(--lightbook-bottom) var(--lightbook-left); color: #eee; background: #000; color-scheme: dark;
 }
-.lightbook-controls { display: flex; align-items: stretch; justify-content: space-between; min-height: 0; border: 0; }
-.lightbook-brand { align-self: center; padding-left: 4px; color: #aaa; font-size: 10px; font-weight: 500; letter-spacing: .08em; }
-.lightbook-controls > div { display: flex; align-items: stretch; gap: var(--lightbook-gap); }
-.lightbook-controls .lightbook-tool { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 100%; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: #303032; color: #eee; box-shadow: none; touch-action: manipulation; transition: none; }
-.lightbook-controls .lightbook-tool[aria-pressed=true], .lightbook-controls .lightbook-tool:active:not(:disabled) { transform: none; background: #d6d6d8; color: #111; }
-.lightbook-keys { position: relative; z-index: 1; display: grid; grid-template-rows: minmax(0, .8fr) repeat(4, minmax(0, 1fr)) minmax(0, 1.5fr); gap: var(--lightbook-gap); min-height: 0; min-width: 0; padding: 0; border: 0; background: transparent; touch-action: none; }
-.lightbook-key-row { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: var(--lightbook-gap); min-width: 0; min-height: 0; }
-.lightbook-deck .lightbook-key { --lightbook-actual-key-width: calc(var(--lightbook-key-width) * var(--lightbook-key-units) + (var(--lightbook-key-units) - 1) * var(--lightbook-gap)); position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; width: 100%; height: 100%; gap: 0; padding: 0; border: 0; border-radius: min(6px, calc(var(--lightbook-key-height) * .22)); background: #444446; color: #f5f5f7; box-shadow: none; font: 400 min(var(--lightbook-primary-size), calc((var(--lightbook-actual-key-width) - 2 * var(--lightbook-key-padding)) / var(--lightbook-label-limit)))/1 system-ui, sans-serif; touch-action: none; white-space: nowrap; transition: none; }
-.lightbook-deck .lightbook-key-wide, .lightbook-function-row .lightbook-key { background: #303032; }
-.lightbook-deck [data-lightbook-key=Space] { background: #444446; }
+:root[data-theme=dark] .mobile-shortcuts { --key: #454549; --special-key: #323236; --keybed: #222225; }
+.touch-desktop .mobile-shortcuts[data-deck=true] {
+  top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--deck-height)); bottom: auto;
+  height: var(--deck-height);
+}
+.mobile-landscape .mobile-shortcuts { --strip: 46px; --safe: var(--lzc-safe-area-inset-bottom); }
+.mobile-landscape.software-keyboard-visible .mobile-shortcuts { --safe: 0px; }
+.dock-strip, .dock-edge, .dock-tabs button, .choice-control button, .mobile-key {
+  display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0; border: none;
+  background: transparent; color: inherit; text-decoration: none; white-space: nowrap; touch-action: manipulation;
+}
+.dock-strip { position: relative; z-index: 2; width: 100%; max-width: 900px; justify-self: center; background: var(--page); }
+.dock-edge { position: relative; height: 44px; flex: 0 0 var(--edge); color: var(--icon); border-radius: 12px; }
+.dock-edge svg { width: 21px; height: 21px; }
+.dock-toggle svg { position: absolute; transition: transform 155ms var(--ease-out), opacity 120ms ease; }
+.dock-toggle[aria-pressed=true] svg:first-child, .dock-toggle[aria-pressed=false] svg:last-child { opacity: 0; transform: scale(.78); }
+.dock-edge:active, .mobile-key:active:not(:disabled) { background: var(--pressed); }
+.dock-center { flex: 1; height: 44px; min-width: 0; position: relative; overflow: hidden; }
+.dock-tabs, .dock-shortcuts, .dock-panel {
+  position: absolute; inset: 0; transition: opacity 145ms ease, transform 175ms var(--ease-out);
+}
+.dock-tabs, .choice-control { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: stretch; isolation: isolate; }
+.dock-tabs::before, .choice-control::before {
+  content: ""; position: absolute; z-index: -1; inset: 4px auto 4px 0; width: calc(100% / 3);
+  background: var(--surface); border-radius: 11px; box-shadow: 0 1px 3px #10152114, inset 0 0 0 1px #8881;
+  transform: translateX(calc(100% * var(--tab-index))); transition: transform 190ms var(--ease-out);
+}
+.dock-tabs button { min-height: 0; gap: 6px; font-size: 14px; font-weight: 500; color: var(--muted); }
+.dock-tabs button[aria-selected=true], .choice-control button[aria-pressed=true] { color: var(--text); font-weight: 600; }
+.dock-tabs svg { width: 17px; height: 17px; flex-shrink: 0; }
+.dock-shortcuts { display: flex; align-items: center; gap: 5px; padding: 0 2px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x; }
+.dock-shortcuts::-webkit-scrollbar { display: none; }
+.mobile-key { min-width: 40px; flex: none; height: 36px; padding: 0 10px; background: var(--surface); border-radius: 9px; font-weight: 500; font-size: 14px; touch-action: pan-x; }
+.mobile-key[aria-pressed=true] { background: var(--text); color: var(--page); }
+.dock-center > [inert], .dock-panel[inert] { pointer-events: none; opacity: 0; }
+.dock-tabs[inert] { transform: translateX(-6px); }
+.dock-shortcuts[inert] { transform: translateX(6px); }
+.dock-panel[inert] { transform: translateY(6px); }
+.dock-content { position: relative; min-width: 0; min-height: 0; overflow: hidden; margin: 0 calc(-1 * var(--right)) calc(-1 * var(--safe)) calc(-1 * var(--left)); }
+.dock-panel { padding: 2px var(--right) var(--safe) var(--left); }
+#panel-keyboard { background: var(--keybed); padding-top: var(--gap); }
+/* If an IME is taller than our reservation keep navigation above it without resizing the desktop. */
+.software-keyboard-visible [data-deck=true][data-panel=keyboard] .dock-strip {
+  transform: translateY(min(0px, calc(var(--deck-height) - var(--strip) - var(--keyboard-inset))));
+}
+.software-keyboard-visible [data-panel=keyboard] #panel-keyboard { opacity: 0; pointer-events: none; }
+.lightbook-deck {
+  --lightbook-gap: var(--gap);
+  --lightbook-key-width: calc((var(--mobile-width, 100vw) - var(--left) - var(--right) - 14 * var(--gap)) / 15);
+  --lightbook-key-height: calc((var(--deck-height) - var(--strip) - var(--safe) - 6 * var(--gap)) / 6);
+  --lightbook-key-padding: min(2px, calc(var(--lightbook-key-height) * .16));
+  --lightbook-primary-size: min(18px, calc(var(--lightbook-key-width) * .61), calc(var(--lightbook-key-height) * .46));
+  height: 100%;
+}
+.lightbook-keys { display: grid; height: 100%; grid-template-rows: repeat(6, minmax(0, 1fr)); gap: var(--gap); touch-action: none; }
+.lightbook-key-row { display: grid; grid-template: minmax(0, 1fr) / repeat(60, minmax(0, 1fr)); gap: var(--gap); min-width: 0; min-height: 0; }
+.lightbook-deck .lightbook-key {
+  --lightbook-actual-key-width: calc(var(--lightbook-key-width) * var(--lightbook-key-units) + (var(--lightbook-key-units) - 1) * var(--gap));
+  position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0;
+  width: 100%; height: 100%; gap: 0; padding: 0; border: 0; border-radius: min(7px, calc(var(--lightbook-key-height) * .22));
+  background: var(--key); color: var(--text); box-shadow: 0 1px 0 #14182835;
+  font: 450 min(var(--lightbook-primary-size), calc((var(--lightbook-actual-key-width) - 2 * var(--lightbook-key-padding)) / var(--lightbook-label-limit)))/1 system-ui, sans-serif;
+  touch-action: none; white-space: nowrap; transition: background-color 85ms ease;
+}
+.lightbook-deck .lightbook-key-wide, .lightbook-function-row .lightbook-key { background: var(--special-key); }
+.lightbook-deck [data-lightbook-key=Space] { background: var(--key); }
 .lightbook-legend { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; max-width: calc(100% - 2 * var(--lightbook-key-padding)); max-height: calc(100% - 2 * var(--lightbook-key-padding)); transform: translate(var(--lightbook-legend-x, 0px), var(--lightbook-legend-y, 0px)); pointer-events: none; }
-.lightbook-legend small { font: inherit; font-size: .65em; color: #bbb; }
+.lightbook-legend small { font: inherit; font-size: .65em; color: var(--muted); }
 .lightbook-legend > * { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; line-height: 1; }
 .lightbook-legend-text { display: inline-block; white-space: pre; line-height: 1; }
 .lightbook-baseline { display: inline-block; width: 0; height: 0; padding: 0; margin: 0; vertical-align: baseline; }
 .lightbook-key-glyph { display: block; width: 1em; height: 1em; max-height: 100%; flex: none; }
-.lightbook-deck .lightbook-key.is-pressed, .lightbook-deck .lightbook-key:active:not(:disabled) { transform: none; background: #d6d6d8; color: #111; }
+.lightbook-deck .lightbook-key.is-pressed, .lightbook-deck .lightbook-key:active:not(:disabled) {
+  transform: none; background: var(--text); color: var(--page); box-shadow: none; transition: none;
+}
 .lightbook-key.is-pressed .lightbook-legend small { color: inherit; }
-.lightbook-deck .lightbook-key:disabled { opacity: 1; color: #777; }
-.lightbook-key:disabled .lightbook-legend small { color: inherit; }
-.lightbook-caps-led { position: absolute; width: 3px; height: 3px; left: 4px; top: 4px; border-radius: 50%; background: #777; }
-.lightbook-key[aria-pressed=true] .lightbook-caps-led { background: #111; }
-.lightbook-arrows { display: grid; grid-template: repeat(2, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr)); gap: var(--lightbook-gap); height: 100%; min-height: 0; align-self: start; pointer-events: none; }
-.lightbook-arrow-up { grid-area: 1 / 2; }
-.lightbook-arrow-left { grid-area: 2 / 1; }
-.lightbook-arrow-down { grid-area: 2 / 2; }
-.lightbook-arrow-right { grid-area: 2 / 3; }
-.lightbook-arrows > div { min-width: 0; min-height: 0; }
-.lightbook-arrows .lightbook-key { pointer-events: auto; }
-.lightbook-trackpad { position: relative; display: grid; place-items: center; width: 100%; min-height: 0; border: 1px solid #353537; border-radius: 8px; background: #171718; box-shadow: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.lightbook-trackpad-hint { color: #777; font-size: 12px; line-height: 1; letter-spacing: .08em; pointer-events: none; }
-.lightbook-trackpad.is-dragging .lightbook-trackpad-hint, .lightbook-trackpad:focus-visible .lightbook-trackpad-hint { color: #bbb; }
-.lightbook-deck :focus-visible { outline: none; box-shadow: none; background: #66666a; color: #fff; }
-.lightbook-deck .lightbook-trackpad:focus-visible { border-color: #aaa; background: #171718; }
-.lightbook-mode.software-keyboard-visible .mobile-shortcuts { height: auto; }
-.lightbook-mode.software-keyboard-visible .lightbook-deck { height: auto; grid-template-rows: var(--lightbook-controls-height); gap: 0; }
-.lightbook-mode.software-keyboard-visible .lightbook-keys, .lightbook-mode.software-keyboard-visible .lightbook-trackpad { display: none; }
-.lightbook-mode.mobile-fullscreen.software-keyboard-open .mobile-shortcuts { height: auto; }
-.lightbook-mode.mobile-fullscreen.software-keyboard-open .lightbook-deck { height: auto; grid-template-rows: var(--lightbook-controls-height); gap: 0; }
-.lightbook-mode.mobile-fullscreen.software-keyboard-open .lightbook-keys, .lightbook-mode.mobile-fullscreen.software-keyboard-open .lightbook-trackpad { display: none; }
-.lightbook-mode .mobile-input { color-scheme: dark; }
-@media (hover: hover) and (pointer: fine) { .lightbook-key:hover:not(:disabled):not(.is-pressed), .lightbook-controls .lightbook-tool:hover:not([aria-pressed=true]) { background: #56565a; } }
+.lightbook-deck .lightbook-key:disabled { opacity: 1; color: var(--muted); }
+.lightbook-caps-led { position: absolute; width: 3px; height: 3px; left: 4px; top: 4px; border-radius: 50%; background: var(--muted); }
+.lightbook-key[aria-pressed=true] .lightbook-caps-led { background: var(--running); }
+#panel-trackpad { padding-left: max(10px,var(--left)); padding-right: max(10px,var(--right)); }
+.lightbook-trackpad { display: grid; place-items: center; width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); color: var(--icon); touch-action: none; transition: background-color 120ms ease; }
+.lightbook-trackpad svg { opacity: .34; pointer-events: none; transition: opacity 120ms ease, transform 145ms var(--ease-out); }
+.lightbook-trackpad.is-dragging { background: var(--control); }
+.lightbook-trackpad.is-dragging svg { opacity: .86; transform: scale(.9); }
+.dock-settings { scrollbar-width: none; overflow-y: auto; overscroll-behavior: contain; padding: 0 max(12px,var(--right)) var(--safe) max(12px,var(--left)); font-size: 14px; }
+.dock-settings .settings-section { max-width: 720px; margin: 0 auto 12px; padding: 12px 16px; }
+.dock-settings::-webkit-scrollbar { display: none; }
+.dock-settings .custom-select-trigger { background: transparent; justify-content: flex-end; padding: 0; color: var(--muted); gap: 4px; font-size: 14px; }
+.dock-settings .custom-select-trigger[data-open] { color: var(--text); }
+.dock-settings .resolution-grid { grid-template-columns: 1fr 1fr; padding-top: 6px; }
+.dock-settings .resolution-grid > div { min-width: 0; }
+.dock-settings #encoder-status { margin: 0; text-align: right; }
+.dock-settings summary { cursor: pointer; padding: 10px 0; }
+.dock-settings .session-action { padding-block: 0; }
+.session-action button { justify-content: center; }
+:root[data-theme=dark] .choice-control::before, :root[data-theme=dark] .dock-tabs::before { background: #414146; }
+.choice-control[data-first=none]::before { display: none; }
+.dock-settings .dock-choices { padding-block: 5px; }
+.dock-settings h3 { margin: 2px 0 6px; }
+.dock-settings p { font-size: 13px; overflow-wrap: anywhere; line-height: 1.5; color: var(--muted); }
+.choice-row, .touch-option, .dock-action, .dock-settings .preference-field {
+  display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 10px;
+  margin: 0; padding: 0; font-size: 14px; font-weight: 400; color: var(--text);
+}
+.choice-row + .choice-row, .touch-option + .touch-option, .touch-option + .choice-row, .dock-action + .dock-action, .dock-settings .preference-field + .preference-field { border-top: 1px solid var(--border); }
+.choice-control { position: relative; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--control); padding: 3px; border-radius: 11px; width: min(66%,250px); }
+.choice-control::before { inset: 3px auto 3px 3px; width: calc(50% - 3px); border-radius: 8px; transform: none; }
+.choice-control[data-first=false]::before { transform: translateX(100%); }
+.choice-control button { font-size: 13px; line-height: 1.2; min-height: 30px; gap: 5px; color: var(--muted); }
+.settings-heading-compact .choice-row { flex: 1; font-weight: 600; }
+.settings-heading-compact .choice-control { margin: auto; }
+.dock-settings .preference-field > label:not(.lightbook-setting-label) { margin: 0; font-size: inherit; color: inherit; }
+.dock-settings .preference-field > .custom-select, .touch-option select { width: 58%; min-width: 0; }
+.touch-option select { font-size: 14px; text-align: right; background: transparent; border: 0; color: var(--muted); padding: 0; text-overflow: ellipsis; }
+.touch-option input[type=range] { width: 55%; min-width: 0; margin: 0; padding: 0; accent-color: var(--accent); }
+.dock-action { background: none; width: 100%; border: 0; border-radius: 0; }
+.dock-action svg { color: var(--muted); }
+.dock-action[data-disconnect=true] { color: #d94040; }
+.lightbook-switch { flex-shrink: 0; appearance: none; width: 42px; height: 25px; min-height: 0; margin: 0; padding: 3px; border-radius: 99px; background: var(--pressed); border: none; cursor: pointer; transition: background-color 155ms ease; }
+.lightbook-switch::after { content: ""; display: block; width: 19px; height: 19px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; transition: transform 175ms var(--ease-out); }
+.lightbook-switch:checked { background: #20b478; }
+.lightbook-switch:checked::after { transform: translateX(17px); }
+.lightbook-switch:disabled { cursor: default; opacity: .4; }
+@media (hover:hover) and (pointer:fine) {
+  .dock-edge:hover, .dock-tabs button[aria-selected=false]:hover { color: var(--text); }
+  .mobile-key:hover:not(:disabled):not([aria-pressed=true]), .lightbook-key:hover:not(:disabled):not(.is-pressed) { filter: brightness(.93); }
+}
 @media (max-height: 500px) {
-  .lightbook-deck { --lightbook-controls-height: 24px; --lightbook-legend-ratio: 1.15; --lightbook-gap: 2px; --lightbook-inset: 4px; }
+  .touch-desktop .mobile-shortcuts { --strip: 44px; --gap: 2px; }
   .lightbook-legend small { display: none; }
 }
-@media (max-width: 340px) { .lightbook-deck { --lightbook-legend-ratio: 1.15; } .lightbook-legend small { display: none; } }
+@media (max-width: 460px) {
+  .dock-tabs:lang(en) button { font-size: 12px; flex-direction: column; gap: 2px; }
+  .dock-tabs:lang(en)::before { inset-block: 1px; }
+  .settings-heading-compact { gap: 6px; }
+  .settings-heading-compact .choice-control { margin: 0; }
+}
+@media (max-width: 360px) {
+  .touch-desktop .mobile-shortcuts { --edge: 44px; }
+  .dock-tabs button { font-size: 13px; gap: 3px; }
+  .dock-tabs svg { width: 15px; height: 15px; }
+  .choice-control button { font-size: 12px; gap: 3px; }
+  .choice-control svg { display: none; }
+  .lightbook-deck .lightbook-key { --lightbook-key-padding: 1px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-shortcuts *, .dock-tabs::before, .choice-control::before, .lightbook-switch::after { transition: none !important; }
+}
+
+@media (max-width: 540px) {
+  .choice-row:lang(en) .choice-control { width: 66%; flex-shrink: 0; }
+  .choice-row:lang(en) button { white-space: normal; padding-inline: 3px; line-height: 1.12; font-size: 12px; }
+  .choice-row:lang(en) { gap: 6px; font-size: 13px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #tools:not(.is-open):not(:hover):not(:focus-within) .tool-chevron { opacity: .72; }
+}
+.editing-settings .mobile-shortcuts[data-deck=true][data-panel=settings] {
+  top: max(0px, calc(var(--mobile-height) - var(--keyboard-inset) - var(--deck-height)));
+  max-height: calc(var(--mobile-height) - var(--keyboard-inset));
+}
+/* Headless UI portals live outside the rotated chrome. */
+:root:has(.mobile-landscape.picture-rotated) .settings-positioner {
+  transform-origin: top left; transform: translateX(100vw) rotate(90deg);
+  width: 100dvh; height: 100vw;
+}
+:root:has(.mobile-landscape.picture-rotated) .settings-dialog { height: min(90vw,600px); }
+:root:has(.mobile-landscape.picture-rotated) .settings-heading { padding-block: 8px; }
+:root:has(.mobile-landscape.picture-rotated) .settings-tabs { margin-bottom: 0; }
+
+/* A portal positioned against the physical portrait viewport would otherwise
+   shrink to the narrow space beside the rotated toolbar. */
+:root:has(.mobile-landscape.picture-rotated) :is([data-radix-popper-content-wrapper], .custom-select-options) {
+  position: fixed !important; inset: 50% auto auto 50% !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
+  width: min(272px, calc(100dvh - 32px)); max-height: calc(100vw - 28px) !important;
+}
+:root:has(.mobile-landscape.picture-rotated) .session-menu {
+  min-width: 100%; max-width: 100%; max-height: calc(100vw - 28px);
+}
+:root:has(.mobile-landscape.picture-rotated) [data-radix-popper-content-wrapper]:has(.session-menu-item[data-state=open]) {
+  top: max(28%, 150px) !important;
+}
+:root:has(.mobile-landscape.picture-rotated) [data-radix-popper-content-wrapper]:has(.session-menu-item[data-state=open]) ~ [data-radix-popper-content-wrapper] {
+  top: min(72%, calc(100% - 150px)) !important;
+}
 
 /* In a portrait-locked webview the landscape dock occupies the physical left edge. */
 #viewport.touch-desktop.mobile-landscape.picture-rotated {
