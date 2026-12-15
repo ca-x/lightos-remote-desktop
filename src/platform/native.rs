@@ -41,7 +41,12 @@ impl SessionLifecycle for NativeSession {
 struct NativeDisplays(Arc<dyn NativePlatform>, Option<Arc<Mailbox>>);
 impl DisplayController for NativeDisplays {
     fn outputs(&self) -> Result<Vec<DisplayOutput>> {
-        self.0.displays()
+        Ok(self
+            .0
+            .displays()?
+            .into_iter()
+            .filter(|d| !viewport::is_virtual(&d.name))
+            .collect())
     }
     fn capabilities(&self) -> BoxFuture<'_, DisplayCapabilities> {
         Box::pin(async {
@@ -80,8 +85,14 @@ impl HostPlatform for NativeHost {
     fn physical_key(&self, _: &Config) -> Result<String> {
         self.platform.session_key()
     }
+    fn primary_displays(&self) -> Option<PrimaryDisplays> {
+        Some(viewport::status())
+    }
     fn supports_virtual(&self, _: &Config) -> bool {
-        false
+        viewport::status().virtual_supported
+    }
+    fn virtual_unavailable_reason(&self, _: &Config) -> String {
+        viewport::status().unavailable_reason.to_owned()
     }
     fn probe_physical(
         &self,
@@ -101,8 +112,31 @@ impl HostPlatform for NativeHost {
             }],
         })
     }
-    fn open(&self, config: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
-        self.open_physical(config, None, cancelled, tokio::sync::oneshot::channel().0)
+    fn open(&self, _: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
+        // Keep the host alive across monitor removal. Creating a screen or
+        // opening capture is only allowed after taking the controller gate.
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "desktop startup cancelled"
+        );
+        self.platform.permissions()?.require_granted()?;
+        let key = self.platform.session_key()?;
+        Ok(HostSession {
+            backend: Arc::new(crate::backend::DeferredBackend::for_kind(
+                self.platform.kind(),
+            )),
+            displays: Arc::new(NativeDisplays(self.platform.clone(), None)),
+            lifecycle: Box::new(NativeSession {
+                platform: self.platform.clone(),
+                key,
+            }),
+            audio: self.platform.audio(),
+            output: None,
+            outputs: Vec::new(),
+        })
+    }
+    fn open_virtual(&self, config: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
+        self.open_primary(config, None, cancelled, true)
     }
     fn open_physical(
         &self,
@@ -110,6 +144,18 @@ impl HostPlatform for NativeHost {
         output: Option<String>,
         cancelled: Arc<AtomicBool>,
         _: tokio::sync::oneshot::Sender<bool>,
+    ) -> Result<HostSession> {
+        self.open_primary(config, output, cancelled, false)
+    }
+}
+
+impl NativeHost {
+    fn open_primary(
+        &self,
+        config: &Config,
+        output: Option<String>,
+        cancelled: Arc<AtomicBool>,
+        virtual_primary: bool,
     ) -> Result<HostSession> {
         ensure!(
             !cancelled.load(Ordering::Acquire),
@@ -121,19 +167,53 @@ impl HostPlatform for NativeHost {
             .platform
             .session_surface(&key)?
             .context("desktop is locked or unavailable")?;
-        let outputs = self.platform.displays()?;
-        let selected = match (surface, output.as_deref()) {
-            (NativeSurface::Desktop, Some(name)) => outputs.iter().find(|o| o.name == name),
-            _ => outputs.first(),
+        if surface == NativeSurface::LockScreen {
+            self.platform.wake_lock_display()?;
         }
-        .context("selected physical display unavailable")?
-        .clone();
+        let (lease, primary) = Lease::acquire(virtual_primary)?;
+        let requested = primary.as_deref().or_else(|| {
+            (surface == NativeSurface::Desktop)
+                .then_some(output.as_deref())
+                .flatten()
+        });
+        // Both WindowServer and WGC publish hotplug changes asynchronously.
+        // Never substitute an unrelated screen for an explicit selection.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (mut outputs, selected) = loop {
+            ensure!(
+                !cancelled.load(Ordering::Acquire),
+                "desktop startup cancelled"
+            );
+            let result = self.platform.displays().and_then(|mut outputs| {
+                if !virtual_primary {
+                    outputs.retain(|d| !viewport::is_virtual(&d.name));
+                    outputs.sort_by_key(|d| (d.x != 0 || d.y != 0) as u8);
+                }
+                let selected = outputs
+                    .iter()
+                    .find(|d| requested.is_none_or(|name| d.name == name))
+                    .context("所选显示器尚未就绪")?
+                    .clone();
+                Ok((outputs, selected))
+            });
+            match result {
+                Ok(found) => break found,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        if virtual_primary {
+            outputs.clear();
+        }
         let backend = Arc::new(NativeBackend::start(
             self.platform.clone(),
             key.clone(),
             selected.clone(),
             config.fps,
             cancelled,
+            lease,
         )?);
         Ok(HostSession {
             displays: Arc::new(NativeDisplays(
@@ -163,6 +243,7 @@ struct Shared {
     publish_gate: Mutex<()>,
     viewport: Arc<Mailbox>,
     typing: AtomicBool,
+    input_released: AtomicBool,
 }
 impl Shared {
     fn pause(&self) {
@@ -236,6 +317,7 @@ impl NativeBackend {
         output: DisplayOutput,
         fps: u32,
         cancelled: Arc<AtomicBool>,
+        lease: Lease,
     ) -> Result<Self> {
         let (frames, _) = watch::channel(None);
         let (cursors, _) = watch::channel(None);
@@ -250,6 +332,7 @@ impl NativeBackend {
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
             typing: AtomicBool::new(false),
+            input_released: AtomicBool::new(false),
         });
         let (input, receive) = mpsc::channel(64);
         let (ready, started) = std::sync::mpsc::sync_channel(2);
@@ -334,6 +417,7 @@ impl NativeBackend {
                     &capture_state,
                     &capture_cancelled,
                     capture_ready.clone(),
+                    lease,
                 );
                 if let Err(error) = result {
                     let _ = capture_ready.try_send(Err(anyhow::anyhow!("{error:#}")));
@@ -353,6 +437,9 @@ impl NativeBackend {
                     &cancelled,
                     ready.clone(),
                 );
+                shared
+                    .input_released
+                    .store(result.is_ok(), Ordering::Release);
                 if let Err(error) = result {
                     let _ = ready.try_send(Err(anyhow::anyhow!("{error:#}")));
                     tracing::warn!(%error, "native input stopped");
@@ -401,6 +488,28 @@ impl DesktopBackend for NativeBackend {
     }
     fn input(&self) -> mpsc::Sender<InputCommand> {
         self.input.clone()
+    }
+    fn release_input(&self) -> bool {
+        // A hot-unplug can close the capture worker first. In that case the
+        // input worker releases all held keys on exit and cannot read a new
+        // barrier. Never admit another viewer without either acknowledgement.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let (done, ack) = std::sync::mpsc::sync_channel(1);
+        if self
+            .input
+            .try_send(InputCommand::ReleaseSync { done })
+            .is_ok()
+            && ack.recv_timeout(Duration::from_secs(1)).is_ok()
+        {
+            return true;
+        }
+        while self.is_stopped()
+            && Instant::now() < deadline
+            && !self.shared.input_released.load(Ordering::Acquire)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.shared.input_released.load(Ordering::Acquire)
     }
     fn stop(&self) {
         self.shared.stop();
@@ -620,6 +729,7 @@ fn run_capture(
     shared: &Shared,
     cancelled: &AtomicBool,
     ready: std::sync::mpsc::SyncSender<Result<()>>,
+    mut lease: Lease,
 ) -> Result<()> {
     let mut capture: Option<Box<dyn NativeCapture>> = None;
     let mut ready = Some(ready);
@@ -630,7 +740,6 @@ fn run_capture(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let mut target = selected.clone();
-    let mut lease = Lease::default();
     let mut pending: Option<tokio::sync::oneshot::Sender<Result<DisplayMode>>> = None;
     let mut last_check = None;
     let mut capture_surface = None;
@@ -715,6 +824,13 @@ fn run_capture(
             || pending.is_some()
             || surface_started.elapsed() < Duration::from_secs(4);
         if last_check.is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(500)) {
+            // The macOS mirror source can stay online after its last
+            // physical sink is detached. Reconnect through desktop selection.
+            #[cfg(target_os = "macos")]
+            if !lease.is_virtual() && !viewport::status().physical {
+                shared.pause();
+                bail!("物理显示器已断开");
+            }
             let old = shared
                 .output
                 .lock()
@@ -1309,7 +1425,19 @@ mod tests {
                 platform.started.load(Ordering::Relaxed),
                 usize::from(permitted && input_available)
             );
-            assert!(!host.supports_virtual(&config));
+            // Discovery and the idle listener must not open capture. Whether
+            // a virtual screen is supported depends on the OS and driver.
+            let _ = host.supports_virtual(&config);
+            let idle = host.open(&config, Arc::new(AtomicBool::new(false)));
+            assert_eq!(idle.is_ok(), permitted);
+            if let Ok(session) = idle {
+                assert!(session.backend.is_deferred());
+                assert!(session.backend.frames().borrow().is_none());
+            }
+            assert_eq!(
+                platform.started.load(Ordering::Relaxed),
+                usize::from(permitted && input_available)
+            );
         }
     }
     #[test]
@@ -1338,6 +1466,7 @@ mod tests {
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
             typing: AtomicBool::new(false),
+            input_released: AtomicBool::new(false),
         });
         let backend = NativeBackend {
             platform: Arc::new(TestPlatform {

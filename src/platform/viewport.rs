@@ -1,15 +1,16 @@
-//! Temporary desktop modes belong to the controller. Only the capture thread
-//! touches display APIs, with input paused and the old stream closed first.
+//! Temporary desktop modes belong to the controller. Acquire a primary before
+//! opening capture, then resize only with input paused and old frames cleared.
 use anyhow::{Context, Result, bail, ensure};
 use display_control::DisplayMode;
 use std::{
     ffi::{CStr, CString, c_char},
-    sync::{Mutex, MutexGuard},
+    sync::Mutex,
     time::Duration,
 };
 use tokio::sync::oneshot;
 
-static GOVERNOR: Mutex<()> = Mutex::new(());
+static PRIMARY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GOVERNOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 unsafe extern "C" {
     fn lrd_viewport_apply(
         name: *const c_char,
@@ -20,6 +21,10 @@ unsafe extern "C" {
         length: usize,
     ) -> i32;
     fn lrd_viewport_reset() -> i32;
+    fn lrd_virtual_status() -> i32;
+    fn lrd_virtual_output(name: *const c_char) -> bool;
+    fn lrd_virtual_start(target: *mut c_char, length: usize) -> i32;
+    fn lrd_virtual_stop() -> i32;
 }
 
 pub(super) enum Request {
@@ -47,22 +52,163 @@ impl Mailbox {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Lease(Option<MutexGuard<'static, ()>>);
+pub(super) fn status() -> super::PrimaryDisplays {
+    let flags = unsafe { lrd_virtual_status() };
+    super::PrimaryDisplays {
+        physical: flags < 0
+            || flags & 2 != 0
+            || flags & 4 != 0 && PRIMARY_ACTIVE.load(std::sync::atomic::Ordering::Acquire),
+        virtual_supported: flags >= 0 && flags & 1 != 0,
+        unavailable_reason: if flags < 0 {
+            "无法确认当前显示配置，请刷新后重试"
+        } else if cfg!(windows) {
+            "需要启用已签名的 MttVDD 虚拟显示驱动"
+        } else {
+            "当前 macOS 不支持虚拟主屏"
+        },
+    }
+}
+
+pub(super) fn is_virtual(name: &str) -> bool {
+    CString::new(name).is_ok_and(|name| unsafe { lrd_virtual_output(name.as_ptr()) })
+}
+
+fn start_primary() -> Result<String> {
+    let mut target = [0u8; 128];
+    let code = unsafe { lrd_virtual_start(target.as_mut_ptr().cast(), target.len()) };
+    ensure!(code == 0, "无法启用虚拟主屏 ({code})");
+    let name = CStr::from_bytes_until_nul(&target)?.to_str()?;
+    ensure!(!name.is_empty(), "无法识别虚拟主屏");
+    Ok(name.to_owned())
+}
+
+// A temporary Windows topology can outlive a crashed capture process.
+// A companion holds the saved topology until the host closes its pipe.
+#[cfg(windows)]
+pub fn display_owner() -> Result<()> {
+    use std::io::{Read, Write};
+    let mut input = std::io::stdin().lock();
+    let mut command = [0u8];
+    input.read_exact(&mut command)?;
+    ensure!(command == [1], "invalid display request");
+    let name = start_primary()?;
+    let session = (|| -> std::io::Result<()> {
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "{name}")?;
+        output.flush()?;
+        let _ = input.read(&mut command)?;
+        Ok(())
+    })();
+    ensure!(unsafe { lrd_virtual_stop() } == 0, "无法恢复原显示布局");
+    session?;
+    Ok(())
+}
+
+struct Primary {
+    #[cfg(windows)]
+    process: std::process::Child,
+}
+impl Primary {
+    #[cfg(target_os = "macos")]
+    fn open() -> Result<(Self, String)> {
+        let name = start_primary()?;
+        Ok((Self {}, name))
+    }
+
+    #[cfg(windows)]
+    fn open() -> Result<(Self, String)> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let process = Command::new(std::env::current_exe()?)
+            .arg("--internal-display-owner")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .spawn()?;
+        let mut owner = Self { process };
+        let pipe = owner
+            .process
+            .stdout
+            .take()
+            .context("missing display owner pipe")?;
+        let (reply, wait) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("display-owner-ready".into())
+            .spawn(move || {
+                let _ = reply.send(BufReader::new(pipe).lines().next());
+            })?;
+        owner
+            .process
+            .stdin
+            .as_mut()
+            .context("missing display control pipe")?
+            .write_all(&[1])?;
+        let name = wait
+            .recv_timeout(Duration::from_secs(8))
+            .context("虚拟主屏初始化超时")?
+            .context("无法启用虚拟主屏，请检查 MttVDD 驱动和显示设置")??;
+        ensure!(
+            name.starts_with(r"\\.\DISPLAY"),
+            "无效的 Windows 虚拟显示器"
+        );
+        Ok((owner, name))
+    }
+}
+impl Drop for Primary {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        let restored = {
+            self.process.stdin.take();
+            self.process.wait().is_ok_and(|s| s.success())
+        };
+        #[cfg(target_os = "macos")]
+        let restored = unsafe { lrd_virtual_stop() } == 0;
+        PRIMARY_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+        if !restored {
+            tracing::warn!("could not restore virtual primary layout");
+        }
+    }
+}
+
+pub(super) struct Lease {
+    primary: Option<Primary>,
+    changed: bool,
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+}
 impl Lease {
+    pub fn acquire(virtual_primary: bool) -> Result<(Self, Option<String>)> {
+        let lock = GOVERNOR
+            .try_lock()
+            .context("另一连接正在恢复显示器，请稍后重试")?;
+        let (primary, name) = if virtual_primary {
+            let (owner, name) = Primary::open()?;
+            PRIMARY_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+            (Some(owner), Some(name))
+        } else {
+            (None, None)
+        };
+        Ok((
+            Self {
+                primary,
+                changed: false,
+                _lock: lock,
+            },
+            name,
+        ))
+    }
+    pub fn is_virtual(&self) -> bool {
+        self.primary.is_some()
+    }
     pub fn active(&self) -> bool {
-        self.0.is_some()
+        self.changed
     }
     pub fn apply(&mut self, output: &str, mode: DisplayMode) -> Result<String> {
         let name = CString::new(output)?;
         let mut target = [0u8; 128];
-        if self.0.is_none() {
-            self.0 = Some(
-                GOVERNOR
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("另一连接正在调整桌面尺寸"))?,
-            );
-        }
+        self.changed = true;
         let code = unsafe {
             lrd_viewport_apply(
                 name.as_ptr(),
@@ -83,14 +229,18 @@ impl Lease {
             if unsafe { lrd_viewport_reset() } != 0 {
                 bail!("无法自动恢复显示模式，请检查本机显示设置")
             }
-            self.0 = None;
+            self.changed = false;
         }
         Ok(())
     }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Err(error) = self.restore() {
+        // On Mac the CGVirtualDisplay itself disappears on drop. Avoid
+        // another mode change while tearing down its capture stream.
+        if !(cfg!(target_os = "macos") && self.is_virtual())
+            && let Err(error) = self.restore()
+        {
             tracing::warn!(%error, "could not restore desktop mode");
         }
     }

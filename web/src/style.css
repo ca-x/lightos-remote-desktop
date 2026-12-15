@@ -202,6 +202,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .session-menu-item[data-disabled] { color: var(--muted); opacity: .5; pointer-events: none; }
 .menu-indicator { position: absolute; left: 7px; display: inline-flex; align-items: center; width: 16px; }
 .menu-trailing { margin-left: auto; color: var(--muted); flex-shrink: 0; }
+.session-menu-label.primary-display-hint { max-width: 215px; white-space: normal; font-weight: 400; line-height: 1.5; }
 .session-menu-label { display: flex; align-items: center; gap: 8px; padding: 8px 9px 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .session-menu-separator { flex: none; height: 4px; margin: 0; }
 .session-menu-status { max-width: 300px; padding: 4px 9px 8px; font-variant-numeric: tabular-nums; }

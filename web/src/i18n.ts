@@ -4,6 +4,9 @@ import { languageKey, languages, readPreference, resolveLanguage } from "./prefe
 
 const en = {
   useVirtualDesktop: "Use virtual desktop",
+  usePhysicalDesktop: "Return to physical desktop",
+  sharedDesktopHint: "The virtual desktop uses your current account, apps, keyboard and mouse. The local screen may go blank.",
+
   virtualDesktopHint: "Open a separate desktop. Its apps stay open when you reconnect.",
   authorizationWaiting: "Waiting for permission on the controlled computer",
   authorizationWaitingHint: "On that computer, allow screen and input access in the system dialog. The desktop will appear here after approval.",
@@ -49,6 +52,9 @@ const en = {
 };
 const zh: Record<keyof typeof en, string> = {
   useVirtualDesktop: "使用虚拟桌面",
+  usePhysicalDesktop: "返回物理桌面",
+  sharedDesktopHint: "虚拟桌面沿用当前账号和应用，共用键鼠。切换后本机屏幕可能变黑。",
+
   virtualDesktopHint: "打开独立桌面，断线重连后可继续使用原来的应用。",
   authorizationWaiting: "等待被控电脑确认权限",
   authorizationWaitingHint: "请在被控电脑的系统弹窗中允许屏幕与输入访问。确认后，这里会自动显示桌面画面。",
@@ -113,6 +119,10 @@ const clientPairs: [string, string][] = [
   ["Connecting", "正在连接"], ["Waiting for desktop", "等待桌面就绪"], ["Disconnected", "已断开"], ["Connected", "已连接"],
   ["Waiting for video", "等待画面"], ["Release keyboard capture", "释放键盘捕获"], ["Capture keyboard in fullscreen", "全屏捕获键盘"],
   ["Fit window", "适应窗口"], ["Actual size · 1:1 pixels", "原始大小 · 按设定分辨率 1:1 显示"], ["Fullscreen · Ctrl+Alt+Shift+Esc releases capture", "全屏 · Ctrl+Alt+Shift+Esc 释放键盘"],
+  ["Enable the signed MttVDD virtual display driver to use this feature.", "需要启用已签名的 MttVDD 虚拟显示驱动"],
+  ["No physical display detected", "未检测到物理显示器"],
+  ["This version of macOS does not support a virtual primary display.", "当前 macOS 不支持虚拟主屏"],
+  ["Cannot determine the display layout. Refresh and try again.", "无法确认当前显示配置，请刷新后重试"],
   ["Virtual desktop", "虚拟桌面"], ["Physical desktop", "物理桌面"], ["Desktop unavailable", "桌面不可用"],
   ["No keyboard capture. Try fullscreen capture or send a shortcut below for keys intercepted by your system.", "未捕获键盘。全屏可尝试捕获；系统拦截的按键可通过通用组合键发送器发送。"],
   ["Keyboard capture is unsupported. Use the shortcut sender below for system-intercepted keys.", "浏览器不支持键盘捕获。系统截走的组合键可用下方通用发送器发送。"],

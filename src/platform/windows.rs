@@ -261,10 +261,9 @@ impl PermissionProvider for WindowsPlatform {
         let cursor = supported
             && GraphicsCaptureApi::is_cursor_settings_supported()
                 .context("query Windows cursor capture support")?;
-        let has_display = !Monitor::enumerate()
-            .context("enumerate Windows monitors")?
-            .is_empty();
-        let granted = active && supported && cursor && has_display;
+        // A display is selected only after the viewer has authenticated.
+        // Do not turn a missing monitor into a permissions failure.
+        let granted = active && supported && cursor;
         Ok(Permissions {
             screen: if granted {
                 PermissionState::Granted
@@ -281,10 +280,8 @@ impl PermissionProvider for WindowsPlatform {
                     "the interactive desktop is locked, secure, or inactive"
                 } else if !supported {
                     "Windows Graphics Capture is unavailable"
-                } else if !cursor {
-                    "Windows cursor capture is unavailable"
                 } else {
-                    "no active display is available"
+                    "Windows cursor capture is unavailable"
                 }
                 .to_owned()
             }),

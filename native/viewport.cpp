@@ -1,9 +1,11 @@
-// The GDI mode is temporary. Keep the actual application desktop selected,
-// never attach a second display or write display settings to the registry.
+// Both normal fit and the virtual primary use temporary display settings.
+// Never write a layout to the registry.
 #define WIN32_LEAN_AND_MEAN
 #include <cmath>
 #include <cstring>
 #include <windows.h>
+#include <vector>
+#include <cwchar>
 
 static WCHAR owned[CCHDEVICENAME] = {};
 static DEVMODEW original = {}, applied = {};
@@ -122,4 +124,206 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   }
   memcpy(target, name, strlen(name) + 1);
   return 0;
+}
+
+// Only a known MttVDD target may become the virtual console. Use CCD paths
+// (adapter + target IDs) for ownership, since GDI numbers can change as soon
+// as a monitor is attached. Never install a driver or persist a topology.
+namespace {
+using Path = DISPLAYCONFIG_PATH_INFO;
+using Mode = DISPLAYCONFIG_MODE_INFO;
+struct Layout {
+  std::vector<Path> paths;
+  std::vector<Mode> modes;
+};
+
+bool readLayout(UINT32 flags, Layout &layout) {
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    UINT32 n = 0, m = 0;
+    if (GetDisplayConfigBufferSizes(flags, &n, &m) != ERROR_SUCCESS ||
+        n > 4096 || m > 8192)
+      return false;
+    layout.paths.resize(n ? n : 1);
+    layout.modes.resize(m ? m : 1);
+    n = static_cast<UINT32>(layout.paths.size());
+    m = static_cast<UINT32>(layout.modes.size());
+    LONG result = QueryDisplayConfig(flags, &n, layout.paths.data(), &m,
+                                     layout.modes.data(), nullptr);
+    if (result == ERROR_INSUFFICIENT_BUFFER)
+      continue;
+    if (result != ERROR_SUCCESS)
+      return false;
+    layout.paths.resize(n);
+    layout.modes.resize(m);
+    return true;
+  }
+  return false;
+}
+
+bool sameTarget(const Path &a, const Path &b) {
+  return a.targetInfo.id == b.targetInfo.id &&
+         a.targetInfo.adapterId.LowPart == b.targetInfo.adapterId.LowPart &&
+         a.targetInfo.adapterId.HighPart == b.targetInfo.adapterId.HighPart;
+}
+
+bool sourceName(const Path &path, DISPLAYCONFIG_SOURCE_DEVICE_NAME &source) {
+  source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+  source.header.size = sizeof(source);
+  source.header.adapterId = path.sourceInfo.adapterId;
+  source.header.id = path.sourceInfo.id;
+  return DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS;
+}
+
+std::vector<DISPLAY_DEVICEW> virtualDevices() {
+  std::vector<DISPLAY_DEVICEW> result;
+  DISPLAY_DEVICEW d = {};
+  d.cb = sizeof(d);
+  for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &d, 0); ++i) {
+    if (d.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER ||
+        _wcsnicmp(d.DeviceID, L"PCI\\", 4) == 0)
+      continue;
+    if (!_wcsicmp(d.DeviceString, L"Virtual Display Driver") ||
+        wcsstr(d.DeviceString, L"MttVDD") || wcsstr(d.DeviceID, L"MttVDD"))
+      result.push_back(d);
+  }
+  return result;
+}
+
+bool isVirtual(const Path &path, const std::vector<DISPLAY_DEVICEW> &devices) {
+  DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+  if (devices.empty() || !sourceName(path, name))
+    return false;
+  for (const auto &d : devices)
+    if (!_wcsicmp(d.DeviceName, name.viewGdiDeviceName))
+      return true;
+  return false;
+}
+
+bool apply(Layout &layout) {
+  if (layout.paths.empty())
+    return false;
+  auto set = [&](UINT32 operation) {
+    return SetDisplayConfig(
+        static_cast<UINT32>(layout.paths.size()), layout.paths.data(),
+        static_cast<UINT32>(layout.modes.size()),
+        layout.modes.empty() ? nullptr : layout.modes.data(),
+        SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | operation);
+  };
+  return set(SDC_VALIDATE) == ERROR_SUCCESS && set(SDC_APPLY) == ERROR_SUCCESS;
+}
+
+// These are local to the short-lived display owner, never the HTTP host.
+Layout saved;
+Path attached = {};
+bool changed = false;
+}
+
+extern "C" bool lrd_virtual_output(const char *name) {
+  WCHAR device[CCHDEVICENAME] = {};
+  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, device,
+                           CCHDEVICENAME))
+    return false;
+  for (const auto &d : virtualDevices())
+    if (!_wcsicmp(d.DeviceName, device))
+      return true;
+  return false;
+}
+
+extern "C" int lrd_virtual_status() {
+  Layout layout;
+  if (!readLayout(QDC_ALL_PATHS, layout))
+    return -1;
+  const auto devices = virtualDevices();
+  int flags = 0;
+  for (const auto &path : layout.paths) {
+    const bool active = (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0;
+    if (!active && !path.targetInfo.targetAvailable)
+      continue;
+    if (isVirtual(path, devices))
+      flags |= 1;
+    else
+      flags |= active ? 2 : 4;
+  }
+  return flags;
+}
+
+extern "C" int lrd_virtual_stop() {
+  // If this device was already the only active display, undo just the
+  // initial mode adjustment. Otherwise CCD restores the previous layout.
+  if (!changed)
+    return lrd_viewport_reset();
+  changed = false;
+  Layout current;
+  if (!readLayout(QDC_ONLY_ACTIVE_PATHS, current))
+    return -1;
+  // A local display change or hotplug supersedes our temporary selection.
+  if (current.paths.size() != 1 || !sameTarget(current.paths[0], attached))
+    return 0;
+  if (apply(saved))
+    return 0;
+  // A cable may have been unplugged. Let Windows resolve the last saved
+  // configuration for the currently connected devices, without saving it.
+  return SetDisplayConfig(0, nullptr, 0, nullptr,
+                          SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS
+             ? 0
+             : -1;
+}
+
+extern "C" int lrd_virtual_start(char *target, size_t capacity) {
+  if (changed || !readLayout(QDC_ONLY_ACTIVE_PATHS, saved))
+    return -1;
+  Layout candidates;
+  if (!readLayout(QDC_ALL_PATHS, candidates))
+    return -1;
+  const auto devices = virtualDevices();
+  for (const auto &path : candidates.paths) {
+    if (!(path.flags & DISPLAYCONFIG_PATH_ACTIVE) &&
+        !path.targetInfo.targetAvailable)
+      continue;
+    if (!isVirtual(path, devices))
+      continue;
+    // One active source moves existing applications onto the virtual
+    // primary and keeps newly opened windows in the captured workspace.
+    Layout next;
+    attached = path;
+    attached.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    attached.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    attached.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    next.paths.push_back(attached);
+    if (saved.paths.size() != 1 || !sameTarget(saved.paths[0], attached)) {
+      if (!apply(next))
+        continue;
+      changed = true;
+    }
+    for (int i = 0; i < 40; ++i) {
+      Layout current;
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+      if (readLayout(QDC_ONLY_ACTIVE_PATHS, current) &&
+          current.paths.size() == 1 && sameTarget(current.paths[0], attached) &&
+          sourceName(current.paths[0], source)) {
+        for (const auto &d : virtualDevices()) {
+          if (!_wcsicmp(source.viewGdiDeviceName, d.DeviceName) &&
+              (d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) &&
+              WideCharToMultiByte(CP_UTF8, 0, d.DeviceName, -1, target,
+                                  static_cast<int>(capacity), nullptr, nullptr)) {
+            // MttVDD can attach at 800x600. Avoid showing an oversized
+            // desktop or launching apps into that size before the viewer
+            // sends its first viewport. Keep a working mode if refused.
+            DEVMODEW initial;
+            if (readMode(d.DeviceName, initial) &&
+                (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)) {
+              char selected[128] = {};
+              lrd_viewport_apply(target, 1600, 900, 1, selected,
+                                 sizeof(selected));
+            }
+            return 0;
+          }
+        }
+      }
+      Sleep(50);
+    }
+    lrd_virtual_stop();
+    return -2;
+  }
+  return -3;
 }

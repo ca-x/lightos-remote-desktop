@@ -206,6 +206,9 @@ function Workspace() {
   const showSettings = (tab = settingsTab) => { setMenu(""); setSettingsTab(tab); setSettingsOpen(true); };
   const showUtility = (mode: "clipboard" | "keyboard") => { setMenu(""); setUtility(mode); };
   const noResize = !controls.ready || !controls.resizeAvailable;
+  const sharedPrimary = controls.choices.find(choice => choice.mode === "virtual" && choice.shared_session);
+  const canReturn = !ownership && sharedPrimary && controls.desktopMode === "virtual"
+    && controls.choices.some(choice => choice.mode === "physical" && choice.available);
   const canUseVirtual = !ownership && controls.desktopMode !== "virtual"
     && controls.choices.some((choice) => choice.mode === "virtual" && choice.available);
   const entry = new URL(window.location.href);
@@ -237,10 +240,11 @@ function Workspace() {
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
         <p className="desktop-recovery-message">{ownership ? t(ownership === "unavailable" ? "desktopControllerHint" : "desktopOccupiedHint") : status.message || t("desktopRecoveryHint")}</p>
       </div>
-      {canUseVirtual && <p className="desktop-recovery-hint">{t("virtualDesktopHint")}</p>}
+      {canUseVirtual && <p className="desktop-recovery-hint">{t(sharedPrimary ? "sharedDesktopHint" : "virtualDesktopHint")}</p>}
       <div className="desktop-recovery-actions">
         {ownership && ownership !== "unavailable" && <Button className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</Button>}
         {(!ownership || ownership === "unavailable") && <Button className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</Button>}
+        {canReturn && <Button disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</Button>}
         {canUseVirtual && <Button className="recovery-primary" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "virtual")}>{t("useVirtualDesktop")}</Button>}
       </div>
     </div>
@@ -313,6 +317,8 @@ function Workspace() {
                 <Menubar.RadioGroup value={controls.desktopMode} onValueChange={(value) => choose("desktop-source", value)}>
                   {controls.choices.map((choice) => <Menubar.RadioItem className="session-menu-item" key={choice.mode} value={choice.mode} disabled={!choice.available} title={translateClient(choice.reason ?? "")}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{translateClient(choice.label)}</Menubar.RadioItem>)}
                 </Menubar.RadioGroup>
+                {sharedPrimary && <Menubar.Label className="session-menu-label primary-display-hint">{sharedPrimary.available
+                  ? t("sharedDesktopHint") : translateClient(sharedPrimary.reason ?? "")}</Menubar.Label>}
               </Submenu></>}
               {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={!controls.ready || controls.switchingDesktop}>
                 <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>

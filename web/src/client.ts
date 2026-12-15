@@ -520,7 +520,7 @@ export function createClient(options: ClientOptions = {}) {
   const cursor = createCursorLayer(canvas, element("remote-cursor"), () => latestRtt ?? 0, pictureBounds, () => pictureRotated);
   const screenTrackpadEnabled = () => !!mobile?.isTouch() && screenControl === "trackpad";
   const pictureZoom = createPictureZoom({ canvas, viewport, bounds: pictureBounds,
-    enabled: () => ready && !desktopPaused && (desktopMode === "physical" || mobile?.isTouch() === true),
+    enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || mobile?.isTouch() === true),
     touching: () => !!(mobile?.touching() || screenTrackpad.touching() || lightBook?.touching()), changed: () => { cursor.layout(); scheduleVideoScale(); } });
   const landscapeViewport = () => {
     const orientation = window.screen?.orientation?.type;
@@ -745,12 +745,12 @@ export function createClient(options: ClientOptions = {}) {
       (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
     viewport.classList.toggle("cover-viewport", cover);
     pictureZoom.setCover(cover);
-    viewport.classList.toggle("native-pixel-fit", !view.bounds && desktopMode !== "physical" && matchedDensity);
+    viewport.classList.toggle("native-pixel-fit", !view.bounds && !nativeViewport && desktopMode !== "physical" && matchedDensity);
   }
 
   function updateControls() {
     publishSessionView();
-    viewport.classList.toggle("physical-desktop", desktopMode === "physical");
+    viewport.classList.toggle("physical-desktop", nativeViewport || desktopMode === "physical");
     mobile?.update();
     updateCanvasDensity();
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
@@ -1174,9 +1174,9 @@ export function createClient(options: ClientOptions = {}) {
       remoteWindows = value.desktop_backend === "windows";
       desktopConfirmed = true;
       // Keep a manual opt-out across reconnects to the same desktop kind.
-      const followsPhysical = desktopMode === "physical" && value.viewport === true;
-      if (nativeViewport !== followsPhysical && windowMode === "manual") windowMode = "fit";
-      nativeViewport = followsPhysical;
+      const followsPrimary = value.viewport === true && (desktopMode === "physical" || remoteMac || remoteWindows);
+      if (nativeViewport !== followsPrimary && windowMode === "manual") windowMode = "fit";
+      nativeViewport = followsPrimary;
       finishViewport();
       updateCanvasDensity();
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;

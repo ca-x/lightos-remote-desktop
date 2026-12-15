@@ -137,7 +137,7 @@ pub trait DesktopBackend: Send + Sync {
     fn is_stopped(&self) -> bool {
         false
     }
-    /// An attached Portal session that awaits consent from a browser controller.
+    /// No capture or input is opened until a controller selects a desktop.
     fn is_deferred(&self) -> bool {
         false
     }
@@ -236,19 +236,25 @@ impl BackendReport {
     }
 }
 
-/// A transport placeholder for physical Portal sessions. It owns no screen or
-/// input device and survives failed browser authorization for a later request.
-pub struct DeferredPortalBackend {
+/// Keep discovery and authentication alive without holding a display or input.
+pub struct DeferredBackend {
+    kind: BackendKind,
     frames: watch::Receiver<Option<Arc<Frame>>>,
     input: mpsc::Sender<InputCommand>,
     stopped: AtomicBool,
 }
 
-impl DeferredPortalBackend {
+pub type DeferredPortalBackend = DeferredBackend;
+
+impl DeferredBackend {
     pub fn new() -> Self {
+        Self::for_kind(BackendKind::Portal)
+    }
+    pub fn for_kind(kind: BackendKind) -> Self {
         let (_, frames) = watch::channel(None);
         let (input, _) = mpsc::channel(1);
         Self {
+            kind,
             frames,
             input,
             stopped: AtomicBool::new(false),
@@ -256,15 +262,15 @@ impl DeferredPortalBackend {
     }
 }
 
-impl Default for DeferredPortalBackend {
+impl Default for DeferredBackend {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl DesktopBackend for DeferredPortalBackend {
+impl DesktopBackend for DeferredBackend {
     fn kind(&self) -> BackendKind {
-        BackendKind::Portal
+        self.kind
     }
     fn frames(&self) -> watch::Receiver<Option<Arc<Frame>>> {
         self.frames.clone()

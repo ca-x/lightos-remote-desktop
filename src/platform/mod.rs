@@ -19,6 +19,8 @@ pub mod macos;
 pub mod native;
 #[cfg(any(windows, target_os = "macos"))]
 mod viewport;
+#[cfg(windows)]
+pub use viewport::display_owner;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -38,7 +40,18 @@ pub struct HostSession {
     pub outputs: Vec<DisplayOutput>,
 }
 
+/// Native primary displays share the authenticated console. An unknown
+/// topology is never evidence that the user disconnected the last display.
+pub struct PrimaryDisplays {
+    pub physical: bool,
+    pub virtual_supported: bool,
+    pub unavailable_reason: &'static str,
+}
+
 pub trait HostPlatform: Send + Sync {
+    fn primary_displays(&self) -> Option<PrimaryDisplays> {
+        None
+    }
     fn physical_displays(&self, config: &Config) -> Result<Arc<dyn DisplayController>>;
     fn physical_key(&self, config: &Config) -> Result<String>;
     fn probe_physical(

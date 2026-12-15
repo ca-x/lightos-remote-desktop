@@ -228,6 +228,22 @@ impl AppState {
         result
     }
 
+    // The native virtual primary is leased by a viewer, not a second
+    // login. Discovery must never attach a monitor or start a second capture.
+    fn primary_options(displays: crate::platform::PrimaryDisplays) -> serde_json::Value {
+        json!([
+            {"mode":"virtual", "label":"虚拟桌面", "shared_session":true,
+             "available":displays.virtual_supported,
+             "reason":if displays.virtual_supported { "" } else { displays.unavailable_reason }},
+            {"mode":"physical", "label":"物理桌面", "available":displays.physical,
+             "reason":if displays.physical { "" } else { "未检测到物理显示器" }}
+        ])
+    }
+
+    fn uses_viewport(&self) -> bool {
+        self.desktop == DesktopMode::Physical || cfg!(any(windows, target_os = "macos"))
+    }
+
     fn desktop_options(&self, physical: Result<BackendReport, String>) -> serde_json::Value {
         let reason = match &physical {
             Ok(report) => report
@@ -260,7 +276,22 @@ impl AppState {
     ) -> anyhow::Result<Self> {
         use anyhow::{Context, ensure};
         let started = Instant::now();
-        let mode = request.desktop.unwrap_or(self.desktop);
+        let primary = self.host.primary_displays();
+        let mut mode = request.desktop.unwrap_or(self.desktop);
+        if let Some(displays) = &primary {
+            // A reconnect can carry the old physical output after hot-unplug.
+            // Only confirmed absence triggers fallback, never a capture error.
+            if !displays.physical {
+                mode = DesktopMode::Virtual;
+            }
+            if mode == DesktopMode::Virtual {
+                ensure!(
+                    displays.virtual_supported,
+                    "{}",
+                    displays.unavailable_reason
+                );
+            }
+        }
         if mode == DesktopMode::Physical
             && mode == self.desktop
             && self.backend.viewer_can_wake_display()
@@ -290,18 +321,23 @@ impl AppState {
         {
             return Ok(self);
         }
-        if mode == DesktopMode::Virtual {
+        if mode == DesktopMode::Virtual && primary.is_none() {
             let _ = authorization.send(false);
             self.virtual_desktop
                 .acquire(self.host.as_ref(), &self.config, cancelled)?
                 .apply(&mut self);
             return Ok(self);
         }
-        ensure!(mode == DesktopMode::Physical, "虚拟桌面不可用");
-        let context = self
-            .host
-            .open_physical(&self.config, request.output, cancelled, authorization)
-            .context("物理桌面采集或输入初始化失败")?;
+        let context = if mode == DesktopMode::Virtual {
+            let _ = authorization.send(false);
+            self.host
+                .open_virtual(&self.config, cancelled)
+                .context("虚拟主屏初始化失败")?
+        } else {
+            self.host
+                .open_physical(&self.config, request.output, cancelled, authorization)
+                .context("物理桌面采集或输入初始化失败")?
+        };
         let HostSession {
             backend,
             displays,
@@ -312,7 +348,7 @@ impl AppState {
         } = context;
         let audio: Arc<dyn AudioCaptureFactory> =
             Arc::new(crate::audio::SessionAudio::new(audio, backend.clone()));
-        tracing::info!(connection_id, elapsed_ms = started.elapsed().as_millis() as u64, kind = ?backend.kind(), "physical capture and input ready");
+        tracing::info!(connection_id, elapsed_ms = started.elapsed().as_millis() as u64, kind = ?backend.kind(), desktop = ?mode, "desktop capture and input ready");
         Ok(Self {
             codec_capabilities: self.codec_capabilities,
             physical_capabilities: self.physical_capabilities,
@@ -563,15 +599,44 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             StatusCode::SERVICE_UNAVAILABLE
         },
         axum::Json(
-            json!({"native":true,"ready":ready,"controller_connected":state.controller.load(Ordering::Acquire),"input_release_failed":state.input_failed.load(Ordering::Acquire),"requires_consent":state.backend.is_deferred() && !state.config.on_demand_desktops(),"desktop_backend":state.backend.kind(),"pid":std::process::id(),"transport":"websocket","video_codecs":state.codec_capabilities.snapshot().iter().filter(|c| c.available).map(|c| c.codec).collect::<Vec<_>>(),"codec_probe_complete":state.codec_capabilities.initialized()}),
+            json!({"native":true,"ready":ready,"controller_connected":state.controller.load(Ordering::Acquire),"input_release_failed":state.input_failed.load(Ordering::Acquire),"requires_consent":state.backend.is_deferred() && state.backend.kind()==crate::backend::BackendKind::Portal && !state.config.on_demand_desktops(),"desktop_backend":state.backend.kind(),"pid":std::process::id(),"transport":"websocket","video_codecs":state.codec_capabilities.snapshot().iter().filter(|c| c.available).map(|c| c.codec).collect::<Vec<_>>(),"codec_probe_complete":state.codec_capabilities.initialized()}),
         ),
     )
 }
 
 async fn desktops(State(state): State<AppState>) -> impl IntoResponse {
-    let current = state.desktop;
+    let selected = state
+        .browser_controller
+        .lock()
+        .await
+        .as_ref()
+        .filter(|owner| !owner.cancelled.is_cancelled())
+        .map(|owner| {
+            owner
+                .target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .desktop
+        });
+    let default = state.desktop;
     let fallback = state.clone();
     let result = tokio::task::spawn_blocking(move || {
+        if let Some(displays) = state.host.primary_displays() {
+            let current = selected.unwrap_or(if !displays.physical && displays.virtual_supported {
+                DesktopMode::Virtual
+            } else {
+                default
+            });
+            let outputs = if displays.physical && current != DesktopMode::Virtual {
+                state
+                    .host
+                    .physical_displays(&state.config)
+                    .and_then(|d| d.outputs())
+            } else {
+                Ok(Vec::new())
+            };
+            return (current, AppState::primary_options(displays), outputs);
+        }
         // Refresh is explicit user discovery; ready messages may reuse this short-lived result.
         let physical = state.probe_physical(true, None);
         let options = state.desktop_options(physical.clone());
@@ -583,13 +648,16 @@ async fn desktops(State(state): State<AppState>) -> impl IntoResponse {
             }
             state.host.physical_displays(&state.config)?.outputs()
         })();
-        (options, outputs)
+        (state.desktop, options, outputs)
     })
     .await;
-    let (options, outputs, reason) = match result {
-        Ok((options, Ok(outputs))) => (options, outputs, None),
-        Ok((options, Err(error))) => (options, Vec::new(), Some(error.to_string())),
+    let (current, options, outputs, reason) = match result {
+        Ok((current, options, Ok(outputs))) => (current, options, outputs, None),
+        Ok((current, options, Err(error))) => {
+            (current, options, Vec::new(), Some(error.to_string()))
+        }
         Err(_) => (
+            default,
             fallback.desktop_options(Err("显示器检测失败".to_owned())),
             Vec::new(),
             Some("显示器检测失败".to_owned()),
@@ -984,13 +1052,17 @@ async fn stream_connection(
         .collect();
     let discovery = state.clone();
     let desktop_options = tokio::task::spawn_blocking(move || {
-        discovery.desktop_options(discovery.probe_physical(false, None))
+        discovery
+            .host
+            .primary_displays()
+            .map(AppState::primary_options)
+            .unwrap_or_else(|| discovery.desktop_options(discovery.probe_physical(false, None)))
     })
     .await
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"viewport":state.desktop==DesktopMode::Physical && display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),
@@ -2133,11 +2205,11 @@ pub(crate) async fn handle_command(
             }
             result?;
         }
-        "restore_display" if state.desktop == DesktopMode::Physical => {
+        "restore_display" if state.uses_viewport() => {
             state.displays.restore();
         }
         "resize" => {
-            if state.desktop == DesktopMode::Physical
+            if state.uses_viewport()
                 && (value["viewport"] != true
                     || state.backend.paused()
                     || state.backend.lock_screen_epoch().is_some())
@@ -2161,7 +2233,7 @@ pub(crate) async fn handle_command(
                 .displays
                 .resize(state.output.as_deref(), resolution, state.config.fps)
                 .await;
-            if state.desktop == DesktopMode::Physical {
+            if state.uses_viewport() {
                 let mut status = json!({"type":"viewport","id":value["id"]});
                 match result {
                     Ok(actual) => {

@@ -1,5 +1,6 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#include <stdbool.h>
 
 // These runtime classes are optional. An OS without this SPI must still be
 // able to share physical displays. Ownership is limited to one controller.
@@ -43,6 +44,39 @@ static BOOL supported(void) {
 static CGDirectDisplayID physical;
 static CGDisplayModeRef original;
 static CGDisplayModeRef applied;
+static BOOL virtualPrimary;
+static BOOL setCanvas(unsigned width, unsigned height, double scale);
+
+// Do not classify an ordinary monitor with an unknown manufacturer as
+// headless. Match the complete WindowServer placeholder or our own IDs.
+static BOOL virtualOutput(CGDirectDisplayID display) {
+  uint32_t vendor = CGDisplayVendorNumber(display);
+  uint32_t model = CGDisplayModelNumber(display);
+  return (vendor == 0x4c5a && model == 0x4352) ||
+         (vendor == 0x756e6b6e && model == 0x76697274); // 'unkn' / 'virt'
+}
+
+bool lrd_virtual_output(const char *name) {
+  CGDirectDisplayID display = 0;
+  return sscanf(name, "display-%u", &display) == 1 && virtualOutput(display);
+}
+
+int lrd_virtual_status(void) {
+  @autoreleasepool {
+    CGDirectDisplayID online[64];
+    uint32_t count = 0;
+    if (CGGetOnlineDisplayList(64, online, &count) != kCGErrorSuccess)
+      return -1;
+    int flags = supported() ? 1 : 0;
+    // Mirror sinks are online even though only the source is captured.
+    for (uint32_t i = 0; i < count; ++i)
+      if (!virtualOutput(online[i]) &&
+          (CGDisplayIsActive(online[i]) || CGDisplayIsInMirrorSet(online[i]) ||
+           CGDisplayIsAsleep(online[i])))
+        return flags | 2;
+    return flags;
+  }
+}
 
 static BOOL mirror(CGDirectDisplayID display, CGDirectDisplayID source) {
   CGDisplayConfigRef config = NULL;
@@ -60,7 +94,10 @@ static BOOL mirror(CGDirectDisplayID display, CGDirectDisplayID source) {
 int lrd_viewport_reset(void) {
   @autoreleasepool {
     @try {
-      if (retained && CGDisplayMirrorsDisplay(physical) == retained.displayID)
+      if (virtualPrimary)
+        return setCanvas(1600, 1000, 1) ? 0 : -1;
+      if (retained && physical && CGDisplayIsOnline(physical) &&
+          CGDisplayMirrorsDisplay(physical) == retained.displayID)
         mirror(physical, kCGNullDirectDisplay);
       retained = nil;
       if (original && applied && CGDisplayIsOnline(physical)) {
@@ -150,10 +187,26 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
           if (result == kCGErrorSuccess && ++attempts >= 4)
             return NO;
         }
+      } else if (virtualPrimary && (!physical || !CGDisplayIsOnline(physical))) {
+        // A headless source has no sink to mirror. Only report success
+        // after it has become the actual desktop, never an empty extension.
+        physical = 0;
+        if (CGMainDisplayID() == source) {
+          if (++stable >= 3)
+            return YES;
+        } else {
+          stable = 0;
+          CGDirectDisplayID main = CGMainDisplayID();
+          if (main && CGDisplayIsOnline(main) && main != source)
+            physical = main;
+        }
       } else if (CGDisplayMirrorsDisplay(physical) != source) {
         stable = 0;
         if (CGDisplayIsInMirrorSet(physical) || !mirror(physical, source))
           return NO;
+      } else if (virtualPrimary && CGMainDisplayID() != source &&
+                 CGMainDisplayID() != physical) {
+        return NO;
       } else if (++stable >= 3) {
         // Mirroring can replace the mode a moment after the call succeeds.
         return YES;
@@ -180,7 +233,7 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
     desc.sizeInMillimeters = CGSizeMake(w * 25.4 / 96, h * 25.4 / 96);
     desc.vendorID = 0x4c5a;
     desc.productID = 0x4352;
-    desc.serialNum = 2;
+    desc.serialNum = virtualPrimary ? 3 : 2;
     display = [[NSClassFromString(@"CGVirtualDisplay") alloc]
         initWithDescriptor:desc];
     if (!display)
@@ -200,6 +253,31 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
     return NO;
   retained = display;
   return activateCanvas(display, w, h, density);
+}
+
+int lrd_virtual_stop(void) {
+  virtualPrimary = NO;
+  return lrd_viewport_reset();
+}
+
+int lrd_virtual_start(char *target, size_t length) {
+  @autoreleasepool {
+    if (retained || physical || virtualPrimary || !supported() || length < 32)
+      return -1;
+    @try {
+      CGDirectDisplayID main = CGMainDisplayID();
+      physical = main && CGDisplayIsOnline(main) ? main : 0;
+      virtualPrimary = YES;
+      if (setCanvas(1600, 1000, 1)) {
+        snprintf(target, length, "display-%u", retained.displayID);
+        return 0;
+      }
+    } @catch (NSException *exception) {
+      // Restore the original console even when the optional SPI throws.
+    }
+    lrd_virtual_stop();
+    return -2;
+  }
 }
 
 // Some systems refuse virtual sources. Use a real supported mode on the same
@@ -245,6 +323,16 @@ int lrd_viewport_apply(const char *name, unsigned width, unsigned height,
   @autoreleasepool {
     @try {
       CGDirectDisplayID id = 0;
+      if (virtualPrimary) {
+        if (sscanf(name, "display-%u", &id) != 1 || !retained ||
+            id != retained.displayID || !CGDisplayIsOnline(id))
+          return -1;
+        if (!setCanvas(width, height, scale) &&
+            !(scale == 2 && setCanvas(width / 2, height / 2, 1)))
+          return -3;
+        snprintf(target, length, "display-%u", retained.displayID);
+        return 0;
+      }
       if (sscanf(name, "display-%u", &id) != 1 || !id ||
           !CGDisplayIsOnline(id) || (physical && physical != id))
         return -1;

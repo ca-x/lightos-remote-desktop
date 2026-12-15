@@ -1,6 +1,7 @@
 import type { ScreenControlMode } from "./preferences";
 
 export interface DesktopChoice {
+  shared_session?: boolean;
   mode: string;
   label: string;
   available: boolean;

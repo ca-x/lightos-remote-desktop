@@ -95,6 +95,9 @@ async fn main() -> Result<()> {
             .and_then(|s| s.into_string().ok())
             .as_deref()
         {
+            Some("--internal-display-owner") => {
+                return lightos_remote_desktop::platform::display_owner();
+            }
             Some("--internal-avc-worker") => return media_codec::worker_main(false).await,
             Some("--internal-hevc-worker") => return media_codec::worker_main(true).await,
             _ => {}
