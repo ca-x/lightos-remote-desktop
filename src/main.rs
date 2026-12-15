@@ -88,6 +88,18 @@ enum Action {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os().len() == 2 {
+        match std::env::args_os()
+            .nth(1)
+            .and_then(|s| s.into_string().ok())
+            .as_deref()
+        {
+            Some("--internal-avc-worker") => return media_codec::worker_main(false).await,
+            Some("--internal-hevc-worker") => return media_codec::worker_main(true).await,
+            _ => {}
+        }
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().len() == 2
         && std::env::args_os().nth(1).as_deref()
@@ -244,7 +256,7 @@ fn doctor(config: &Config) -> Result<()> {
     }
     println!(
         "{}",
-        serde_json::json!({"distribution": platform_detect::Distribution::detect(), "omarchy": platform_detect::OmarchyInstallation::detect(), "persistent_session":config.session_runtime, "dependencies":dependencies, "ok":true,"native":true,"transport":"websocket","video_codecs_compiled":["h264","jpeg"],"codec_probe_complete":false,"desktop_smoke_test":false})
+        serde_json::json!({"distribution": platform_detect::Distribution::detect(), "omarchy": platform_detect::OmarchyInstallation::detect(), "persistent_session":config.session_runtime, "dependencies":dependencies, "ok":true,"native":true,"transport":"websocket","media_transports":["webrtc","websocket"],"video_codecs_compiled":["h265","h264","jpeg"],"codec_probe_complete":false,"desktop_smoke_test":false})
     );
     Ok(())
 }

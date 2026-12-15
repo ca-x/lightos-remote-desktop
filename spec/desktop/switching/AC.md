@@ -77,3 +77,22 @@ When 用户用平板软键盘在系统锁屏界面输入正确的密码
 Then 用户可以在同一连接中继续使用原有桌面会话，仍能看到锁屏前打开的窗口
 When 被控设备在连接期间再次锁屏
 Then 当前连接显示系统锁屏界面，用户可再次输入密码解锁并继续原会话
+
+# 共享登录会话的虚拟扩展屏
+ID: SC-SHARED-EXTENDED-DISPLAY
+Profile: draft
+Gate: required
+Given macOS 或 Windows 被控端已授权，具备可用的虚拟显示能力
+When 用户选择创建虚拟扩展屏
+Then 页面明确提示该屏与物理屏共享登录会话，用户可将窗口移入扩展屏
+And 远程画面只显示所选屏，四角点击、PC 键盘、移动端文本输入在目标窗口生效
+And 切回物理屏再重连后能继续使用扩展屏，主动结束时保留既有显示器
+
+# 扩展屏不可用
+ID: SC-EXTENDED-DISPLAY-UNAVAILABLE
+Profile: draft
+Gate: required
+Given 被控端缺少虚拟显示驱动、权限或系统能力
+When 用户查看可用显示器或尝试创建扩展屏
+Then 提示具体原因，保留原显示模式和可用的远程连接
+And 未经用户确认不安装驱动，目标消失后原输入不重定向到其他屏幕

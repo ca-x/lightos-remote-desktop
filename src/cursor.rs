@@ -196,7 +196,16 @@ impl Hub {
 
 #[cfg(target_os = "linux")]
 async fn request(path: &Path, pid: i32, text: &str) -> Result<Vec<u8>> {
-    timeout(Duration::from_millis(500), async {
+    // Loading the plugin and negotiating its protocol can wait on a busy
+    // compositor during startup. Keep interactive cursor polling responsive.
+    let bootstrap = matches!(text, "j/version" | "j/lightosindependentcursor 0")
+        || text.starts_with("/plugin load ");
+    let limit = if bootstrap {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_millis(500)
+    };
+    timeout(limit, async {
         let mut stream = tokio::net::UnixStream::connect(path).await?;
         let peer = stream.peer_cred()?;
         ensure!(

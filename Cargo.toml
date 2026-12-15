@@ -11,9 +11,9 @@ enigo = { path = "crates/enigo" }
 [package]
 name = "lightos-remote-desktop"
 license = "PolyForm-Noncommercial-1.0.0"
-version = "0.1.1"
+version = "0.1.2-test.4"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 description = "A cross-platform Rust remote desktop host for browser clients"
 
 [[bin]]
@@ -25,6 +25,7 @@ portal = ["dep:ashpd", "dep:pipewire", "dep:configparser"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
 
 [dependencies]
+lzc-rtc = { git = "https://gitee.com/linakesi/lzc-rtc.git", rev = "f1ccd93996f333fc5c381e126e8c8113d3b6ff3c" }
 stream-scheduler = { path = "crates/stream-scheduler" }
 media-codec = { path = "crates/media-codec" }
 display-control = { path = "crates/display-control" }
@@ -97,3 +98,6 @@ tokio-tungstenite = "0.29"
 [profile.release]
 lto = "thin"
 strip = true
+
+[build-dependencies]
+cc = "1"

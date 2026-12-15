@@ -1,0 +1,302 @@
+//! Transport owned by one authenticated desktop socket. Capture, encoding,
+//! control and the WebSocket fallback stay in the host.
+use super::*;
+use anyhow::{Context, Result, bail, ensure};
+use lzc_rtc::{
+    Config as RtcConfig, Decoder, Encoder, Error, Output, Session, VideoCodec as Codec, VideoPath,
+};
+use std::net::{Ipv4Addr, SocketAddr};
+use tokio::net::UdpSocket;
+
+pub(super) enum Event {
+    Signal(serde_json::Value),
+    Ready(EncoderBackend, bool),
+    Key,
+    Rate(u64),
+    Stop,
+}
+type Events = mpsc::Sender<(u64, Event)>;
+
+pub(super) struct Link {
+    pub id: u64,
+    pub live: bool,
+    pub hevc: bool,
+    pub refresh: bool,
+    pub deadline: Instant,
+    pub budget: u64,
+    pub metadata: Option<(u32, u32, bool)>,
+    video: mpsc::Sender<(Instant, Vec<u8>)>,
+    audio: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Link {
+    pub fn open(
+        id: u64,
+        offer: String,
+        hints: [bool; 2],
+        preference: BackendPreference,
+        excluded: Vec<EncoderBackend>,
+        state: &AppState,
+        events: Events,
+    ) -> Self {
+        let (video, frames) = mpsc::channel(1);
+        let (audio, enabled) = watch::channel(false);
+        let state = state.clone();
+        let task = tokio::spawn(async move {
+            let session = Transport {
+                id,
+                events: events.clone(),
+                epoch: state.backend.privacy_epoch(),
+                state,
+                frames,
+                enabled,
+            };
+            if let Err(error) = session.run(offer, hints, preference, &excluded).await {
+                tracing::info!(%error,"WebRTC stopped, retaining WebSocket");
+            }
+            let _ = events.send((id, Event::Stop)).await;
+        });
+        Self {
+            id,
+            live: false,
+            hevc: false,
+            refresh: true,
+            deadline: Instant::now(),
+            budget: 4_000_000,
+            metadata: None,
+            video,
+            audio,
+            task,
+        }
+    }
+    pub fn audio(&self, enabled: bool) {
+        self.audio.send_replace(enabled);
+    }
+    pub fn rate(&self, width: u32, height: u32, cap: u32) -> EncoderRate {
+        let base = media_codec::default_bitrate_for_fps(width, height, cap);
+        let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
+        EncoderRate {
+            fps: cap,
+            bitrate_bps: base.min(budget),
+        }
+    }
+    pub fn submit(&mut self, at: Instant, data: Vec<u8>, fps: u32) {
+        let fps = fps.min(match self.budget {
+            0..=500_000 => 8,
+            500_001..=1_200_000 => 15,
+            1_200_001..=2_500_000 => 30,
+            _ => 120,
+        });
+        self.deadline = at + Duration::from_secs_f64(1. / f64::from(fps));
+        self.refresh = data.is_empty() || self.video.try_send((at, data)).is_err();
+    }
+}
+struct Transport {
+    id: u64,
+    events: Events,
+    state: AppState,
+    epoch: u64,
+    frames: mpsc::Receiver<(Instant, Vec<u8>)>,
+    enabled: watch::Receiver<bool>,
+}
+
+fn local_ip() -> Ipv4Addr {
+    // Route lookup only. No probe or signaling traffic leaves the socket.
+    (|| {
+        let route = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        route.connect("192.0.2.1:9").ok()?;
+        match route.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(addr) => Some(addr),
+            _ => None,
+        }
+    })()
+    .unwrap_or(Ipv4Addr::LOCALHOST)
+}
+impl Transport {
+    async fn event(&self, event: Event) -> Result<()> {
+        self.events
+            .send((self.id, event))
+            .await
+            .map_err(|_| anyhow::anyhow!("controller closed"))
+    }
+    async fn signal(&self, mut body: serde_json::Value) -> Result<()> {
+        body["id"] = self.id.into();
+        self.event(Event::Signal(body)).await
+    }
+    fn current(&self) -> bool {
+        frame_privacy_current(self.state.backend.as_ref(), self.epoch)
+    }
+    async fn run(
+        mut self,
+        offer: String,
+        hints: [bool; 2],
+        preference: BackendPreference,
+        excluded: &[EncoderBackend],
+    ) -> Result<()> {
+        ensure!(self.current(), "desktop paused");
+        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let ip = local_ip();
+        let port = socket.local_addr()?.port();
+        let mut paths = vec![];
+        let decoder = |efficient| {
+            if efficient {
+                Decoder::PowerEfficient
+            } else {
+                Decoder::Unknown
+            }
+        };
+        // The offer can arrive before the first native probe. Wait off the
+        // control task, with a deadline so a wedged driver cannot block input.
+        let cache = &self.state.codec_capabilities;
+        let mut changed = cache.subscribe();
+        if !cache.initialized() {
+            let _ = timeout(Duration::from_millis(1800), changed.changed()).await;
+        }
+        let capabilities = cache.snapshot();
+        let preferred = choose_h264_backend(preference, &capabilities, excluded);
+        // VA-API emits Main (CABAC). Only send it to peers advertising Main.
+        // Keep Baseline as a separate path for older receivers.
+        let main = preferred.filter(|&b| b == EncoderBackend::Vaapi);
+        if main.is_some() {
+            paths.push(VideoPath {
+                codec: Codec::H264Main,
+                encoder: Encoder::Hardware,
+                decoder: decoder(hints[0]),
+            });
+        }
+        let mut baseline_exclusions = excluded.to_vec();
+        baseline_exclusions.push(EncoderBackend::Vaapi);
+        let avc = choose_h264_backend(preference, &capabilities, &baseline_exclusions);
+        if let Some(backend) = avc {
+            paths.push(VideoPath {
+                codec: Codec::H264,
+                encoder: if backend.is_hardware() {
+                    Encoder::Hardware
+                } else {
+                    Encoder::Software
+                },
+                decoder: decoder(hints[0]),
+            });
+        }
+        let mut hevc = None;
+        if offer.to_ascii_lowercase().contains("h265/90000") {
+            let native = HardwareEncoders::discover();
+            for backend in EncoderBackend::HARDWARE {
+                if !backend.supported_platform()
+                    || excluded.contains(&backend)
+                    || backend == EncoderBackend::Amf && cfg!(target_os = "linux")
+                {
+                    continue;
+                }
+                if native.probe_format(backend, true).await.is_ok() {
+                    hevc = Some(backend);
+                    paths.push(VideoPath {
+                        codec: Codec::H265,
+                        encoder: Encoder::Hardware,
+                        decoder: decoder(hints[1]),
+                    });
+                    break;
+                }
+            }
+        }
+        let mut config = RtcConfig::new(SocketAddr::from((ip, port)), paths);
+        config.connect_timeout = Duration::from_secs(5);
+        config.initial_bps = 4_000_000;
+        config.desired_bps = 24_000_000;
+        let (mut rtc, mut answer) = Session::accept(config, &offer, Instant::now())?;
+        let selected = rtc.negotiated();
+        let h265 = selected.video.codec == Codec::H265;
+        let backend = match selected.video.codec {
+            Codec::H265 => hevc,
+            Codec::H264Main => main,
+            Codec::H264 => avc,
+        }
+        .context("encoder unavailable")?;
+        if !ip.is_loopback() {
+            answer=answer.replace("a=end-of-candidates",&format!("a=candidate:2 1 udp 2113929215 127.0.0.1 {port} typ host\r\na=end-of-candidates"));
+        }
+        self.signal(
+            json!({"type":"rtc_answer","sdp":answer,"backend":backend.id(),
+            "codec":if h265{"h265"}else{"h264"},"opus":selected.opus_pt.is_some()}),
+        )
+        .await?;
+        let mut buf = vec![0; 65536];
+        let mut audio = None;
+        let mut opus = [0; 3840];
+        let mut samples = 0u64;
+        let mut connected = false;
+        let mut audio_start: Option<tokio::task::JoinHandle<_>> = None;
+        loop {
+            ensure!(self.current(), "desktop changed");
+            let next = loop {
+                match rtc.poll_output()? {
+                    Output::Transmit { destination, data } => {
+                        ensure!(self.current(), "desktop changed");
+                        socket.send_to(&data, destination).await?;
+                    }
+                    Output::Timeout(t) => break t,
+                    Output::Connected => {
+                        connected = true;
+                        self.event(Event::Ready(backend, h265)).await?;
+                    }
+                    Output::KeyframeRequested(_) => self.event(Event::Key).await?,
+                    Output::BandwidthEstimate(bps) => self.event(Event::Rate(bps)).await?,
+                    Output::Stats(s) => {
+                        self.signal(
+                            json!({"type":"rtc_stats","rtt_ms":s.rtt.map(|d|d.as_millis()),
+                        "loss":s.loss_fraction,"bps":s.send_bps,"packets":s.video_packets,
+                        "retransmits":s.video_retransmits,"opus_packets":samples}),
+                        )
+                        .await?
+                    }
+                    Output::Closed(reason) => bail!("RTC closed: {reason:?}"),
+                }
+            };
+            if self.state.backend.audio_paused() {
+                audio.take();
+                audio_start.take();
+            }
+            tokio::select! {
+                result=socket.recv_from(&mut buf)=>{
+                    let (len,peer)=result?;
+                    rtc.receive(Instant::now(),peer,&buf[..len])?;
+                }
+                _=tokio::time::sleep_until(next.into())=>rtc.handle_timeout(Instant::now())?,
+                next=self.frames.recv(),if connected=>{
+                    let Some((at,data))=next else {break};
+                    match rtc.write_video(selected.video.codec,at,data) {
+                        Ok(())=>{},
+                        Err(Error::Backpressure|Error::KeyframeRequired)=>self.event(Event::Key).await?,
+                        Err(error)=>return Err(error.into()),
+                    }
+                }
+                update=self.enabled.changed(),if connected=>{
+                    update?;
+                    let enable=*self.enabled.borrow_and_update();
+                    if !enable {audio.take();audio_start.take();}
+                    else if selected.opus_pt.is_some() && self.state.config.audio && !self.state.backend.audio_paused() && audio.is_none() && audio_start.is_none(){
+                        let factory=self.state.audio.clone();
+                        audio_start=Some(tokio::task::spawn_blocking(move||factory.start(AudioFormat::Opus)));
+                    }
+                }
+                result=async{audio_start.as_mut().unwrap().await},if audio_start.is_some()=>{
+                    audio_start.take();
+                    audio=result.ok().and_then(Result::ok);
+                    if audio.is_none(){self.signal(json!({"type":"rtc_audio_failed"})).await?;}
+                }
+                result=read_audio(&mut audio,&mut opus)=>{
+                    if let Ok(len @ 1..=1100)=result && self.current() && !self.state.backend.audio_paused() {
+                        rtc.write_opus(Instant::now(),&opus[..len])?;
+                        samples+=1;
+                    }else{audio.take();self.signal(json!({"type":"rtc_audio_failed"})).await?;}
+                }
+            }
+        }
+        Ok(())
+    }
+}

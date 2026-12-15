@@ -1082,6 +1082,12 @@ impl Drop for Backend {
 }
 
 impl DesktopBackend for Backend {
+    fn clipboard_text_input(&self) -> bool {
+        // A transient XTEST keymap is not reliable for characters outside
+        // the current layout. Use the verified X11 selection for committed
+        // text, keeping physical key events on the regular input path.
+        self.supports_clipboard_sync()
+    }
     fn text_paste_keycodes(&self, shift: bool) -> BoxFuture<'_, Vec<u32>> {
         Box::pin(async move {
             let terminal = self

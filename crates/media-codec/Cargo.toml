@@ -3,7 +3,7 @@ name = "media-codec"
 license = "PolyForm-Noncommercial-1.0.0"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 
 [features]
 bundled-jpeg = ["turbojpeg/cmake", "turbojpeg/require-simd"]
@@ -37,3 +37,8 @@ cc = "1"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+kodecs-vaapi = "0.5"
+kodecs-nvenc = "0.5"
+cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }

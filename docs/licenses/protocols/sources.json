@@ -140,5 +140,218 @@
       }
     ],
     "root_files": []
+  },
+  {
+    "name": "asn1-rs-impl",
+    "version": "0.2.0",
+    "repository": "rusticata/asn1-rs",
+    "commit": "a20e5f7319c896737ad0f2557037817b91ad854f",
+    "files": [
+      {
+        "path": "asn1-rs-a20e5f73/LICENSE-APACHE",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+      },
+      {
+        "path": "asn1-rs-a20e5f73/LICENSE-MIT",
+        "sha256": "a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+      }
+    ],
+    "root_files": [
+      ".github",
+      ".gitignore",
+      "CHANGELOG.md",
+      "Cargo.toml",
+      "LICENSE-APACHE",
+      "LICENSE-MIT",
+      "README.md",
+      "derive",
+      "doc",
+      "examples",
+      "impl",
+      "src",
+      "tests"
+    ]
+  },
+  {
+    "name": "turbojpeg-sys",
+    "version": "1.2.0",
+    "repository": "honzasp/rust-turbojpeg",
+    "commit": "05da705c6b6147baec1834a4c1f0de5e1df2614b",
+    "files": [
+      {
+        "path": "rust-turbojpeg-05da705c/LICENSE",
+        "sha256": "1c99d306def307c6e570615a484c65e6eafdd7717913f42118b65847830c5123"
+      },
+      {
+        "path": "rust-turbojpeg-05da705c/UNLICENSE",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    ],
+    "root_files": [
+      ".gitignore",
+      ".gitmodules",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "LICENSE",
+      "README.md",
+      "UNLICENSE",
+      "examples",
+      "rust-toolchain.toml",
+      "src",
+      "turbojpeg-sys"
+    ]
+  },
+  {
+    "name": "str0m-proto",
+    "version": "0.8.0",
+    "repository": "algesten/str0m",
+    "commit": "5f2183ce7c67117cd1960dfeb11bed11fc188b66",
+    "files": [
+      {
+        "path": "str0m-5f2183ce/LICENSE-MIT.txt",
+        "sha256": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+      }
+    ],
+    "root_files": [
+      ".cargo",
+      ".github",
+      ".gitignore",
+      ".taplo.toml",
+      ".vscode",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "LICENSE-MIT.txt",
+      "README.md",
+      "README.tpl",
+      "cargo_deny.sh",
+      "cert.pem",
+      "crates",
+      "crypto",
+      "deny.toml",
+      "docs",
+      "examples",
+      "logo",
+      "run-fuzz.sh",
+      "src",
+      "ssl-gen.sh",
+      "ssl-req.conf",
+      "tests"
+    ]
+  },
+  {
+    "name": "str0m-apple-crypto",
+    "version": "0.7.0",
+    "repository": "algesten/str0m",
+    "commit": "5f2183ce7c67117cd1960dfeb11bed11fc188b66",
+    "files": [
+      {
+        "path": "str0m-5f2183ce/LICENSE-MIT.txt",
+        "sha256": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+      }
+    ],
+    "root_files": [
+      ".cargo",
+      ".github",
+      ".gitignore",
+      ".taplo.toml",
+      ".vscode",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "LICENSE-MIT.txt",
+      "README.md",
+      "README.tpl",
+      "cargo_deny.sh",
+      "cert.pem",
+      "crates",
+      "crypto",
+      "deny.toml",
+      "docs",
+      "examples",
+      "logo",
+      "run-fuzz.sh",
+      "src",
+      "ssl-gen.sh",
+      "ssl-req.conf",
+      "tests"
+    ]
+  },
+  {
+    "name": "str0m-aws-lc-rs",
+    "version": "0.7.0",
+    "repository": "algesten/str0m",
+    "commit": "5f2183ce7c67117cd1960dfeb11bed11fc188b66",
+    "files": [
+      {
+        "path": "str0m-5f2183ce/LICENSE-MIT.txt",
+        "sha256": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+      }
+    ],
+    "root_files": [
+      ".cargo",
+      ".github",
+      ".gitignore",
+      ".taplo.toml",
+      ".vscode",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "LICENSE-MIT.txt",
+      "README.md",
+      "README.tpl",
+      "cargo_deny.sh",
+      "cert.pem",
+      "crates",
+      "crypto",
+      "deny.toml",
+      "docs",
+      "examples",
+      "logo",
+      "run-fuzz.sh",
+      "src",
+      "ssl-gen.sh",
+      "ssl-req.conf",
+      "tests"
+    ]
+  },
+  {
+    "name": "str0m-wincrypto",
+    "version": "0.9.0",
+    "repository": "algesten/str0m",
+    "commit": "5f2183ce7c67117cd1960dfeb11bed11fc188b66",
+    "files": [
+      {
+        "path": "str0m-5f2183ce/LICENSE-MIT.txt",
+        "sha256": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+      }
+    ],
+    "root_files": [
+      ".cargo",
+      ".github",
+      ".gitignore",
+      ".taplo.toml",
+      ".vscode",
+      "CHANGELOG.md",
+      "Cargo.lock",
+      "Cargo.toml",
+      "LICENSE-MIT.txt",
+      "README.md",
+      "README.tpl",
+      "cargo_deny.sh",
+      "cert.pem",
+      "crates",
+      "crypto",
+      "deny.toml",
+      "docs",
+      "examples",
+      "logo",
+      "run-fuzz.sh",
+      "src",
+      "ssl-gen.sh",
+      "ssl-req.conf",
+      "tests"
+    ]
   }
 ]

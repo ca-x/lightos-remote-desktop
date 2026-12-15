@@ -1,4 +1,20 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        cc::Build::new()
+            .cpp(true)
+            .file("src/native/mf.cpp")
+            .file("src/native/nvidia.cpp")
+            .flag("/std:c++17")
+            .compile("lrd_mf");
+        for lib in [
+            "mfplat", "mfuuid", "d3d11", "dxgi", "ole32", "oleaut32", "uuid", "strmiids",
+        ] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+        for path in ["mf.cpp", "nvidia.cpp", "nvEncodeAPI.h"] {
+            println!("cargo:rerun-if-changed=src/native/{path}");
+        }
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/videotoolbox.m")

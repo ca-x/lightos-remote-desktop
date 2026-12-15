@@ -29,6 +29,7 @@ export interface ControlState {
   refreshingDesktops: boolean;
   choices: DesktopChoice[];
   outputs: DesktopOutput[];
+  extension?: { available: boolean; owned: boolean; name: string; reason: string };
 }
 
 export type ToolbarEdge = "left" | "right" | "top" | "bottom";

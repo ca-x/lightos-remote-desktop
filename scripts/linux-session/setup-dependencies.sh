@@ -89,20 +89,18 @@ if [ "$need_devkit" = 1 ] && [ ! -x /usr/libexec/mutter-devkit ] && [ ! -x /usr/
 fi
 if [ "$session_only" = 0 ]; then
   if ! "$payload/bin/lightos-remoted" --version >/dev/null 2>&1; then missing=1; fi
-  if ldd "$payload/bin/lightos-codec-ffmpeg" 2>&1 | grep -q 'not found'; then missing=1; fi
 fi
 if ! command -v pipewire-pulse >/dev/null 2>&1 && ! command -v pulseaudio >/dev/null 2>&1; then
   echo 'Missing remote desktop dependency: private PulseAudio server' >&2
   missing=1
 fi
-# Read-only probes never run a package manager or codec worker.
+# Read-only probes never run a package manager or encoder.
 if [ "$check" = 1 ]; then exit "$missing"; fi
 if [ "$missing" = 0 ] && [ "$plan" = 1 ]; then
   echo 'Remote desktop system dependencies are already available.'
   exit 0
 fi
 if [ "$missing" = 0 ]; then
-  if [ "$session_only" = 0 ]; then "$payload/bin/lightos-codec-ffmpeg" </dev/null; fi
   echo 'Remote desktop system dependencies are already available.'
   exit 0
 fi
@@ -251,7 +249,6 @@ for program in $required; do
 done
 if [ "$session_only" = 0 ]; then
   "$payload/bin/lightos-remoted" --version
-  "$payload/bin/lightos-codec-ffmpeg" </dev/null
 fi
 if [ "$need_devkit" = 1 ] && [ ! -x /usr/libexec/mutter-devkit ] && [ ! -x /usr/lib/mutter-devkit ]; then
   echo 'The installed GNOME development kit is unavailable' >&2

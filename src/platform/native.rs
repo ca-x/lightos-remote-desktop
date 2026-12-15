@@ -107,6 +107,7 @@ impl HostPlatform for NativeHost {
             .platform
             .session_surface(&key)?
             .context("desktop is locked or unavailable")?;
+        let output = super::extended::select(self.platform.as_ref(), output, surface, &cancelled)?;
         let outputs = self.platform.displays()?;
         let selected = match (surface, output.as_deref()) {
             (NativeSurface::Desktop, Some(name)) => outputs.iter().find(|o| o.name == name),
@@ -591,6 +592,8 @@ fn run_capture(
     let mut last_check = None;
     let mut capture_surface = None;
     let mut surface_started = Instant::now();
+    #[cfg(windows)]
+    let mut stream_produced_frame = false;
     let mut last_frame = Instant::now();
     while keep_running(shared, cancelled) {
         let Some(surface) = platform.session_surface(key)? else {
@@ -685,6 +688,21 @@ fn run_capture(
         }
         let next = match next {
             Ok(next) => next,
+            // Windows Graphics Capture can close a healthy primary stream
+            // when a *different* display is detached. Invalidate old pixels
+            // immediately and give that same output one bounded reopen window.
+            // Never move its input to the remaining monitor on disconnect.
+            #[cfg(windows)]
+            Err(error) if stream_produced_frame && surface == NativeSurface::Desktop => {
+                tracing::info!(%error, "reopening Windows display after capture invalidation");
+                shared.pause();
+                capture.take();
+                stream_produced_frame = false;
+                surface_started = Instant::now();
+                last_check = None;
+                std::thread::park_timeout(Duration::from_millis(100));
+                continue;
+            }
             Err(_) if may_retry => {
                 shared.pause();
                 capture.take();
@@ -697,6 +715,10 @@ fn run_capture(
             validate_frame(&frame)?;
             frame.cursor_embedded = false;
             if shared.publish(frame, epoch, surface) {
+                #[cfg(windows)]
+                {
+                    stream_produced_frame = true;
+                }
                 last_frame = Instant::now();
                 if let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(()));

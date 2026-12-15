@@ -22,6 +22,7 @@ Windows/macOS 物理桌面主机正在加入实验性支持：共用浏览器协
   如果 Super 或 Alt + Tab 仍作用于本机 Omarchy / Hyprland，可用 `--ozone-platform=wayland` 让 Chrome / Chromium 原生运行在 Wayland 上，以便请求合成器的快捷键抑制协议。以顶层 HTTPS 或 localhost 页面打开桌面，并允许键盘权限。参见 [Chrome Keyboard Lock 要求](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock)和 [Chromium Wayland 实现](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/host/wayland_keyboard.cc)。
 - 工具栏的连接信息菜单显示实际绘制 FPS、编码和分辨率，以及连接 RTT，包括最新值和最近 30 次响应的 P95。RTT 不等于输入到画面的延迟。
 - 独立光标显示远端真实形状、热点、缩放与隐藏状态，支持输入框、链接、窗口边缘、拖拽及应用自定义光标。
+- 自动模式优先协商 WebRTC，提供 H.265、H.264 与 Opus。连接或解码失败时保留 WebSocket 兼容路径。详见[媒体与显示器](docs/management-lpk.md#媒体与显示器)。
 - 保存编码选择（自动 / H.264 / JPEG）和传输调度策略（自动 / 低延迟 / 流畅 / 清晰优先）。浏览器使用 H.264 需要 HTTPS 或 localhost 等安全上下文；不可用时可使用 JPEG。
 - 适应窗口和全屏时自动调整画面大小；清晰优先和原始大小保持原生尺寸。
 - 支持动态分辨率、文本与图片剪贴板，以及可选的私有 PipeWire / Pulse 音频 sink 和浏览器音频播放。
@@ -33,7 +34,7 @@ Windows/macOS 物理桌面主机正在加入实验性支持：共用浏览器协
 
 ## Linux：AUR 安装与更新
 
-包名为 `lightos-remoted-bin`，命令为 `lightos-remoted`，可执行文件安装到 `/usr/lib/lightos-remoted/lightos-remoted`。GitHub 二进制压缩包名为 `lightos-remoted-linux-x86_64.tar.gz`。可选 AUR 包 `lightos-codec-ffmpeg-bin` 提供原生 FFmpeg 编码 worker，可探测硬件 H.264 编码。它在 Arch 构建环境中从同版本源码预编译，链接对应 ABI 的系统 FFmpeg，安装到 `/usr/lib/lightos-remoted/lightos-codec-ffmpeg`，主程序会自动发现。无需安装该包即可使用内置软件 H.264 和 JPEG；硬件编码是否可用仍取决于 GPU、驱动和 FFmpeg 能力。
+包名为 `lightos-remoted-bin`，命令为 `lightos-remoted`，可执行文件安装到 `/usr/lib/lightos-remoted/lightos-remoted`。GitHub 二进制压缩包名为 `lightos-remoted-linux-x86_64.tar.gz`。本版主程序直接探测 VA-API 和 NVENC，不依赖外部 FFmpeg 编码进程。硬件能力不足时仍可使用内置软件 H.264 和 JPEG。
 
 ```sh
 yay -S lightos-remoted-bin

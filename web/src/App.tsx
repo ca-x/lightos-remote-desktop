@@ -318,7 +318,11 @@ function Workspace() {
                 </Menubar.RadioGroup>
               </Submenu></>}
               {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={!controls.ready || controls.switchingDesktop}>
-                <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>
+                <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{controls.extension?.name === output.name ? t("sharedDisplay") : output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>
+                {controls.extension && !controls.extension.name && <Menubar.Item className="session-menu-item" disabled={!controls.extension.available} onSelect={() => choose("monitor-source", "lzc-extended")}>
+                  {controls.extension.available ? t("createDisplay") : translateClient(controls.extension.reason)}
+                </Menubar.Item>}
+                {controls.extension?.owned && <Menubar.Item className="session-menu-item" onSelect={() => choose("monitor-source","lzc-release-extended")}>{t("releaseDisplay")}</Menubar.Item>}
               </Submenu>}
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(0)}>{t("moreDisplaySettings")}<SlidersHorizontal className="menu-trailing" size={15} aria-hidden="true" /></Menubar.Item>
             </ToolMenu>

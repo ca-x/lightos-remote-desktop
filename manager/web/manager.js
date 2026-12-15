@@ -198,8 +198,8 @@
       ? (zh ? "懒猫微服客户端（LCMD）" : "the Lazycat PC client (LCMD)")
       : copy.runtime;
     return zh
-      ? `在被控 Mac 的「隐私与安全性」中，为${appName}允许${missing.map(name => `「${name}」`).join("和")}。`
-      : `On the controlled Mac, allow ${missing.join(" and ")} for ${appName} in Privacy & Security.`;
+      ? `请在被控 Mac 上确认系统弹窗，为${appName}允许${missing.map(name => `「${name}」`).join("和")}。`
+      : `Follow the prompts on the Mac to allow ${missing.join(" and ")} for ${appName} in Privacy & Security.`;
   }
   const connectionConsent = item => linuxDevice(item) && (item.permissions?.backend === "portal" || item.permissions?.request_mode === "on_connection" || item.requires_consent === true) && ![item.permissions?.screen, item.permissions?.input].every(value => value === "granted");
   function permissionHelp(item) {
@@ -210,9 +210,41 @@
     if (item.permissions?.can_start === false) return copy.permissionHelp[item.permissions.reason_code] || copy.permissionHelp.capture_unavailable;
     return "";
   }
+  // A visible, user-initiated authorization is the only place allowed to
+  // advance to another macOS prompt. Background device polls stay read-only.
+  let macAuthorization;
+  function canAskMac(item) {
+    const p = item.permissions;
+    return macDevice(item) && item.managed && item.online && item.installed &&
+      p?.request_mode === "system" && p.reason_code !== "session_locked" &&
+      (p.screen !== "granted" || p.input !== "granted");
+  }
+  function advanceMacAuthorization(item) {
+    const intent = macAuthorization;
+    if (!intent || item.id !== intent.id || document.hidden || !permissionDialog.open) return;
+    if (Date.now() > intent.until || !item.online || !item.installed || item.runtime_version !== intent.version) {
+      macAuthorization = undefined;
+      return;
+    }
+    const p = item.permissions;
+    if (p?.screen !== "granted") return;
+    if (p.input !== "granted") {
+      if (intent.waitScreen && canAskMac(item) && !authorizationSubmission && !p.requesting) {
+        intent.waitScreen = false;
+        void requestPermissions(item.id);
+      }
+      return;
+    }
+    if (intent.connect && item.access_enabled && item.can_launch && !item.current_device) {
+      macAuthorization = undefined;
+      permissionDialog.close();
+      location.assign("/open.html?id=" + encodeURIComponent(item.id));
+    }
+  }
   function updatePermissionDialog(item) {
     if (!permissionDialog.open || item.id !== permissionDevice) return;
     if (permissionMode === "authorization") {
+      advanceMacAuthorization(item);
       const p = item.permissions || {}, granted = p.screen === "granted" && p.input === "granted";
       document.getElementById("permission-title").textContent = copy.permissions;
       document.getElementById("permission-summary").textContent = granted ? copy.authorizationSuccess
@@ -235,8 +267,12 @@
     check.disabled = !item.online || item.permissions?.requesting === true || pendingActions.has(item.id);
     check.textContent = item.permissions?.requesting ? copy.rechecking : copy.recheck;
   }
-  function showPermissionDetails(item, authorize = false) {
+  function showPermissionDetails(item, authorize = false, connect = false) {
     if (permissionDialog.open) return;
+    if (authorize && canAskMac(item)) {
+      macAuthorization = { id: item.id, version: item.runtime_version, connect,
+        waitScreen: item.permissions.screen !== "granted", until: Date.now() + 120000 };
+    }
     permissionDevice = item.id;
     permissionMode = authorize ? "authorization" : "diagnostics";authorizationNotice = "";
     document.getElementById("permission-feedback").textContent = "";
@@ -268,7 +304,7 @@
       const current = cards.get(id)?.target;if (current) updatePermissionDialog(current);
     }
   }
-  permissionDialog.addEventListener("close", () => { permissionDevice = null; });
+  permissionDialog.addEventListener("close", () => { permissionDevice = null; macAuthorization = undefined; });
   document.getElementById("permission-recheck").addEventListener("click", () => {
     if (!permissionDevice) return;
     if (permissionMode === "authorization") { void requestPermissions(permissionDevice);return; }
@@ -364,10 +400,22 @@
         void readPower(openMenu);
       }
     });
-    toggle.addEventListener("click", () => { closeMenu(true); void act(card.target.id, toggleAction(card.target)); });
+    toggle.addEventListener("click", async () => {
+      closeMenu(true);
+      const action = toggleAction(card.target);
+      const result = await act(card.target.id, action);
+      if (action === "start" && result?.access_enabled && canAskMac(card.target)) {
+        showPermissionDetails(card.target, true);
+      }
+    });
+    connect.addEventListener("click", event => {
+      if (!canAskMac(card.target)) return;
+      event.preventDefault();
+      showPermissionDetails(card.target, true, true);
+    });
     power.addEventListener("click", () => void changePower(card));
     uninstall.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "uninstall"); });
-    request.addEventListener("click", () => linuxDevice(card.target) ? showPermissionDetails(card.target, card.target.permissions?.request_mode === "system" || connectionConsent(card.target)) : act(card.target.id, "permissions"));
+    request.addEventListener("click", () => (linuxDevice(card.target) || canAskMac(card.target)) ? showPermissionDetails(card.target, card.target.permissions?.request_mode === "system" || connectionConsent(card.target)) : act(card.target.id, "permissions"));
     grid.append(card); return card;
   }
   const toggleAction = item => item.access_enabled ? "stop" : "start";
@@ -407,8 +455,9 @@
     p.permissionSummary.hidden = item.kind !== "device";
     const state = item.status || (item.ready ? "running" : "disabled");
     const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
-    const canConnect = !item.current_device && item.online !== false && canEnter && !active && !stopping && !stopPending && !processing &&
-      (!mac || permissionApproved) && !(deferred && permissions.requesting);
+    const requestOnConnect = canAskMac(item) && item.access_enabled && !permissions.requesting;
+    const canConnect = !item.current_device && item.online !== false && !active && !stopping && !stopPending && !processing &&
+      (requestOnConnect || canEnter && (!mac || permissionApproved)) && !(deferred && permissions.requesting);
     let badge = state;
     if (pending?.action === "start") badge = "starting";
     else if (pending?.action === "stop") badge = "stopping";
@@ -483,8 +532,8 @@
     }
     p.connect.hidden = !canConnect;
     if (canConnect) {
-      const enter = state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
-      p.connect.href = item.can_launch ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
+      const enter = requestOnConnect ? (zh ? "授权并连接" : "Allow and connect") : state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
+      p.connect.href = requestOnConnect ? "#permission-dialog" : item.can_launch ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
       p.connectLabel.textContent = enter;
       p.connect.ariaLabel = `${enter}: ${item.name}`;
     } else {

@@ -16,7 +16,6 @@ import sys
 import tarfile
 import tomllib
 from removal_artifacts import build_removal
-from runtime_codec import sdk, copy_libraries, notices
 
 repo = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -31,13 +30,18 @@ native = cache / "native"
 native.mkdir(exist_ok=True)
 version = tomllib.loads((repo / "Cargo.toml").read_text())["package"]["version"]
 triples = {"linux-x64": "x86_64-unknown-linux-gnu", "win32-x64": "x86_64-pc-windows-msvc", "darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin"}
-sources = [repo / "Cargo.toml", repo / "Cargo.lock"]
-sources += [repo / "scripts" / name for name in ["build-runtime-artifacts.py", "removal_artifacts.py", "build-linux-runtime.py", "build-macos-runtimes.py", "build-macos-codec.py", "runtime_codec.py", "ffmpeg-videotoolbox-low-delay.patch"]]
-sources += [repo / ".github/scripts/prepare-spa-build-sdk.sh", repo / "config/codec-dependencies.json"]
+sources = [repo / "Cargo.toml", repo / "Cargo.lock", repo / "build.rs"]
+sources += [repo / "scripts" / name for name in ["build-runtime-artifacts.py", "removal_artifacts.py", "build-linux-runtime.py", "build-macos-runtimes.py"]]
+sources += [repo / ".github/scripts/prepare-spa-build-sdk.sh"]
 sources += [repo / "scripts/build-viewer-input.py"]
 for name in ["src", "crates", "web/dist", ".cargo", "native", "config", "scripts/linux-session", "adapters/gnome-input"]:
     sources += [p for p in (repo / name).rglob("*") if p.is_file() and not {"target", "__pycache__"}.intersection(p.relative_to(repo / name).parts)]
+# Hyprland plugins must match the compositor ABI. The optional adapter
+# is built on the target distribution with scripts/build-hyprland-cursor.sh.
+cursor = configuration.get("linux", {}).get("hyprland_cursor") if args.experimental_linux_virtual_desktop else None
 digest = hashlib.sha256()
+if cursor:
+    digest.update(b"hyprland-cursor=" + Path(cursor).read_bytes())
 for path in sorted(sources):
     digest.update(str(path.relative_to(repo)).encode()); digest.update(path.read_bytes())
 digest.update(b"linux-session-support=" + str(args.experimental_linux_virtual_desktop).encode())
@@ -56,8 +60,6 @@ def cached(target):
 def record(target):
     directory = native / target
     entry = "Lazycat Remote.app/Contents/MacOS/lightos-remoted" if target.startswith("darwin") else "lightos-remoted" + (".exe" if target.startswith("win32") else "")
-    worker = Path(entry).with_name("lightos-codec-ffmpeg" + (".exe" if target.startswith("win32") else ""))
-    if not (directory / worker).is_file(): raise RuntimeError("The hardware codec worker must be bundled: " + target)
     files = {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest() for p in directory.rglob("*") if p.is_file() and not p.name.startswith(".")}
     sha = files[entry]
     (directory / ".build.json").write_text(json.dumps({"fingerprint": fingerprint, "binary": entry, "sha256": sha, "files": files, "identity": configuration.get("macos", {}).get("identity", "-")}))
@@ -74,12 +76,8 @@ def build_linux():
     if directory.exists(): shutil.rmtree(directory)
     directory.mkdir()
     shutil.copy2(binary, directory / "lightos-remoted")
-    shutil.copy2(result["worker"], directory / "lightos-codec-ffmpeg")
     shutil.copy2(result["input"], directory / "lightos-input-capture")
     shutil.copy2(Path(result["input"]).with_name("NOTICE.input.txt"), directory / "NOTICE.input.txt")
-    dependency = Path(result["ffmpeg"])
-    copy_libraries("linux-x64", dependency, directory / "lib")
-    notices("linux-x64", dependency, directory)
     if args.experimental_linux_virtual_desktop:
         support = directory / "session-support"
         shutil.copytree(repo / "scripts/linux-session", support, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -88,6 +86,9 @@ def build_linux():
         shutil.copytree(repo / "adapters/gnome-input", support / "gnome-input")
         (support / "config").mkdir()
         shutil.copy2(repo / "config/90-lightos-audio.conf", support / "config/90-lightos-audio.conf")
+    if cursor:
+        shutil.copyfile(cursor, directory / "lightos-cursor.so")
+        (directory / "lightos-cursor.so").chmod(0o644)
     record("linux-x64")
 
 def build_windows():
@@ -105,13 +106,7 @@ def build_windows():
     if directory.exists(): shutil.rmtree(directory)
     directory.mkdir()
     shutil.copy2(cache / "windows-target/x86_64-pc-windows-msvc/release/lightos-remoted.exe", directory / "lightos-remoted.exe")
-    dependency = sdk("win32-x64")
-    environment["FFMPEG_DIR"] = str(dependency)
-    run(command + ["--release", "--locked", "--target", triples["win32-x64"], "-p", "media-codec-ffmpeg", "--features", "native,media-codec/bundled-jpeg"], environment=environment)
-    shutil.copy2(cache / "windows-target/x86_64-pc-windows-msvc/release/lightos-codec-ffmpeg.exe", directory / "lightos-codec-ffmpeg.exe")
-    copy_libraries("win32-x64", dependency, directory)
     run([sys.executable, str(repo / "scripts/build-viewer-input.py"), "--target", "win32-x64", "--output", str(directory / "lightos-input-capture.exe")], environment=environment)
-    notices("win32-x64", dependency, directory)
     record("win32-x64")
 
 def build_macos():
@@ -130,7 +125,7 @@ def build_macos():
         run(ssh + ["mkdir -p " + shlex.quote(remote)])
         source_archive = cache / "source.tar.gz"
         with tarfile.open(source_archive, "w:gz") as archive:
-            for name in ["Cargo.toml", "Cargo.lock", "src", "crates", "native", "web/dist", "scripts/build-viewer-input.py", "scripts/build-macos-runtimes.py", "scripts/removal_artifacts.py", "scripts/runtime_codec.py", "scripts/build-macos-codec.py", "scripts/ffmpeg-videotoolbox-low-delay.patch", "config/codec-dependencies.json"]:
+            for name in ["Cargo.toml", "Cargo.lock", "build.rs", "src", "crates", "native", "web/dist", "scripts/build-viewer-input.py", "scripts/build-macos-runtimes.py", "scripts/removal_artifacts.py"]:
                 archive.add(repo / name, arcname=name, filter=lambda item: None if "target" in Path(item.name).parts else item)
         run(["scp", *ssh_options, "-P", port, str(source_archive), host + ":" + remote + "/source.tar.gz"])
         body = "set -eu; cd " + shlex.quote(remote) + "; tar -xzf source.tar.gz; python3 scripts/build-macos-runtimes.py --source . --output artifacts --version " + shlex.quote(version) + " --identity " + shlex.quote(identity)
@@ -172,10 +167,8 @@ for target, triple in triples.items():
     if team.exists(): artifact["signing_team"] = team.read_text().strip()
     runtime_notices = cache / (target + "-NOTICE.txt")
     run(["python3", str(repo / "scripts/runtime-notices.py"), str(runtime_notices), "--target", triple, "--features", "bundled-jpeg,portal" if target.startswith("linux") else "bundled-jpeg"])
-    codec_notices = cache / (target + "-codec-NOTICE.txt")
-    run(["python3", str(repo / "scripts/codec-worker-notices.py"), str(repo), str(codec_notices)])
     files = {str(p.relative_to(directory)): p for p in directory.rglob("*") if p.is_file() and not p.name.startswith(".")}
-    files.update({"LICENSE": repo / "LICENSE", "NOTICE.frontend.txt": repo / "web/dist/NOTICE.frontend.txt", "NOTICE.runtime.txt": runtime_notices, "NOTICE.codec.txt": codec_notices})
+    files.update({"LICENSE": repo / "LICENSE", "NOTICE.frontend.txt": repo / "web/dist/NOTICE.frontend.txt", "NOTICE.runtime.txt": runtime_notices})
     archive_path = args.output / (target + ".tar.gz")
     with archive_path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=6) as compressed, tarfile.open(fileobj=compressed, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
         manifest = json.dumps(artifact, sort_keys=True).encode()

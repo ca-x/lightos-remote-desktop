@@ -112,7 +112,7 @@ impl Backend {
                     tracing::warn!(%error, "owned GNOME session stopped");
                 }
             })?;
-        match initialized.recv_timeout(Duration::from_secs(20)) {
+        match initialized.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => Ok(Self {
                 frames,
                 cursors,
@@ -415,7 +415,7 @@ async fn run(
             Ok::<_, anyhow::Error>((path, size, owner, transfer, failure))
         };
         let (stream, size, mut owners, mut transfers, failure) =
-            timeout(Duration::from_secs(12), start)
+            timeout(Duration::from_secs(22), start)
                 .await
                 .context("GNOME startup timed out")??;
         if let Some(frame) = capture_frames.borrow().clone() {

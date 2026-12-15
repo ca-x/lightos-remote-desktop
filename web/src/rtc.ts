@@ -1,0 +1,151 @@
+// The desktop socket authenticates signaling. No external STUN, TURN or media service.
+type Send = (command: Record<string, unknown>) => boolean;
+interface Hooks {
+  send: Send;
+  frame(video: HTMLVideoElement, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
+  failed(retryAVC: boolean): void;
+  audioFailed(): void;
+}
+
+async function efficient(format: string) {
+  try {
+    const result = await navigator.mediaCapabilities.decodingInfo({
+      type: "webrtc", video: { contentType: format, width: 1920, height: 1080, bitrate: 4000000, framerate: 30 }
+    } as MediaDecodingConfiguration);
+    return result.supported && result.powerEfficient === true;
+  } catch { return false; } // Missing evidence stays unknown at the sender.
+}
+
+export class DesktopPeer {
+  private pc: RTCPeerConnection;
+  private video = document.createElement("video");
+  private sink = document.createElement("audio");
+  private source?: MediaStreamAudioSourceNode;
+  private closed = false;
+  private codec = "";
+  private backend = "";
+  private width = 0;
+  private height = 0;
+  private embedded = false;
+  private timeout = 0;
+  private stalled = 0;
+  private packets = 0;
+  private lastFrame = 0;
+  private opus = false;
+  playing = false;
+  metrics = "";
+
+  constructor(private hooks: Hooks, private id: number, private avcOnly: boolean, audio: boolean) {
+    this.pc = new RTCPeerConnection({iceServers: [], bundlePolicy: "max-bundle"});
+    this.video.muted = this.sink.muted = true;
+    this.video.playsInline = true;
+    this.pc.onconnectionstatechange = () => {
+      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") this.fail();
+      if (this.pc.connectionState === "disconnected") {
+        clearTimeout(this.stalled);
+        this.stalled = window.setTimeout(() => {
+          if (this.pc.connectionState === "disconnected") this.fail();
+        }, 2400);
+      }
+    };
+    this.pc.ontrack = ({track}) => {
+      if (this.closed) return;
+      if (track.kind === "audio") {
+        this.sink.srcObject = new MediaStream([track]);
+        return;
+      }
+      track.onended = () => this.fail();
+      this.video.srcObject = new MediaStream([track]);
+      this.video.requestVideoFrameCallback(this.draw);
+      void this.video.play().catch(() => this.fail());
+    };
+    this.timeout = window.setTimeout(() => this.fail(), 6500);
+    void this.offer(audio).catch(() => this.fail());
+  }
+  private async offer(audio: boolean) {
+    const transceiver = this.pc.addTransceiver("video", {direction:"recvonly"});
+    if (this.avcOnly) {
+      const formats = RTCRtpReceiver.getCapabilities("video")?.codecs.filter(c => c.mimeType.toLowerCase() !== "video/h265");
+      if (!formats?.length || !transceiver.setCodecPreferences) throw Error("Cannot restrict the retry to AVC");
+      transceiver.setCodecPreferences(formats);
+    }
+    if (audio) this.pc.addTransceiver("audio", {direction:"recvonly"});
+    const [avc, hevc, offer] = await Promise.all([efficient("video/H264"), efficient("video/H265"), this.pc.createOffer()]);
+    if (this.closed) return;
+    await this.pc.setLocalDescription(offer);
+    if (!this.closed && !this.hooks.send({type:"rtc_offer",id:this.id,sdp:this.pc.localDescription?.sdp,
+      avc_efficient:avc,hevc_efficient:hevc})) this.fail();
+  }
+  private draw = () => {
+    if (this.closed) return;
+    try {
+      this.hooks.frame(this.video, this.codec, this.backend, this.width, this.height, this.embedded);
+      this.lastFrame = performance.now();
+      this.playing = true;
+      clearTimeout(this.timeout);
+      this.video.requestVideoFrameCallback(this.draw);
+    } catch { this.fail(); }
+  };
+  receive(value: Record<string, unknown>) {
+    if (this.closed || value.id !== this.id) return;
+    switch(value.type) {
+      case "rtc_answer":
+        this.codec = value.codec === "h265" ? "H.265" : "H.264";
+        this.backend = String(value.backend);
+        this.opus = value.opus === true;
+        void this.pc.setRemoteDescription({type:"answer", sdp:String(value.sdp)}).catch(() => this.fail());
+        break;
+      case "rtc_frame":
+        this.width = Number(value.source_width);
+        this.height = Number(value.source_height);
+        this.embedded = value.cursor_embedded === true;
+        break;
+      case "rtc_stats": {
+        const kbps = Math.round(Number(value.bps) / 1000);
+        const loss = typeof value.loss === "number" ? (value.loss * 100).toFixed(1)+"%" : "--";
+        this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · " + loss + " loss";
+        // A static desktop has no packets. Only time out if media keeps arriving without a decoded frame.
+        const packets = Number(value.packets);
+        if (this.playing && !document.hidden && packets > this.packets && performance.now()-this.lastFrame > 4500 && this.packets > 0) {
+          if (this.noPictureSince && performance.now() - this.noPictureSince > 2300) this.fail();
+          else this.noPictureSince ||= performance.now();
+        } else this.noPictureSince = 0;
+        this.packets = packets;
+        break;
+      }
+      case "rtc_audio_failed": this.hooks.audioFailed(); break;
+      case "rtc_stopped": this.fail(); break;
+    }
+  }
+  private noPictureSince = 0;
+  useAudio(context: AudioContext) {
+    if (!this.playing || !this.opus || !(this.sink.srcObject instanceof MediaStream)) return false;
+    try {
+      this.source = context.createMediaStreamSource(this.sink.srcObject);
+      this.source.connect(context.destination);
+      void this.sink.play().catch(() => { if (this.source) this.hooks.audioFailed(); });
+      return this.hooks.send({type:"rtc_audio",id:this.id,enabled:true});
+    } catch { this.stopAudio(); return false; }
+  }
+  get hasAudio() { return !!this.source; }
+  stopAudio() {
+    if (!this.source) return;
+    this.source.disconnect();
+    this.source = undefined;
+    this.sink.pause();
+    this.hooks.send({type:"rtc_audio",id:this.id,enabled:false});
+  }
+  private fail() {
+    if (!this.closed) this.hooks.failed(!this.avcOnly && this.codec === "H.265" && this.pc.connectionState === "connected");
+  }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopAudio();
+    clearTimeout(this.timeout);
+    clearTimeout(this.stalled);
+    this.pc.close();
+    this.video.srcObject = this.sink.srcObject = null;
+    this.hooks.send({type:"rtc_stop",id:this.id});
+  }
+}

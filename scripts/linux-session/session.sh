@@ -35,7 +35,13 @@ case "$session:$command" in
     # The native backend owns its Cage/Hyprland session and cleans it up itself.
     unset DISPLAY WAYLAND_DISPLAY
     case "$(readlink -f /usr/lib/libaquamarine.so.14 2>/dev/null || true)" in
-      */libaquamarine.so.0.15.0|*/libaquamarine.so.0.15.1) export LIGHTOS_REMOTE_DESKTOP_AQUAMARINE_DIR="$payload/compat/aquamarine" ;;
+      */libaquamarine.so.0.15.0|*/libaquamarine.so.0.15.1)
+        for directory in "$payload/compat/aquamarine" /opt/lightos/remote-desktop/compat/aquamarine; do
+          if [ -r "$directory/libaquamarine.so.14" ]; then
+            export LIGHTOS_REMOTE_DESKTOP_AQUAMARINE_DIR="$directory"
+            break
+          fi
+        done ;;
     esac
     if [ -z "${WLR_RENDERER:-}" ]; then
       if [ -r /dev/dri/renderD128 ] && [ -w /dev/dri/renderD128 ]; then

@@ -2,6 +2,16 @@
 mod capabilities;
 pub use capabilities::CapabilityCache;
 mod hardware;
+#[cfg(any(windows, target_os = "linux"))]
+mod native;
+#[cfg(windows)]
+pub use native::worker_main;
+fn hevc_sync(packet: &[u8]) -> bool {
+    packet
+        .windows(4)
+        .any(|n| n[..3] == [0, 0, 1] && matches!((n[3] >> 1) & 63, 16..=21))
+}
+
 mod jpeg;
 mod openh264;
 mod scaling;

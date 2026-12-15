@@ -129,55 +129,70 @@ pub fn permissions(request: bool) -> Result<Permissions> {
             GuiSession::current()?.active,
             "permission requests require an unlocked GUI session"
         );
-        let post_event = matches!(input_permission(), InputPermission::PostEvent);
-        let missing_input = !matches!(before.input, PermissionState::Granted);
-        let input_pending = post_event && missing_input && !unsafe { CGRequestPostEventAccess() };
-        // Dispatch the asynchronous legacy Accessibility prompt first.
-        if !post_event && missing_input {
-            // Both keys and values are retained with the CoreFoundation callbacks.
-            let key = unsafe { kAXTrustedCheckOptionPrompt };
-            let value = unsafe { kCFBooleanTrue } as *const c_void;
-            let options = unsafe {
-                CFDictionaryCreate(
-                    kCFAllocatorDefault,
-                    &key,
-                    &value,
-                    1,
-                    &raw const kCFTypeDictionaryKeyCallBacks,
-                    &raw const kCFTypeDictionaryValueCallBacks,
-                )
-            };
-            ensure!(
-                !options.is_null(),
-                "cannot create accessibility consent options"
-            );
-            unsafe {
-                AXIsProcessTrustedWithOptions(options.cast());
-                CFRelease(options.cast());
-            }
-        }
-        let screen_pending = !matches!(before.screen, PermissionState::Granted)
-            && !unsafe { CGRequestScreenCaptureAccess() };
-        if post_event && (input_pending || screen_pending) {
-            // On 27.3 Beta 2, the legacy Accessibility anchor opens System & App
-            // Protection Override. If both grants are pending, start with input.
-            let anchor = if input_pending {
-                "Privacy_Accessibility"
+        // One native prompt per action. The manager rechecks the grant
+        // before asking for a different permission. Neither probe nor a
+        // background reconnection is allowed to open System Settings.
+        if !matches!(before.screen, PermissionState::Granted) {
+            if first_request("screen") {
+                unsafe {
+                    CGRequestScreenCaptureAccess();
+                }
             } else {
-                "Privacy_ScreenCapture"
-            };
-            let opened = Command::new("/usr/bin/open")
-                .arg(format!(
-                    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}"
-                ))
-                .stdout(Stdio::null())
-                .status();
-            if !opened.is_ok_and(|status| status.success()) {
-                tracing::warn!(anchor, "could not open the macOS permission settings");
+                open_privacy("Privacy_ScreenCapture")?;
+            }
+        } else if !matches!(before.input, PermissionState::Granted) {
+            let input = input_permission();
+            if !first_request(input.setting()) {
+                open_privacy("Privacy_Accessibility")?;
+            } else if matches!(input, InputPermission::PostEvent) {
+                unsafe {
+                    CGRequestPostEventAccess();
+                }
+            } else {
+                // Both keys and values are retained with the CoreFoundation callbacks.
+                let key = unsafe { kAXTrustedCheckOptionPrompt };
+                let value = unsafe { kCFBooleanTrue } as *const c_void;
+                let options = unsafe {
+                    CFDictionaryCreate(
+                        kCFAllocatorDefault,
+                        &key,
+                        &value,
+                        1,
+                        &raw const kCFTypeDictionaryKeyCallBacks,
+                        &raw const kCFTypeDictionaryValueCallBacks,
+                    )
+                };
+                ensure!(
+                    !options.is_null(),
+                    "cannot create accessibility consent options"
+                );
+                unsafe {
+                    AXIsProcessTrustedWithOptions(options.cast());
+                    CFRelease(options.cast());
+                }
             }
         }
     }
     platform.permissions()
+}
+
+fn first_request(setting: &str) -> bool {
+    unsafe extern "C" {
+        fn lrd_first_permission_request(setting: *const std::ffi::c_char) -> bool;
+    }
+    let key = std::ffi::CString::new(setting).expect("permission identifiers are static");
+    unsafe { lrd_first_permission_request(key.as_ptr()) }
+}
+
+fn open_privacy(anchor: &str) -> Result<()> {
+    let status = Command::new("/usr/bin/open")
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}"
+        ))
+        .stdout(Stdio::null())
+        .status()?;
+    ensure!(status.success(), "could not open macOS privacy settings");
+    Ok(())
 }
 
 impl PermissionProvider for MacosPlatform {
@@ -396,16 +411,26 @@ fn display_geometry(id: u32, frame: CGRect) -> Result<DisplayOutput> {
     // Configure capture in backing pixels so Retina content is not first
     // downsampled to 1x and then enlarged by the viewing browser.
     let mode = unsafe { CGDisplayCopyDisplayMode(id) };
-    ensure!(!mode.is_null(), "query macOS display backing scale");
-    let (logical_width, logical_height, pixel_width, pixel_height) = unsafe {
-        let dimensions = (
-            CGDisplayModeGetWidth(mode),
-            CGDisplayModeGetHeight(mode),
-            CGDisplayModeGetPixelWidth(mode),
-            CGDisplayModeGetPixelHeight(mode),
+    let (logical_width, logical_height, pixel_width, pixel_height) = if mode.is_null() {
+        // CGVirtualDisplay can expose valid bounds and an SCDisplay without
+        // a public CGDisplayMode. Capture in logical pixels in that case.
+        ensure!(
+            unsafe { CGDisplayIsActive(id) } == 1,
+            "display disconnected"
         );
-        CGDisplayModeRelease(mode);
-        dimensions
+        let (w, h) = (frame.size.width as usize, frame.size.height as usize);
+        (w, h, w, h)
+    } else {
+        unsafe {
+            let dimensions = (
+                CGDisplayModeGetWidth(mode),
+                CGDisplayModeGetHeight(mode),
+                CGDisplayModeGetPixelWidth(mode),
+                CGDisplayModeGetPixelHeight(mode),
+            );
+            CGDisplayModeRelease(mode);
+            dimensions
+        }
     };
     ensure!(
         logical_width > 0 && logical_height > 0,

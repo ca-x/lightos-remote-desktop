@@ -1,3 +1,4 @@
+import { DesktopPeer } from "./rtc";
 import { createSessionPreview } from "./preview";
 import { pictureNormalizedPoint, pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
@@ -111,6 +112,56 @@ export function createClient(options: ClientOptions = {}) {
   let cancelAudioPreparation: (() => void) | null = null;
   let opusAvailable = false;
   let audioCodec = "pcm";
+  let peer: DesktopPeer | null = null;
+  let rtcAvailable = false;
+  let rtcSequence = 0;
+
+  function releasePeer(restoreAudio = false) {
+    const old = peer;
+    peer = null;
+    const resume = restoreAudio && old?.hasAudio && audioContext && audioEnabled;
+    old?.close();
+    if (resume) void useSocketAudio(audioContext!, generation);
+  }
+  function offerPeer(avcOnly = false) {
+    if (!rtcAvailable || !ready || desktopPaused || switchingDesktop || videoPreference === "jpeg" ||
+        typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) return;
+    releasePeer(true);
+    try {
+      const current: DesktopPeer = new DesktopPeer({
+        send,
+        frame(video, codec, backend, width, height, embedded) {
+          if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
+          if (!validDimensions(video.videoWidth, video.videoHeight)) throw Error("Invalid RTC frame");
+          if (!current.playing) {
+            closeVideo();
+            pendingFrame = null;
+            pendingFrameId = null;
+            activeBackend = backend;
+            waitingForBackend = false;
+          }
+          if (validDimensions(width, height)) frameSourceSizes.set(0, {width, height});
+          resizeCanvas(video.videoWidth,video.videoHeight,0);
+          drawing?.drawImage(video,0,0,canvas.width,canvas.height);
+          canvas.hidden = false;
+          cursor.present(embedded);
+          recordFrame("WebRTC · " + codec);
+        },
+        failed(retryAVC) {
+          if (current !== peer) return;
+          releasePeer(true);
+          if (retryAVC && !desktopPaused) offerPeer(true);
+        },
+        audioFailed() {
+          if (current !== peer || !audioContext || !current.hasAudio) return;
+          current.stopAudio();
+          void useSocketAudio(audioContext,generation);
+        }
+      },++rtcSequence,avcOnly,audioAvailable);
+      peer = current;
+    } catch { /* The existing socket stream remains available. */ }
+  }
+
   let audioPlayback: { bufferMs: number; underruns: number; dropped: number } | null = null;
   let pendingAudioPackets = 0;
   let nextAudioTime = 0;
@@ -177,6 +228,7 @@ export function createClient(options: ClientOptions = {}) {
   let selectedOutput: string | null = null;
   let desktopChoices: DesktopChoice[] = [];
   let desktopOutputs: DesktopOutput[] = [];
+  let extension: import("./types").ControlState["extension"];
   let resizeAvailable = true;
   let switchingDesktop = false;
   let controlRelease = false;
@@ -267,6 +319,10 @@ export function createClient(options: ClientOptions = {}) {
       option.textContent = `${output.name} · ${output.width} × ${output.height}`;
       option.setAttribute("title", translate(outputTitle(output)));
       monitors.appendChild(option);
+    }
+    if (extension?.available) {
+      if (!extension.name) monitors.add(new Option(translate("Extended display (shares the local login session)"), "lzc-extended"));
+      if (extension.owned) monitors.add(new Option(translate("Remove extended display"), "lzc-release-extended"));
     }
     monitors.value = selectedOutput || "";
     const selected = desktopOutputs.find((output) => output.name === selectedOutput);
@@ -572,6 +628,7 @@ export function createClient(options: ClientOptions = {}) {
       `ACK P95 ${serverP95("ack")} ms`,
       `${translate("Decode / draw")} P95 ${renderP95} ms`,
     ];
+    if (peer?.playing && peer.metrics) details.push(peer.metrics);
     if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
     element("performance").setAttribute("title", details.join("\n"));
     setText("performance", `${fps.toFixed(1)} FPS · RTT ${rtt} ms · P95 ${p95} ms`);
@@ -660,7 +717,7 @@ export function createClient(options: ClientOptions = {}) {
     mobile?.update();
     pictureZoom.setCover(!!mobile?.isFullscreen() && desktopMode === "physical");
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable, desktopMode,
-      switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
+      switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs, extension: lockScreenEpoch === null ? extension : undefined });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
     for (const id of ["width", "height", "apply-size", "auto-resolution"] as const) element(id).disabled = !ready || desktopPaused || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
@@ -717,6 +774,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function stopAudio(notify = true) {
+    peer?.stopAudio();
     if (notify && audioEnabled && audioSession === null) send({ type: "audio", enabled: false });
     cancelTimer(audioConnectionTimer);
     audioConnectionTimer = null;
@@ -755,6 +813,8 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    rtcAvailable = false;
+    releasePeer();
     desktopInitializing = false;
     authorizationPending = false;
     pictureZoom.reset();
@@ -914,6 +974,7 @@ export function createClient(options: ClientOptions = {}) {
         receiveJSON(event.data);
       } else if (ready && !desktopPaused && event.data instanceof ArrayBuffer && event.data.byteLength > 1) {
         const kind = new Uint8Array(event.data, 0, 1)[0];
+        if (peer?.playing && (kind === 1 || kind === 3)) return;
         if (kind === 1 && event.data.byteLength <= 16777216) {
           pendingFrame = { data: event.data.slice(1), generation, videoToken, id: pendingFrameId };
           pendingFrameId = null;
@@ -1006,6 +1067,10 @@ export function createClient(options: ClientOptions = {}) {
     let value;
     try { value = JSON.parse(raw); } catch { message("Invalid server JSON."); return; }
     if (!value || typeof value !== "object") return;
+    if (typeof value.type === "string" && value.type.startsWith("rtc_")) {
+      peer?.receive(value);
+      return;
+    }
     if (clipboard.receive(value)) return;
     if (value.type === "controller_busy" || value.type === "controller_replaced") {
       const ownership = value.type === "controller_replaced" ? "replaced" : value.takeover_available === true ? "busy" : "unavailable";
@@ -1070,6 +1135,7 @@ export function createClient(options: ClientOptions = {}) {
       remoteMac = value.desktop_backend === "macos";
       desktopConfirmed = true;
       updateCanvasDensity();
+      extension = value.extension ?? undefined;
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;
       resizeAvailable = desktopMode !== "physical" && value.resize !== false;
       desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
@@ -1104,6 +1170,7 @@ export function createClient(options: ClientOptions = {}) {
       // Negotiate bounds before starting H.264: a Retina source can exceed the
       // encoder's native dimensions even when the visible stream fits easily.
       configureVideoScale();
+      rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
       requestPreferredVideo(true);
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
       if (sequencedFrames && frameAcknowledgements && typeof value.cursor_session === "string" && /^[0-9a-f]{32}$/.test(value.cursor_session)) {
@@ -1132,6 +1199,8 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        releasePeer();
+        stopAudio(false);
         lightBook?.reset();
         screenTrackpad.reset();
         clearTrackpadMove();
@@ -1145,6 +1214,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
       else {
+        if (!peer) offerPeer(videoPreference === "h264");
         if (cursorSession) cursor.connect(cursorSession);
         else cursor.present(cursorEmbedded);
         if (lockScreenEpoch === null) {
@@ -1168,7 +1238,7 @@ export function createClient(options: ClientOptions = {}) {
         while (frameSourceSizes.size > 120) frameSourceSizes.delete(frameSourceSizes.keys().next().value!);
       }
     } else if (value.type === "video_config" && typeof value.codec === "string") {
-      void configureVideo(value);
+      if (!peer?.playing) void configureVideo(value);
     } else if (value.type === "clipboard" && typeof value.text === "string") {
       if (!clipboardPending) return;
       clipboardPending = false;
@@ -1309,6 +1379,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function requestVideo(codec: string, rejected?: string, failure?: string) {
+    releasePeer(true);
     closeVideo();
     activeBackend = null;
     waitingForBackend = true;
@@ -1326,8 +1397,9 @@ export function createClient(options: ClientOptions = {}) {
       requestVideo("h264");
     } else {
       if (!initial || videoPreference !== "auto") requestVideo("jpeg");
-      if (videoPreference === "h264") message("H.264 is unavailable; using compatible JPEG video.");
+      if (videoPreference === "h264" && !rtcAvailable) message("H.264 is unavailable; using compatible JPEG video.");
     }
+    if (serverVideoCodecs.includes("h264")) offerPeer(videoPreference === "h264");
   }
 
   listen(element("video-codec"), "change", () => {
@@ -1579,6 +1651,22 @@ export function createClient(options: ClientOptions = {}) {
       };
       updateControls();
       await resumeAudioContext(context);
+      if (session === generation && audioContext === context && ready && !document.hidden && peer?.useAudio(context)) {
+        audioCodec = "opus";
+        audioEnabled = true;
+        updateControls();
+        return;
+      }
+      await useSocketAudio(context,session);
+    } catch (error) {
+      if (audioContext === context || (!context && session === generation)) {
+        stopAudio(false);
+        message("Audio unavailable: " + errorMessage(error));
+      }
+    }
+  }
+  async function useSocketAudio(context: AudioContext, session: number) {
+    try {
       if (session === generation && audioContext === context && ready && !document.hidden) {
         audioCodec = await prepareAudio(context, session);
       }
@@ -2016,7 +2104,11 @@ export function createClient(options: ClientOptions = {}) {
   });
   listen(element("monitor-source"), "change", () => {
     const output = element("monitor-source").value;
-    if (desktopMode === "physical" && desktopOutputs.some((monitor) => monitor.name === output)) switchDesktop("physical", output);
+    if (desktopMode !== "physical") return;
+    if (extension?.available && lockScreenEpoch === null &&
+        (output === "lzc-extended" || output === "lzc-release-extended" && extension.owned)) {
+      switchDesktop("physical",output);
+    } else if (desktopOutputs.some((monitor) => monitor.name === output)) switchDesktop("physical", output);
   });
   async function refreshDesktops() {
     if (destroyed || document.hidden || refreshingDesktops || switchingDesktop) return;

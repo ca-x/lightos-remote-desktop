@@ -40,6 +40,7 @@ pub struct HardwareEncoders {
     path: PathBuf,
     deadlines: WorkerDeadlines,
     devices: DeviceOverrides,
+    native_worker: Option<bool>,
 }
 #[derive(Clone, Default)]
 struct DeviceOverrides {
@@ -81,24 +82,40 @@ impl DeviceOverrides {
     }
 }
 impl HardwareEncoders {
-    /// Only the service's sibling is discovered; viewer input cannot select a binary.
+    /// Packaged hosts use only the operating system drivers.
     pub fn discover() -> Self {
-        let path = std::env::current_exe().ok().and_then(|p| {
-            p.parent().map(|p| {
-                p.join(if cfg!(windows) {
-                    "lightos-codec-ffmpeg.exe"
-                } else {
-                    "lightos-codec-ffmpeg"
-                })
-            })
-        });
-        Self::at(path.unwrap_or_default())
+        Self::at(PathBuf::new())
     }
+
+    pub async fn probe_format(&self, backend: EncoderBackend, hevc: bool) -> Result<String> {
+        let settings = EncoderSettings {
+            width: 640,
+            height: 360,
+            fps: 30,
+            quality: 75,
+        };
+        let mut encoder = self.create_format(backend, settings, hevc)?;
+        let frame = timeout(
+            self.deadlines.probe,
+            encoder.encode(vec![128; 640 * 360 * 4].into()),
+        )
+        .await??;
+        ensure!(frame.key, "hardware encoder returned no sync frame");
+        if hevc {
+            return Ok("hvc1".into());
+        }
+        frame
+            .codec
+            .filter(|c| valid_avc_codec(c))
+            .context("missing AVC profile")
+    }
+
     pub fn at(path: PathBuf) -> Self {
         Self {
             path,
             deadlines: WorkerDeadlines::default(),
             devices: DeviceOverrides::from_environment(),
+            native_worker: None,
         }
     }
     pub fn with_deadlines(mut self, deadlines: WorkerDeadlines) -> Self {
@@ -119,12 +136,15 @@ impl HardwareEncoders {
                     backend.supported_platform(),
                     "backend is unsupported on this operating system"
                 );
+                if self.path.as_os_str().is_empty() {
+                    return self.probe_format(backend, false).await;
+                }
                 self.check_path()?;
                 let request = match self.devices.device(backend)? {
                     Some(device) => Request::ProbeDevice { device },
                     None => Request::Probe { backend },
                 };
-                let mut worker = Worker::spawn(&self.path, None)?;
+                let mut worker = Worker::spawn(self, None)?;
                 let result = worker.exchange(request, self.deadlines.probe).await;
                 worker.stop().await;
                 match result? {
@@ -223,13 +243,38 @@ impl HardwareEncoders {
         backend: EncoderBackend,
         settings: EncoderSettings,
     ) -> Result<Box<dyn VideoEncoder>> {
-        #[cfg(target_os = "macos")]
-        if backend == EncoderBackend::VideoToolbox
-            && std::env::var("LIGHTOS_MACOS_MEDIA_BACKEND").as_deref() != Ok("compat")
-        {
-            return Ok(Box::new(crate::videotoolbox::VideoToolbox::new(settings)?));
+        if !self.path.as_os_str().is_empty() {
+            return self.create_compat(backend, settings);
         }
-        self.create_compat(backend, settings)
+        self.create_format(backend, settings, false)
+    }
+    pub fn create_format(
+        &self,
+        backend: EncoderBackend,
+        settings: EncoderSettings,
+        hevc: bool,
+    ) -> Result<Box<dyn VideoEncoder>> {
+        ensure!(
+            backend.is_hardware() && backend.supported_platform(),
+            "unavailable hardware backend"
+        );
+        wire::validate_settings(settings)?;
+        #[cfg(target_os = "macos")]
+        return Ok(Box::new(crate::videotoolbox::VideoToolbox::open(
+            settings, hevc,
+        )?));
+        #[cfg(windows)]
+        {
+            // MFTs run third-party code. A driver crash must never take the host with it.
+            let mut worker = Self::at(std::env::current_exe()?).with_deadlines(self.deadlines);
+            worker.native_worker = Some(hevc);
+            worker.deadlines.encode = Duration::from_secs(6);
+            return worker.create_compat(backend, settings);
+        }
+        #[cfg(target_os = "linux")]
+        return crate::native::open(backend, settings, hevc, self.devices.device(backend)?);
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        bail!("no native encoder on this platform")
     }
     pub fn create_compat(
         &self,
@@ -306,8 +351,15 @@ struct Worker {
     poisoned: bool,
 }
 impl Worker {
-    fn spawn(path: &PathBuf, frame_size: Option<usize>) -> Result<Self> {
-        let mut command = Command::new(path);
+    fn spawn(factory: &HardwareEncoders, frame_size: Option<usize>) -> Result<Self> {
+        let mut command = Command::new(&factory.path);
+        if let Some(hevc) = factory.native_worker {
+            command.arg(if hevc {
+                "--internal-hevc-worker"
+            } else {
+                "--internal-avc-worker"
+            });
+        }
         // The codec worker is a console-subsystem binary; without a console of
         // its own Windows would pop a terminal window on the user desktop.
         #[cfg(windows)]
@@ -342,7 +394,11 @@ impl Worker {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if factory.native_worker.is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .kill_on_drop(true)
             .spawn()
             .context("start native codec worker")?;
@@ -434,7 +490,7 @@ impl VideoEncoder for HardwareEncoder {
             wire::validate_pixels(self.settings, &pixels)?;
             if self.worker.is_none() {
                 let frame_size = self.settings.width as usize * self.settings.height as usize * 4;
-                let mut worker = Worker::spawn(&self.factory.path, Some(frame_size))?;
+                let mut worker = Worker::spawn(&self.factory, Some(frame_size))?;
                 let request = match &self.device {
                     Some(device) => Request::InitDevice {
                         device: device.clone(),

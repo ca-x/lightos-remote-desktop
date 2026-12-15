@@ -22,34 +22,49 @@ async function until(predicate, description, timeout = 10000) {
 test('PC keys and mobile IME commits reach the native editor exactly once', { timeout: 75000 }, async t => {
   const windows = process.platform === 'win32';
   assert.ok(windows || process.platform === 'darwin', 'requires Windows or macOS');
-  const browser = await chromium.launch({ channel: windows ? 'msedge' : 'chrome', headless: true });
+  const executablePath = process.env.LRD_TEST_BROWSER;
+  const browser = await chromium.launch({ headless: true, ...(executablePath
+    ? { executablePath } : { channel: windows ? 'msedge' : 'chrome' }) });
   t.after(() => browser.close());
 
-  const socket = createServer().listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const port = socket.address().port;
-  await new Promise(done => socket.close(done));
+  // A signed macOS application launched by LaunchServices has its own TCC
+  // identity. Reuse that dedicated test listener without changing permissions.
+  let port = Number(process.env.LRD_TEST_PORT);
+  const external = process.env.LRD_TEST_PORT !== undefined;
+  const password = external ? process.env.LRD_TEST_PASSWORD : randomBytes(24).toString('hex');
+  const username = external ? process.env.LRD_TEST_USER : 'keyboard-qa';
+  assert.ok(username && password, 'missing credentials for the test listener');
+  if (!external) {
+    const socket = createServer().listen(0, '127.0.0.1');
+    await once(socket, 'listening');
+    port = socket.address().port;
+    await new Promise(done => socket.close(done));
+  }
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
   const url = 'http://127.0.0.1:' + port;
-  const password = randomBytes(24).toString('hex');
-  const host = spawn(resolve('target/debug/lightos-remoted' + (windows ? '.exe' : '')),
-    ['serve', '--listen', '127.0.0.1', '--port', String(port), '--fps', '5'], {
-      env: { ...process.env, LIGHTOS_REMOTE_DESKTOP_AUTH_USER: 'keyboard-qa',
+  if (!external) {
+    const binary = resolve(process.env.LRD_TEST_BINARY || 'target/debug/lightos-remoted' + (windows ? '.exe' : ''));
+    const host = spawn(binary, ['serve', '--listen', '127.0.0.1', '--port', String(port), '--fps', '5'], {
+      env: { ...process.env, LIGHTOS_REMOTE_DESKTOP_AUTH_USER: username,
         LIGHTOS_REMOTE_DESKTOP_AUTH_PASSWORD: password },
       stdio: 'ignore',
     });
-  t.after(() => { host.kill(); });
-  await until(async () => {
-    assert.ok(host.exitCode === null, 'standalone host exited');
-    return fetch(url, { method: 'HEAD' }).then(() => true, () => false);
-  }, 'host failed to listen');
+    t.after(() => { host.kill(); });
+    await until(async () => {
+      assert.ok(host.exitCode === null, 'standalone host exited');
+      return fetch(url, { method: 'HEAD' }).then(() => true, () => false);
+    }, 'host failed to listen');
+  }
 
   const field = windows ? spawn('python', ['-u', 'spec-tests/keyboard_target.py'])
     : spawn('swift', ['spec-tests/keyboard_target.swift']);
   t.after(() => { field.kill(); });
   field.stderr.pipe(process.stderr, { end: false });
-  let contents, lastFocus = 0;
+  let contents, lastFocus = 0, clicked = false;
   createInterface({ input: field.stdout }).on('line', line => {
-    contents = JSON.parse(line);
+    const observed = JSON.parse(line);
+    if (observed?.click === true) { clicked = true; return; }
+    contents = observed;
     lastFocus = Date.now();
   });
   function checkFocus() {
@@ -69,7 +84,7 @@ test('PC keys and mobile IME commits reach the native editor exactly once', { ti
   async function viewer(mobile, action) {
     const context = await browser.newContext({
       ...(mobile ? devices['Pixel 7'] : {}),
-      httpCredentials: { username: 'keyboard-qa', password },
+      httpCredentials: { username, password },
     });
     try {
       const page = await context.newPage();
@@ -91,6 +106,13 @@ test('PC keys and mobile IME commits reach the native editor exactly once', { ti
   }
 
   await viewer(false, async page => {
+    if (windows) {
+      await page.waitForFunction(() => !document.getElementById('desktop').hidden &&
+        document.getElementById('video-details')?.textContent.includes('×'));
+      checkFocus();
+      await page.locator('#desktop').click({ timeout: 2800 });
+      await until(() => clicked, 'native editor received no mouse press', 3000);
+    }
     for (const key of ['Digit7', 'Digit3', 'Backspace']) {
       checkFocus();
       await page.keyboard.press(key);

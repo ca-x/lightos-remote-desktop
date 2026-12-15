@@ -15,6 +15,7 @@ unsafe extern "C" {
         height: u32,
         fps: u32,
         bitrate: u32,
+        hevc: bool,
         error: *mut i32,
     ) -> *mut c_void;
     fn lrd_vt_destroy(encoder: *mut c_void);
@@ -29,11 +30,11 @@ unsafe extern "C" {
     fn lrd_vt_rgba(rgba: *const u8, width: u32, height: u32) -> *mut c_void;
     pub fn lrd_capture_age(sample: *mut c_void) -> f64;
 }
-type Reply = oneshot::Sender<Result<EncodedFrame>>;
+type Reply = (oneshot::Sender<Result<EncodedFrame>>, bool);
 extern "C" fn completed(context: *mut c_void, status: i32, bytes: *const u8, length: usize) {
     // The native callback consumes the transferred Box exactly once. It never
     // references the Rust encoder, so cancelled requests cannot leave a dangling borrow.
-    let sender = unsafe { Box::from_raw(context.cast::<Reply>()) };
+    let (sender, hevc) = *unsafe { Box::from_raw(context.cast::<Reply>()) };
     let result = if status != 0 {
         Err(anyhow::anyhow!("VideoToolbox encode: OSStatus {status}"))
     } else if length > 16 * 1024 * 1024 {
@@ -44,7 +45,11 @@ extern "C" fn completed(context: *mut c_void, status: i32, bytes: *const u8, len
         } else {
             unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
         };
-        let (key, codec) = h264_packet_info(&data);
+        let (key, codec) = if hevc {
+            (crate::hevc_sync(&data), None)
+        } else {
+            h264_packet_info(&data)
+        };
         Ok(EncodedFrame { data, key, codec })
     };
     let _ = sender.send(result);
@@ -54,11 +59,15 @@ pub struct VideoToolbox {
     settings: EncoderSettings,
     rate: EncoderRate,
     key: bool,
+    hevc: bool,
 }
 // Submission is serialized by &mut self; callback state is independently owned.
 unsafe impl Send for VideoToolbox {}
 impl VideoToolbox {
     pub fn new(settings: EncoderSettings) -> Result<Self> {
+        Self::open(settings, false)
+    }
+    pub fn open(settings: EncoderSettings, hevc: bool) -> Result<Self> {
         crate::worker_protocol::validate_settings(settings)?;
         let rate = EncoderRate {
             fps: settings.fps,
@@ -71,6 +80,7 @@ impl VideoToolbox {
                 settings.height,
                 rate.fps,
                 rate.bitrate_bps,
+                hevc,
                 &mut error,
             )
         };
@@ -81,6 +91,7 @@ impl VideoToolbox {
             settings,
             rate,
             key: true,
+            hevc,
         })
     }
 }
@@ -118,7 +129,7 @@ impl VideoEncoder for VideoToolbox {
     fn encode_native(&mut self, pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
         Box::pin(async move {
             let (sender, reply) = oneshot::channel::<Result<EncodedFrame>>();
-            let context = Box::into_raw(Box::new(sender));
+            let context = Box::into_raw(Box::new((sender, self.hevc)));
             unsafe {
                 lrd_vt_submit(
                     self.native.as_ptr(),

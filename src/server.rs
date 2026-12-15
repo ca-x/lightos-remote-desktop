@@ -44,6 +44,7 @@ use crate::{
     platform::{HostPlatform, HostSession, SessionLifecycle},
 };
 
+mod rtc;
 #[cfg(all(test, target_os = "linux"))]
 mod scaling_tests;
 mod virtual_desktop;
@@ -980,7 +981,7 @@ async fn stream_connection(
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"extension":crate::platform::extension_status(),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),
@@ -1018,7 +1019,10 @@ async fn stream_connection(
     let mut video_bounds = None;
     let mut scaler = None;
     let mut encoder: Option<Box<dyn VideoEncoder>> = None;
-    let mut native_disabled = false;
+    let mut rtc: Option<rtc::Link> = None;
+    let (rtc_events, mut feedback) = mpsc::channel(16);
+    let mut last_offer = 0;
+
     let mut codec = None;
     let video_started = std::time::Instant::now();
     let mut frame_id = 0_u64;
@@ -1050,23 +1054,47 @@ async fn stream_connection(
                 }
             };
         }
+        macro_rules! stop_rtc {
+            () => {
+                if let Some(old)=rtc.take() {
+                    let id=old.id;
+                    drop(old);
+                    reset_private_video!();
+                    selected_backend=if h264 {choose_h264_backend(backend_preference,&codec_capabilities,&excluded_backends)}else{None};
+                    let stopped=Message::Text(json!({"type":"rtc_stopped","id":id}).to_string().into());
+                    if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(stopped)).await,Ok(Ok(()))){break;}
+                }
+            };
+        }
         loop {
             let current_epoch = state.backend.privacy_epoch();
             if current_epoch != observed_epoch {
+                stop_rtc!();
                 reset_private_video!();
                 observed_epoch = current_epoch;
             }
-            let frame_deadline = pacing.borrow().next_frame_at();
-            let refresh_requested = !capture_paused && pacing.borrow().refresh_requested();
+            let live = rtc.as_ref().is_some_and(|link| link.live);
+            let hevc = live && rtc.as_ref().is_some_and(|link| link.hevc);
+            let frame_deadline = if live {
+                rtc.as_ref().map(|link| link.deadline)
+            } else {
+                pacing.borrow().next_frame_at()
+            };
+            let refresh_requested = !capture_paused
+                && if live {
+                    rtc.as_ref().is_some_and(|link| link.refresh)
+                } else {
+                    pacing.borrow().refresh_requested()
+                };
             let mut outgoing_epoch = None;
             let outgoing = tokio::select! {
-                changed = wait_for_video_frame(&mut frames, refresh_requested, frame_deadline), if state.codec_capabilities.initialized() && (!pacing.borrow().waiting() || state.backend.paused()) => {
+                changed = wait_for_video_frame(&mut frames, refresh_requested, frame_deadline), if state.codec_capabilities.initialized() && (live || !pacing.borrow().waiting() || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A frame can win this select before the capability update.
                     // Select from the completed probe before encoding that frame.
                     let Some(current_capabilities) = state.codec_capabilities.initialized_snapshot() else { continue; };
                     codec_capabilities = current_capabilities;
-                    if h264 {
+                    if h264 && !live {
                         let next = choose_h264_backend(backend_preference, &codec_capabilities, &excluded_backends);
                         if next != selected_backend {
                             selected_backend = next;
@@ -1089,6 +1117,7 @@ async fn stream_connection(
                         if state.backend.is_stopped() { break; }
                         if !capture_paused {
                             capture_paused = true;
+                            stop_rtc!();
                             scaler = None;
                             encoder.take(); codec = None;
                             pacing_tx.send_modify(FrameScheduler::reset);
@@ -1113,13 +1142,13 @@ async fn stream_connection(
                         if flow.sequenced() && flow.strategy() != SchedulingStrategy::QualityFirst { video_bounds } else { None }
                     };
                     let (width, height) = fit_dimensions(source_size, bounds);
-                    pacing_tx.send_modify(|flow| flow.begin_frame((width, height)));
+                    if !live {pacing_tx.send_modify(|flow| flow.begin_frame((width, height)));}
                     let target = pacing.borrow().target();
                     let encode_started = Instant::now();
                     let captured_at = frame.captured_at;
                     capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
-                    pacing_tx.send_modify(|flow| flow.frame_started(encode_started));
-                    let native_path = h264 && frame.has_native_pixels() && selected_backend == Some(EncoderBackend::VideoToolbox) && !native_disabled && std::env::var("LIGHTOS_MACOS_MEDIA_BACKEND").as_deref() != Ok("compat");
+                    if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
+                    let native_path=(h264 || live) && frame.has_native_pixels() && selected_backend==Some(EncoderBackend::VideoToolbox);
                     let scaled_pixels = if !native_path && (width, height) != source_size {
                         let mut worker = scaler.take().unwrap_or_else(RgbaScaler::default);
                         let source_frame = frame.clone();
@@ -1137,7 +1166,7 @@ async fn stream_connection(
                         Some(pixels)
                     } else { scaler = None; None };
                     let mut packet = None;
-                    if h264 {
+                    if h264 || live {
                         // OpenH264 clamps its codec clock to 60 internally. Keep
                         // that compatibility backend's rate readback valid;
                         // hardware encoders retain the configured 120 FPS clock.
@@ -1150,25 +1179,39 @@ async fn stream_connection(
                             if encoder.as_ref().is_none_or(|encoder| encoder.dimensions() != (width, height)) {
                                 let settings = EncoderSettings {width,height,fps:encoder_fps,quality:state.config.quality};
                                 let backend = selected_backend.ok_or_else(|| anyhow::anyhow!("no validated H264 backend"))?;
-                                encoder = Some(if backend.is_hardware() { if native_disabled { hardware.create_compat(backend, settings)? } else { hardware.create(backend, settings)? } } else { SoftwareEncoders.create(VideoCodec::H264, settings)? });
+                                encoder = Some(if backend.is_hardware() { hardware.create_format(backend,settings,hevc)? } else { SoftwareEncoders.create(VideoCodec::H264, settings)? });
                                 codec = None;
                             }
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
-                            let rate = encoder_rate(width, height, encoder_fps, target);
-                            if h264_dynamic_rate { encoder.set_rate(rate)?; }
+                            let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps)} else {encoder_rate(width,height,encoder_fps,target)};
+                            if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
                             #[cfg(target_os = "macos")]
                             let native = if native_path && encoder.accepts_native() { frame.native.clone() } else { None };
                             #[cfg(target_os = "macos")]
                             let encoded = if let Some(pixels) = native { encoder.encode_native(pixels).await? } else { encoder.encode(match &scaled_pixels { Some(p) => p.clone(), None => frame.rgba_pixels()? }).await? };
                             #[cfg(not(target_os = "macos"))]
                             let encoded = encoder.encode(scaled_pixels.as_ref().unwrap_or(&frame.pixels).clone()).await?;
-                            applied_rate = h264_dynamic_rate.then_some(rate);
+                            applied_rate = (live || h264_dynamic_rate).then_some(rate);
                             applied_jpeg_quality = None;
                             Ok::<_, anyhow::Error>(encoded)
                         }.await;
                         discard_stale_frame!(frame_epoch);
                         match result {
                             Ok(encoded) => {
+                                if let Some(link)=rtc.as_mut().filter(|link|link.live) {
+                                    encode_samples.record(encode_started.elapsed());
+                                    capture_encode_samples.record(captured_at.elapsed());
+                                    let meta=(source_size.0,source_size.1,cursor_embedded);
+                                    if link.metadata!=Some(meta){
+                                        link.metadata=Some(meta);
+                                        let msg=Message::Text(json!({"type":"rtc_frame","id":link.id,"source_width":meta.0,"source_height":meta.1,"cursor_embedded":meta.2}).to_string().into());
+                                        if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(msg)).await,Ok(Ok(()))){break;}
+                                        discard_stale_frame!(frame_epoch);
+                                    }
+                                    link.submit(encode_started,encoded.data,encoder_fps);
+                                    if link.refresh {encoder.take();}
+                                    continue;
+                                }
                                 if encoded.data.is_empty() {
                                     // OpenH264 skipped this raw input to honor its
                                     // bitrate. Retry the latest raw capture after
@@ -1192,11 +1235,10 @@ async fn stream_connection(
                                 packet = Some(bytes);
                             }
                             Err(error) => {
-                                if native_path {
-                                    tracing::warn!(%error, "native VideoToolbox failed; selecting compatibility pipeline");
-                                    native_disabled = true;encoder.take();codec = None;applied_rate = None;
-                                    fallback_reason = Some(format!("Native VideoToolbox: {error:#}; using compatibility pipeline"));
-                                    pacing_tx.send_modify(FrameScheduler::reset);
+                                if live {
+                                    tracing::warn!(%error,"RTC encoder failed, restoring WebSocket");
+                                    if !hevc && let Some(b)=selected_backend && !excluded_backends.contains(&b) {excluded_backends.push(b);}
+                                    stop_rtc!();
                                     continue;
                                 }
                                 tracing::warn!(%error, ?selected_backend, "H264 backend failed; selecting fallback");
@@ -1269,7 +1311,7 @@ async fn stream_connection(
                 changed = capability_updates.changed() => {
                     if changed.is_err() { break; }
                     codec_capabilities = state.codec_capabilities.snapshot();
-                    if h264 {
+                    if h264 && !live {
                         let next = choose_h264_backend(backend_preference, &codec_capabilities, &excluded_backends);
                         if next != selected_backend {
                             selected_backend = next;
@@ -1285,7 +1327,24 @@ async fn stream_connection(
                     let codecs: Vec<_> = codec_capabilities.iter().filter(|cap| cap.available).map(|cap| cap.codec).collect();
                     Some(Message::Text(json!({"type":"codec_capabilities","video_codecs":codecs,"codec_capabilities":codec_capabilities}).to_string().into()))
                 }
+                Some((id,event))=feedback.recv()=>{
+                    let Some(link)=rtc.as_mut().filter(|link|link.id==id) else{continue;};
+                    match event {
+                        rtc::Event::Signal(body)=>Some(Message::Text(body.to_string().into())),
+                        rtc::Event::Ready(backend,h265)=>{
+                            link.live=true;link.hevc=h265;link.refresh=true;
+                            reset_private_video!();
+                            selected_backend=Some(backend);
+                            tracing::info!(?backend,h265,"RTC media connected");
+                            None
+                        }
+                        rtc::Event::Key=>{link.refresh=true;encoder.take();None}
+                        rtc::Event::Rate(bps)=>{link.budget=bps;None}
+                        rtc::Event::Stop=>{stop_rtc!();None}
+                    }
+                }
                 _ = qos_ticks.tick() => {
+                    if live {continue;}
                     pacing_tx.send_if_modified(|flow| {
                         let before = flow.target();
                         flow.tick(Instant::now());
@@ -1312,6 +1371,29 @@ async fn stream_connection(
                 incoming = controls.recv() => {
                     match incoming {
                         Some(text) => {
+                            if let Ok(value)=serde_json::from_str::<serde_json::Value>(&text)
+                                && let Some(id)=value["id"].as_u64(){
+                                match value["type"].as_str(){
+                                    Some("rtc_offer")=>{
+                                        if id<=last_offer || id>9_007_199_254_740_991 {continue;}
+                                        last_offer=id;
+                                        stop_rtc!();
+                                        let Some(sdp)=value["sdp"].as_str().filter(|s|s.len()<=65536) else{continue;};
+                                        let hints=[value["avc_efficient"]==true,value["hevc_efficient"]==true];
+                                        rtc=Some(rtc::Link::open(id,sdp.to_owned(),hints,backend_preference,excluded_backends.clone(),&state,rtc_events.clone()));
+                                        continue;
+                                    }
+                                    Some("rtc_stop")=>{
+                                        if rtc.as_ref().is_some_and(|link|link.id==id) {stop_rtc!();}
+                                        continue;
+                                    }
+                                    Some("rtc_audio")=>{
+                                        if let Some(link)=rtc.as_ref().filter(|link|link.id==id) {link.audio(value["enabled"]==true);}
+                                        continue;
+                                    }
+                                    _=>{}
+                                }
+                            }
                             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
                                 && value.get("type").and_then(|kind| kind.as_str()) == Some("ping")
                                 && let Some(id) = value.get("id").and_then(|id| id.as_u64())
@@ -1321,7 +1403,7 @@ async fn stream_connection(
                                     "ack":flow.ack_summary(),"encode":encode_samples.summary(),"send":send_samples.summary(),
                                     "capture_age":capture_age_samples.summary(),"capture_encode":capture_encode_samples.summary(),
                                     "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
-                                    "encoder_pipeline":if encoder.as_ref().is_some_and(|encoder| encoder.accepts_native()) { "native" } else { "compatibility" },
+                                    "transport":if live {"webrtc"} else {"websocket"},"encoder_pipeline":if selected_backend.is_some_and(|b|b.is_hardware()) {"native"} else if encoder.as_ref().is_some_and(|encoder| encoder.accepts_native()) { "native" } else { "compatibility" },
                                     "qos":flow.qos_summary(),"encoder_backend":selected_backend.map(EncoderBackend::id).unwrap_or("turbojpeg"),"fallback_reason":fallback_reason,"encoder_rate":applied_rate,"jpeg_quality":applied_jpeg_quality
                                 }}).to_string().into());
                                 drop(flow);
@@ -1333,6 +1415,7 @@ async fn stream_connection(
                                 match parse_video_bounds(&value) {
                                     Ok(bounds) => {
                                         if video_bounds != bounds {
+                                            if let Some(link)=rtc.as_mut(){link.refresh=true;}
                                             video_bounds = bounds;
                                             pacing_tx.send_modify(FrameScheduler::reset);
                                         }
@@ -1347,6 +1430,7 @@ async fn stream_connection(
                             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
                                 && value.get("type").and_then(|kind| kind.as_str()) == Some("video")
                             {
+                                stop_rtc!();
                                 video_request_id = value.get("request_id").and_then(|id| id.as_u64()).filter(|id| (1..=9_007_199_254_740_991).contains(id));
                                 fallback_reason = None;
                                 if let Some(preference) = value.get("backend").and_then(|v| serde_json::from_value(v.clone()).ok()) { backend_preference = preference; }
@@ -1586,6 +1670,11 @@ async fn receive_commands(
     pacing: watch::Sender<FrameScheduler>,
     clipboard: Option<ClipboardInput>,
 ) -> bool {
+    // Sending Ctrl+V completes before GTK/Qt asynchronously request the
+    // Wayland selection. Don't replace it with the following IME commit
+    // until the recipient has had time to fetch it. The first commit and
+    // all non-clipboard input (including native Mac/Windows text) stay immediate.
+    let mut next_selection = Instant::now();
     let mut pending_move: Option<PendingPointerMove> = None;
     while let Ok(Some(Ok(message))) = timeout(Duration::from_secs(60), reader.next()).await {
         match message {
@@ -1604,6 +1693,12 @@ async fn receive_commands(
                             .latest
                             .fetch_max(order, std::sync::atomic::Ordering::AcqRel);
                     }
+                    if next_selection > Instant::now() {
+                        tokio::select! {
+                            _ = scope.stop.cancelled() => break,
+                            _ = tokio::time::sleep_until(next_selection.into()) => {}
+                        }
+                    }
                     if let Err(error) = scope.paste_text(&value).await {
                         let _ = controls
                             .send(
@@ -1611,6 +1706,9 @@ async fn receive_commands(
                                     .to_string(),
                             )
                             .await;
+                    }
+                    if scope.backend.clipboard_text_input() {
+                        next_selection = Instant::now() + Duration::from_millis(100);
                     }
                     continue;
                 }

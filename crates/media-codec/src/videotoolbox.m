@@ -23,7 +23,8 @@ static void output(void *context,void *frame,OSStatus status,VTEncodeInfoFlags f
         if(CMBlockBufferCopyDataBytes(block,0,size,avcc.mutableBytes)){finish(pending,-1,nil);return;}
         CMVideoFormatDescriptionRef format=CMSampleBufferGetFormatDescription(sample);
         size_t count=0,parameterSize=0;const uint8_t *parameter=NULL;int length=0;
-        if(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format,0,&parameter,&parameterSize,&count,&length)||length<1||length>4){finish(pending,-1,nil);return;}
+        __auto_type parameterSet = CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_HEVC ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex : CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
+        if(parameterSet(format,0,&parameter,&parameterSize,&count,&length)||length<1||length>4){finish(pending,-1,nil);return;}
         CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(sample,false);
         bool key=true;
         if(attachments&&CFArrayGetCount(attachments)){
@@ -32,7 +33,7 @@ static void output(void *context,void *frame,OSStatus status,VTEncodeInfoFlags f
         }
         NSMutableData *annex=[NSMutableData dataWithCapacity:size+128];const uint8_t start[4]={0,0,0,1};
         if(key)for(size_t i=0;i<count;i++){
-            if(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format,i,&parameter,&parameterSize,NULL,NULL)){finish(pending,-1,nil);return;}
+            if(parameterSet(format,i,&parameter,&parameterSize,NULL,NULL)){finish(pending,-1,nil);return;}
             [annex appendBytes:start length:4];[annex appendBytes:parameter length:parameterSize];
         }
         const uint8_t *bytes=avcc.bytes;size_t at=0;
@@ -59,17 +60,16 @@ void lrd_vt_destroy(Encoder *e){
     if(e->codec){VTCompressionSessionCompleteFrames(e->codec,kCMTimeInvalid);VTCompressionSessionInvalidate(e->codec);CFRelease(e->codec);}
     if(e->pool)CFRelease(e->pool);if(e->transfer)CFRelease(e->transfer);free(e);
 }
-Encoder *lrd_vt_create(uint32_t width,uint32_t height,uint32_t fps,uint32_t bitrate,int32_t *error){
+Encoder *lrd_vt_create(uint32_t width,uint32_t height,uint32_t fps,uint32_t bitrate,bool hevc,int32_t *error){
     @autoreleasepool {
         Encoder *e=calloc(1,sizeof(*e));if(!e){*error=-1;return NULL;}e->width=width;e->height=height;
-        NSDictionary *spec=@{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder:@YES,
-            (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl:@YES};
-        OSStatus s=VTCompressionSessionCreate(NULL,width,height,kCMVideoCodecType_H264,(__bridge CFDictionaryRef)spec,NULL,NULL,output,NULL,&e->codec);
-        // LowLatencyRateControl itself enforces High/auto-level, no B frames,
-        // no lookahead and an infinite GOP. Setting the fixed dependency
-        // properties again is rejected by some Apple encoders (-12900).
-        if(s)fprintf(stderr,"VT create failed: %d\n",s);
-        if(!s)(void)VTSessionSetProperty(e->codec,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue);
+        NSDictionary *spec=@{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder:@YES};
+        OSStatus s=VTCompressionSessionCreate(NULL,width,height,hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,(__bridge CFDictionaryRef)spec,NULL,NULL,output,NULL,&e->codec);
+        if(!s)s=VTSessionSetProperty(e->codec,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue);
+        if(!s)s=VTSessionSetProperty(e->codec,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse);
+        if(!s)s=VTSessionSetProperty(e->codec,kVTCompressionPropertyKey_ProfileLevel,
+            hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel);
+        if(!s)(void)number(e->codec,kVTCompressionPropertyKey_MaxFrameDelayCount,1);
         if(!s){s=lrd_vt_rate(e,bitrate,fps);if(s)fprintf(stderr,"VT rate failed: %d\n",s);}
         if(!s){s=VTCompressionSessionPrepareToEncodeFrames(e->codec);if(s)fprintf(stderr,"VT prepare failed: %d\n",s);}
         CFTypeRef hardware=NULL;
