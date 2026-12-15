@@ -289,17 +289,22 @@ impl NativeBackend {
                             {
                                 cursor_state.cursors.send_if_modified(|latest| {
                                     let mut next = frame.ok().flatten();
-                                    // AppKit hides the pointer while typing. Keep rendering the
-                                    // last real shape until the next pointer event, scoped to
-                                    // this capture epoch and never across lock or display changes.
+                                    // AppKit may hide the pointer, install a transparent
+                                    // cursor, or stop returning a shape during composition.
+                                    // Keep only this epoch's last usable image and hotspot.
                                     if cfg!(target_os = "macos")
-                                        && cursor_state.typing.load(Ordering::Acquire)
+                                        && !cursor_state.lock_screen.load(Ordering::Acquire)
+                                        && next.as_ref().is_none_or(|frame| !frame.visible)
+                                        && let Some(previous) = latest.as_deref()
                                     {
-                                        if let Some(frame) = next.as_mut() {
-                                            frame.visible = true;
-                                        } else if latest.is_some() {
-                                            return false;
+                                        let mut held = previous.clone();
+                                        if let Some(frame) = &next {
+                                            held.x = frame.x;
+                                            held.y = frame.y;
                                         }
+                                        held.visible = cursor_state.typing.load(Ordering::Acquire)
+                                            || (next.is_none() && previous.visible);
+                                        next = Some(held);
                                     }
                                     let next = next.map(Arc::new);
                                     if *latest == next {
@@ -659,6 +664,7 @@ fn run_capture(
                 target = selected.clone();
                 if let Request::Resize(mode, reply) = change {
                     let result = lease.apply(&selected.name, mode);
+                    tracing::info!(requested = ?mode, target = ?result, "desktop viewport requested");
                     match result {
                         Ok(name) => {
                             target.name = name;
@@ -795,10 +801,39 @@ fn run_capture(
         };
         if let Some(mut frame) = next {
             validate_frame(&frame)?;
+            if pending.is_some() {
+                // A stale frame can arrive just after a display mode change.
+                // Acknowledge only pixels from the newly selected geometry.
+                let output = shared
+                    .output
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let current = platform.display_for_surface(&target, surface);
+                if (frame.width, frame.height) != (output.width, output.height)
+                    || !current.is_ok_and(|actual| {
+                        actual.name == output.name
+                            && actual.width == output.width
+                            && actual.height == output.height
+                            && actual.scale == output.scale
+                    })
+                {
+                    capture.take();
+                    last_check = None;
+                    std::thread::park_timeout(Duration::from_millis(50));
+                    continue;
+                }
+            }
             frame.cursor_embedded = false;
             if shared.publish(frame, epoch, surface) {
                 if let Some(reply) = pending.take() {
                     let output = shared.output.lock().unwrap_or_else(|e| e.into_inner());
+                    tracing::info!(
+                        width = output.width,
+                        height = output.height,
+                        scale = output.scale,
+                        "desktop viewport captured"
+                    );
                     let _ = reply.send(Ok(DisplayMode {
                         width: output.width,
                         height: output.height,

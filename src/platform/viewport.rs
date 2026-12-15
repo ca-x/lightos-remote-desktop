@@ -34,7 +34,7 @@ impl Mailbox {
         mode.validate()?;
         let (reply, waiting) = oneshot::channel();
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Request::Resize(mode, reply));
-        tokio::time::timeout(Duration::from_secs(6), waiting)
+        tokio::time::timeout(Duration::from_secs(10), waiting)
             .await
             .context("调整桌面尺寸超时")?
             .context("桌面尺寸请求已取消")?

@@ -12,9 +12,9 @@ import type { ClientOptions, DesktopChoice, DesktopOutput, Elements, SessionView
 import { createMobileControls, mobileResolution } from "./mobile";
 import { createCursorLayer } from "./cursor";
 import { createClipboard } from "./clipboard";
-import { captureResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
+import { captureResolution, sharedDesktopResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
 import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
-import { isAndroidPlatform, trackpadClickFeedback } from "./platform";
+import { isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
 import audioWorkerUrl from "./audio-worker.js?url";
 import audioWorkletUrl from "./audio-worklet.js?url";
 
@@ -69,7 +69,7 @@ export function createClient(options: ClientOptions = {}) {
   const drawing = canvas.getContext("2d", { alpha: false, desynchronized: !isAndroidPlatform() });
   const viewport = element("viewport");
   const textBox = element("text");
-  const controls = ["apply-size", "send-text", "clipboard-get", "clipboard-set", "paste-local", "keyboard-capture", "send-shortcut", "switch-input-method"] as const;
+  const controls = ["apply-size", "send-text", "clipboard-get", "clipboard-set", "paste-local", "keyboard-capture", "send-shortcut"] as const;
   const listeners = new AbortController();
   const keys = new Set<number>();
   const deferredMeta = new Set<number>();
@@ -230,8 +230,9 @@ export function createClient(options: ClientOptions = {}) {
   let desktopChoices: DesktopChoice[] = [];
   let desktopOutputs: DesktopOutput[] = [];
   let nativeViewport = false;
+  let initialDisplayScale = 1;
   let viewportRequest = 0;
-  let viewportPending = false;
+  let viewportTimeout: Timer | null = null;
   let resizeAvailable = true;
   let switchingDesktop = false;
   let controlRelease = false;
@@ -250,7 +251,7 @@ export function createClient(options: ClientOptions = {}) {
   let clipboardTextInput = false;
   let clipboardSession:string|null=null;
   let clipboardSync=false;
-  let remoteInput = false;
+  let remoteInput = !isMobilePlatform();
   let localPasteShift = false;
   const keyboardInput = element("mobile-input");
   const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput;
@@ -697,7 +698,7 @@ export function createClient(options: ClientOptions = {}) {
       updateCanvasDensity();
     }
     if (sourceChanged) pictureZoom.reset();
-    else if (changed) pictureZoom.layout();
+    if (changed) pictureZoom.layout();
     if (changed) publishSessionView();
   }
 
@@ -714,18 +715,38 @@ export function createClient(options: ClientOptions = {}) {
     options.onSessionView(next);
   }
 
+  function viewerSize() {
+    const bounds = mobile?.bounds();
+    const width = bounds?.width ?? viewport.clientWidth;
+    const height = bounds ? bounds.height - bounds.bar : viewport.clientHeight;
+    return pictureRotated ? { width: height, height: width, bounds } : { width, height, bounds };
+  }
+
   function updateCanvasDensity() {
     const ratio = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     canvas.style.setProperty("--desktop-native-width", `${sourceWidth / ratio}px`);
     const matchedDensity = element("auto-resolution").checked && lastAutoResolution === `${sourceWidth}x${sourceHeight}@${ratio}`;
-    viewport.classList.toggle("native-pixel-fit", !mobile?.bounds() && desktopMode !== "physical" && matchedDensity);
+    const view = viewerSize();
+    const follow = nativeViewport && element("auto-resolution").checked && lockScreenEpoch === null;
+    const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
+    // Fit a close driver mode edge-to-edge so the taskbar and title bar
+    // stay reachable. For a larger mismatch keep the aspect and let users
+    // pan or pinch back to the complete desktop.
+    const difference = Math.abs(sourceWidth * view.height / (sourceHeight * view.width) - 1);
+    const matched = follow && view.width > 0 && view.height > 0 && difference <= (mobileFollow ? 0.10 : 0.01);
+    viewport.classList.toggle("match-viewport", matched);
+    const cover = (mobileFollow && !matched) ||
+      (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
+    viewport.classList.toggle("cover-viewport", cover);
+    pictureZoom.setCover(cover);
+    viewport.classList.toggle("native-pixel-fit", !view.bounds && desktopMode !== "physical" && matchedDensity);
   }
 
   function updateControls() {
     publishSessionView();
     viewport.classList.toggle("physical-desktop", desktopMode === "physical");
     mobile?.update();
-    pictureZoom.setCover(!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
+    updateCanvasDensity();
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
@@ -854,6 +875,7 @@ export function createClient(options: ClientOptions = {}) {
     stopMetrics();
     cancelTimer(autoResizeTimer);
     autoResizeTimer = null;
+    finishViewport();
     lastRequestedSize = null;
     ready = false;
     controlRelease = false;
@@ -1144,16 +1166,17 @@ export function createClient(options: ClientOptions = {}) {
       desktopMode = value.desktop === "physical" ? "physical" : "virtual";
       remoteMac = value.desktop_backend === "macos";
       desktopConfirmed = true;
-      updateCanvasDensity();
-      // Normal connections and fullscreen must not change the local display.
+      // Keep a manual opt-out across reconnects to the same desktop kind.
       const followsPhysical = desktopMode === "physical" && value.viewport === true;
-      if (nativeViewport !== followsPhysical) element("auto-resolution").checked = !followsPhysical;
+      if (nativeViewport !== followsPhysical) element("auto-resolution").checked = windowMode !== "actual";
       nativeViewport = followsPhysical;
-      viewportPending = false;
+      finishViewport();
+      updateCanvasDensity();
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;
       resizeAvailable = (nativeViewport || desktopMode !== "physical") && value.resize !== false;
       desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
       populateDesktops(value);
+      initialDisplayScale = desktopOutputs.find(output => output.name === selectedOutput)?.scale ?? 1;
       if (value.metrics === true) {
         stopMetrics();
         metricsStarted = performance.now();
@@ -1189,7 +1212,7 @@ export function createClient(options: ClientOptions = {}) {
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
       if (sequencedFrames && frameAcknowledgements && typeof value.cursor_session === "string" && /^[0-9a-f]{32}$/.test(value.cursor_session)) {
         cursorSession = value.cursor_session;
-        cursor.connect(value.cursor_session);
+        cursor.connect(value.cursor_session, remoteMac && lockScreenEpoch === null);
       }
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
       updateControls();
@@ -1203,30 +1226,31 @@ export function createClient(options: ClientOptions = {}) {
       // A background probe may enable H.264 after ready. Honor the saved codec
       // and backend choices through the normal negotiation path.
       if (ready && (backendChanged || !hadH264) && serverVideoCodecs.includes("h264") && videoPreference !== "jpeg") requestPreferredVideo();
-    } else if (value.type === "viewport" && nativeViewport && value.id === viewportRequest) {
-      viewportPending = false;
-      if (typeof value.error === "string") {
-        element("auto-resolution").checked = false;
-        lastRequestedSize = lastAutoResolution = null;
-        message(value.error);
-      } else if (validDimensions(value.width, value.height)) {
+    } else if (value.type === "viewport" && nativeViewport && viewportTimeout !== null && value.id === viewportRequest) {
+      finishViewport();
+      if (typeof value.error === "string" || !validDimensions(value.width, value.height)) {
+        viewportFailed(value.error);
+      } else {
         element("width").value = String(value.width);
         element("height").value = String(value.height);
-        desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput ? {...output, width:value.width, height:value.height} : output);
+        desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput
+          ? { ...output, width: value.width, height: value.height, scale: value.scale ?? output.scale } : output);
         message(translate("当前桌面") + " · " + value.width + " × " + value.height);
         scheduleAutoResize();
       }
       updateControls(); publishSessionView();
       if (!peer && !desktopPaused) offerPeer(videoPreference === "h264");
     } else if (value.type === "desktop_state" && typeof value.available === "boolean") {
+      const wasPaused = desktopPaused;
       desktopPaused = !value.available;
       const nextLockScreen = value.available ? lockEpoch(value.lock_screen_epoch) : null;
       const lockChanged = lockScreenEpoch !== nextLockScreen;
       lockScreenEpoch = nextLockScreen;
       if (nativeViewport && lockChanged) {
+        finishViewport();
         lastRequestedSize = lastAutoResolution = null;
-        if (lockScreenEpoch === null) scheduleAutoResize();
       }
+      if (nativeViewport && (wasPaused || lockChanged) && !desktopPaused) scheduleAutoResize();
       if (typeof value.audio === "boolean") {
         audioAvailable = value.audio;
         if (!audioAvailable) stopAudio(false);
@@ -1248,7 +1272,7 @@ export function createClient(options: ClientOptions = {}) {
       if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
       else {
         if (!peer) offerPeer(videoPreference === "h264");
-        if (cursorSession) cursor.connect(cursorSession);
+        if (cursorSession) cursor.connect(cursorSession, remoteMac && lockScreenEpoch === null);
         else cursor.present(cursorEmbedded);
         if (lockScreenEpoch === null) {
           clipboard.connect(clipboardSession,clipboardSync);
@@ -2070,6 +2094,10 @@ export function createClient(options: ClientOptions = {}) {
     if (document.activeElement === keyboardInput && !mobile?.isTouch() && !keys.size) return;
     if (ready && keyboardFocused() && (mobile?.isTouch() || pointerInsideDesktop) && !(event.code === "KeyV" && (event.ctrlKey || event.metaKey))) syncModifiers(event, false);
   });
+  // Local IME composition can start long before the first committed text.
+  for (const target of [canvas, keyboardInput, textBox]) listen(target, "compositionstart", () => {
+    if (ready && !desktopPaused && remoteMac && lockScreenEpoch === null) cursor.typing();
+  });
   listen(canvas, "compositionstart", (event) => { if (remoteInput || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
   listen(canvas, "compositionend", (event) => { composing = false;if (!remoteInput && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
   listen(textBox, "compositionstart", () => { composing = true; });
@@ -2216,52 +2244,75 @@ export function createClient(options: ClientOptions = {}) {
   }
   listen(element("mode-fit"), "click", () => { void displayMode("fit"); });
   listen(element("mode-actual"), "click", () => { void displayMode("actual"); });
+  function finishViewport() {
+    cancelTimer(viewportTimeout);
+    viewportTimeout = null;
+  }
   function requestSize(width: number, height: number, scale?: number) {
-    if (nativeViewport && (lockScreenEpoch !== null || viewportPending)) return false;
+    if (nativeViewport && (lockScreenEpoch !== null || viewportTimeout !== null)) return false;
     const sent = send({type:"resize", width, height, ...(scale ? {scale} : {}),
       ...(nativeViewport ? {viewport:true, id: ++viewportRequest} : {})});
     if (sent && nativeViewport) {
-      viewportPending = true;
+      viewportTimeout = setTimeout(() => {
+        viewportFailed();
+        if (ready && !peer && !desktopPaused) offerPeer(videoPreference === "h264");
+      }, 12000);
       releasePeer(true);
     }
     return sent;
   }
+  function viewportFailed(reason?: string) {
+    if (mobile?.isTouch() && lastAutoResolution && element("auto-resolution").checked) {
+      // Keep the current desktop usable. Retry only for a new size, not on
+      // every layout notification from the same unsupported orientation.
+      finishViewport();
+      ++viewportRequest;
+      lastRequestedSize = null;
+      send({ type: "restore_display" });
+      element("width").value = String(sourceWidth);
+      element("height").value = String(sourceHeight);
+      updateCanvasDensity();
+      scheduleAutoResize();
+      message([reason, translate("系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面")].filter(Boolean).join(" · "));
+    } else {
+      restoreDisplay();
+      message(reason || translate("无法调整桌面，已停止跟随窗口"));
+    }
+  }
   function restoreDisplay() {
     if (!nativeViewport) return;
     lastAutoResolution = lastRequestedSize = null;
-    viewportPending = false;
+    finishViewport();
     ++viewportRequest;
     element("auto-resolution").checked = false;
     release();
     send({type:"restore_display"});
+    updateCanvasDensity();
     publishSessionView();
   }
   listen(element("restore-display"), "click", restoreDisplay);
   function scheduleAutoResize() {
     cancelTimer(autoResizeTimer);
     autoResizeTimer = null;
-    if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportPending || mobile?.keyboardActive() || !element("auto-resolution").checked) return;
+    if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportTimeout !== null || mobile?.keyboardActive() || !element("auto-resolution").checked) return;
     autoResizeTimer = setTimeout(() => {
       autoResizeTimer = null;
-      if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportPending || mobile?.keyboardActive() || !element("auto-resolution").checked || document.hidden || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
-      const bounds = mobile?.bounds();
-      if (bounds && pictureRotated) {
-        const width = bounds.width; bounds.width = bounds.height-bounds.bar; bounds.height = width; bounds.bar = 0;
-      }
+      if (!ready || !resizeAvailable || desktopPaused || lockScreenEpoch !== null || viewportTimeout !== null || mobile?.keyboardActive() || !element("auto-resolution").checked || document.hidden || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
+      const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
+      if (viewWidth <= 0 || viewHeight <= 0) return;
       const scaled = resizeScaleAvailable;
       const target = nativeViewport
-        ? captureResolution(bounds?.width ?? viewport.clientWidth, bounds ? bounds.height - bounds.bar : viewport.clientHeight,
-            window.devicePixelRatio || 1, remoteMac ? [2, 1] : [1])
+        ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
         : scaled ? (bounds
-        ? mobileResolution(bounds.width, bounds.height - bounds.bar, window.devicePixelRatio || 1)
-        : captureResolution(viewport.clientWidth, viewport.clientHeight, window.devicePixelRatio || 1, resizeScales)) : {
-        width: Math.max(320, Math.min(3840, Math.floor((bounds?.width ?? viewport.clientWidth) / 2) * 2)),
-        height: Math.max(200, Math.min(2160, Math.floor((bounds ? bounds.height - bounds.bar : viewport.clientHeight) / 2) * 2)), scale: 1,
+        ? mobileResolution(viewWidth, viewHeight, window.devicePixelRatio || 1)
+        : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales)) : {
+        width: Math.max(320, Math.min(3840, Math.floor(viewWidth / 2) * 2)),
+        height: Math.max(200, Math.min(2160, Math.floor(viewHeight / 2) * 2)), scale: 1,
       };
       const { width, height, scale } = target;
       const size = `${width}x${height}`;
       const resolution = `${size}@${scale}`;
-      if (scaled ? lastAutoResolution === resolution : lastRequestedSize === size || (sourceWidth === width && sourceHeight === height)) return;
+      if ((nativeViewport || scaled) ? lastAutoResolution === resolution : lastRequestedSize === size || (sourceWidth === width && sourceHeight === height)) return;
       release();
       if (requestSize(width, height, scaled ? scale : undefined)) {
         lastAutoResolution = resolution;
@@ -2282,6 +2333,11 @@ export function createClient(options: ClientOptions = {}) {
   listen(element("auto-resolution"), "change", () => {
     lastAutoResolution = lastRequestedSize = null;
     if (!element("auto-resolution").checked) restoreDisplay();
+    else if (nativeViewport && windowMode === "actual") {
+      windowMode = "fit";
+      viewport.classList.toggle("fit", true);
+      updateDisplayMode();
+    }
     updateCanvasDensity(); scheduleAutoResize(); publishSessionView();
   });
   const viewportObserver = window.ResizeObserver ? new window.ResizeObserver(() => {
@@ -2297,7 +2353,7 @@ export function createClient(options: ClientOptions = {}) {
     desktopFullscreen = fullscreen;
     if (entering && mobile?.isTouch()) release();
     mobile?.setFullscreen(fullscreen);
-    pictureZoom.setCover(!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
+    updateCanvasDensity();
     if (fullscreen) {
       if (fullscreenAutoResolution === null) {
         fullscreenAutoResolution = element("auto-resolution").checked;
@@ -2335,12 +2391,6 @@ export function createClient(options: ClientOptions = {}) {
     setToolsOpen(false);
     if (!isDesktopFullscreen()) await displayMode("fullscreen");
     else { canvas.focus({ preventScroll: true }); await captureKeyboard(); }
-  });
-  listen(element("switch-input-method"), "click", () => {
-    if (!ready || desktopPaused) return;
-    release();
-    sendChord([KEY_CODES.ControlLeft, KEY_CODES.Space]);
-    setToolsOpen(false, true);
   });
   element("shortcut-key").replaceChildren();
   for (const code of Object.keys(KEY_CODES)) {
@@ -2576,7 +2626,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       sendChord(codes.map(code=>KEY_CODES[code]));
     },
-    layout: () => { updateCanvasDensity(); pictureZoom.setCover(!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport); pictureZoom.layout(); layoutTools(); scheduleAutoResize(); scheduleVideoScale(); },
+    layout: () => { updateCanvasDensity(); pictureZoom.layout(); layoutTools(); scheduleAutoResize(); scheduleVideoScale(); },
   });
   setLightBook(options.lightBook === true);
   wanted = true;

@@ -419,6 +419,15 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   width: min(var(--desktop-area-height), calc(var(--desktop-area-width) * var(--desktop-aspect, 1.777778)));
   height: auto; max-width: none; max-height: var(--desktop-area-width); flex-shrink: 0;
 }
+/* The zoom layer uses the canvas rectangle for both panning and input.
+   Avoid any extra letterboxing inside that rectangle. */
+#viewport.touch-desktop.fit.cover-viewport #desktop {
+  aspect-ratio: var(--desktop-aspect); object-fit: fill;
+}
+#viewport.fit.match-viewport #desktop {
+  width: var(--desktop-area-width, 100%); height: var(--desktop-area-height, 100%); object-fit: fill;
+}
+#viewport.touch-desktop.mobile-landscape.picture-rotated.fit.match-viewport #desktop,
 #viewport.touch-desktop.mobile-landscape.mobile-fullscreen.picture-rotated.fit:not(.physical-desktop) #desktop {
   width: var(--desktop-area-height); height: var(--desktop-area-width); max-height: none;
 }

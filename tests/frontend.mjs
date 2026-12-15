@@ -654,6 +654,7 @@ test("fullscreen reserves shortcuts without taking the local input method and em
   let unlocks = 0;
   app.navigator.keyboard = { lock: async (...args) => requests.push(args), unlock: () => { unlocks += 1; } };
   app.ready();
+  app.run("client.setRemoteInput(false)");
   app.nodes.fullscreen.fire("click");
   await flush();
   assert.equal(requests.length, 1);
@@ -733,11 +734,10 @@ test("late keyboard permission cannot capture after disconnect, denial and unsup
   assert.match(unsupported.nodes["keyboard-state"].textContent, /不支持/);
 });
 
-test("desktop capture sends Super+Enter and Ctrl+V as physical remote chords", async () => {
+test("default desktop capture sends Super+Enter and Ctrl+V as physical remote chords", async () => {
   const app = harness();
   app.navigator.keyboard = { lock: async () => {}, unlock() {} };
   const socket = app.ready();
-  app.run("client.setRemoteInput(true)");
   app.nodes["keyboard-capture"].fire("click");
   await flush();
   socket.sent.length = 0;
@@ -1377,11 +1377,12 @@ test("mobile keyboard commits printable text and IME input without duplicating p
   assert.equal(socket.sent.some(c => c.code === 49), false, "initial IME key must not leak remotely");
 });
 
-test("desktop focuses the local input method when physical setup finishes", () => {
+test("desktop starts with remote keys and can opt into local composition", () => {
   const app=harness();app.nodes.desktop.focus();
   const socket=app.ready();
   socket.json({type:'ready',desktop:'physical',width:1280,height:720,resize:false});
-  assert.equal(app.document.activeElement,app.nodes["mobile-input"]);
+  assert.equal(app.document.activeElement,app.nodes.desktop);
+  app.run("client.setRemoteInput(false)");
   app.nodes.desktop.fire('pointerdown',{button:0,pointerId:1,clientX:50,clientY:50});
   assert.equal(app.document.activeElement,app.nodes["mobile-input"]);
 });
@@ -2211,13 +2212,15 @@ test("a blocked audio resume times out, releases playback category and leaves vi
 });
 
 
-test("remote input-method shortcut sends Ctrl+Space without requiring an OS-reserved physical key", () => {
+test("shortcut sender can still send Ctrl+Space without a dedicated input-method action", () => {
   const app = harness();const socket = app.ready();
   socket.json({ type: "ready", width:1280, height:720, key_chords:true });
-  app.nodes["switch-input-method"].fire("click");
+  app.nodes["shortcut-ctrl"].checked = true;
+  app.nodes["shortcut-key"].value = "Space";
+  app.nodes["send-shortcut"].fire("click");
   assert.deepEqual(JSON.parse(JSON.stringify(socket.sent.filter(command=>command.type==="chord"))),[{type:"chord",codes:[29,57]}]);
   socket.json({ type:"desktop_state",available:false });
-  app.nodes["switch-input-method"].fire("click");
+  app.nodes["send-shortcut"].fire("click");
   assert.equal(socket.sent.filter(command=>command.type==="chord").length,1);
   app.run("client.destroy()");
 });

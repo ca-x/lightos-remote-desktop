@@ -81,7 +81,9 @@ pub(super) fn capture(output: &DisplayOutput) -> Result<Option<CursorFrame>> {
         (width, height, hx, hy, &pixels).hash(&mut hash);
         Ok(Some(CursorFrame {
             serial: hash.finish().max(1),
-            visible: unsafe { CGCursorIsVisible() },
+            // Some applications install an empty image while composing.
+            visible: unsafe { CGCursorIsVisible() }
+                && pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
             x: (point.x - bounds.origin.x) / bounds.size.width,
             y: (point.y - bounds.origin.y) / bounds.size.height,
             width,

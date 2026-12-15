@@ -206,6 +206,13 @@ function Workspace() {
   const showSettings = (tab = settingsTab) => { setMenu(""); setSettingsTab(tab); setSettingsOpen(true); };
   const showUtility = (mode: "clipboard" | "keyboard") => { setMenu(""); setUtility(mode); };
   const noResize = !controls.ready || !controls.resizeAvailable;
+  const followControl = (
+    <Menubar.CheckboxItem className="session-menu-item" disabled={noResize} checked={view.autoResolution} onSelect={(event) => event.preventDefault()} onCheckedChange={(checked) => {
+      const node = document.getElementById("auto-resolution") as HTMLInputElement;
+      node.checked = checked === true;
+      node.dispatchEvent(new Event("change", { bubbles: true }));
+    }}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</Menubar.CheckboxItem>
+  );
   const canUseVirtual = !ownership && controls.desktopMode !== "virtual"
     && controls.choices.some((choice) => choice.mode === "virtual" && choice.available);
   const entry = new URL(window.location.href);
@@ -292,13 +299,11 @@ function Workspace() {
               <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke(value === "actual" ? "mode-actual" : "mode-fit")}>
                 <Choice value="fit">{t("fit")}</Choice><Choice value="actual">{t("actual")}</Choice>
               </Menubar.RadioGroup>
+              {controls.desktopMode === "physical" && controls.resizeAvailable && followControl}
               <Submenu label={`${t("resolution")} · ${view.width} × ${view.height}`} disabled={noResize}>
-                <Menubar.CheckboxItem className="session-menu-item" checked={view.autoResolution} onSelect={(event) => event.preventDefault()} onCheckedChange={(checked) => {
-                  const node = document.getElementById("auto-resolution") as HTMLInputElement;
-                  node.checked = checked === true; node.dispatchEvent(new Event("change", { bubbles: true }));
-                }}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{controls.desktopMode === "physical" ? t("followViewport") : t("autoResolution")}</Menubar.CheckboxItem>
-                <Menubar.Separator className="session-menu-separator" />
+                {controls.desktopMode !== "physical" && followControl}
                 {controls.desktopMode === "physical" && <Menubar.Item className="session-menu-item" onSelect={() => invoke("restore-display")}>{t("restoreDisplay")}</Menubar.Item>}
+                <Menubar.Separator className="session-menu-separator" />
                 {["1280×720", "1600×900", "1920×1080", "2560×1440"].map((size) => <Menubar.Item className="session-menu-item" key={size} onSelect={() => {
                   const [width, height] = size.split("×");
                   (document.getElementById("width") as HTMLInputElement).value = width;
@@ -328,7 +333,6 @@ function Workspace() {
                 <span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{t("remoteInput")}
               </Menubar.CheckboxItem>}
               {!mobile && <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("keyboard-capture")}>{t(view.keyboardCaptured ? "releaseCapture" : "capture")}</Menubar.Item>}
-              <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("switch-input-method")}>{t("switchRemoteInput")}<span className="menu-trailing">Ctrl+Space</span></Menubar.Item>
               <Menubar.Separator className="session-menu-separator" />
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => showUtility("keyboard")}>{t("sendChord")}<span className="menu-trailing">…</span></Menubar.Item>
               {!mobile && <Menubar.Item className="session-menu-item" onSelect={() => showUtility("keyboard")}>{t("keyboardHelpTitle")}</Menubar.Item>}
@@ -361,7 +365,7 @@ function Workspace() {
     </aside>
     </div>
     <div hidden aria-hidden="true">
-      <Button id="mode-fit" /><Button id="mode-actual" /><Button id="switch-input-method" />
+      <Button id="mode-fit" /><Button id="mode-actual" />
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
       <Button id="connection" /><Button id="takeover-connection" />

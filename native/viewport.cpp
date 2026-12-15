@@ -52,11 +52,28 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   }
   if (!owned[0])
     original = now;
-  // Match the aspect ratio first, then size. The driver decides which modes
-  // and portrait rotations it supports. Test every candidate before applying.
-  DEVMODEW best = {};
-  double score = 1e30;
-  for (DWORD i = 0;; ++i) {
+  const DWORD orientation =
+      (original.dmPelsWidth < original.dmPelsHeight) == (width < height)
+          ? original.dmDisplayOrientation
+          : (original.dmDisplayOrientation + 1) % 4;
+  const DWORD fields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT |
+                       DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+  // Ask the driver about the actual viewport first. Only use a tested
+  // mode and never install a custom timing or change the registry.
+  DEVMODEW best = now;
+  best.dmFields = fields;
+  best.dmPelsWidth = width;
+  best.dmPelsHeight = height;
+  best.dmDisplayOrientation = orientation;
+  double score = 0.;
+  if (ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
+      DISP_CHANGE_SUCCESSFUL) {
+    best = {};
+    score = 1e30;
+  }
+  // Prefer the right aspect and penalize undersized modes more heavily:
+  // Windows still applies its desktop DPI after the mode switch.
+  for (DWORD i = 0; score > 0; ++i) {
     DEVMODEW mode = {};
     mode.dmSize = sizeof(mode);
     if (!EnumDisplaySettingsExW(device, i, &mode, 0))
@@ -70,20 +87,13 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
       DWORD w = mode.dmPelsWidth;
       mode.dmPelsWidth = mode.dmPelsHeight;
       mode.dmPelsHeight = w;
-      mode.dmDisplayOrientation =
-          (original.dmPelsWidth < original.dmPelsHeight) == (width < height)
-              ? original.dmDisplayOrientation
-              : (original.dmDisplayOrientation + 1) % 4;
     }
-    // Always derive orientation from the saved mode, even after rotation.
-    if ((original.dmPelsWidth < original.dmPelsHeight) == (width < height))
-      mode.dmDisplayOrientation = original.dmDisplayOrientation;
-    mode.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT |
-                    DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+    mode.dmDisplayOrientation = orientation;
+    mode.dmFields = fields;
     double x = log(double(mode.dmPelsWidth) / width);
     double y = log(double(mode.dmPelsHeight) / height);
     double cost =
-        4 * fabs(x - y) + fabs(x) + fabs(y) +
+        6 * fabs(x - y) + (x < 0 ? -2 * x : x) + (y < 0 ? -2 * y : y) +
         (mode.dmDisplayFrequency == original.dmDisplayFrequency ? 0. : .03) +
         (mode.dmDisplayFrequency < 50 ? 1. : 0.);
     if (cost >= score ||

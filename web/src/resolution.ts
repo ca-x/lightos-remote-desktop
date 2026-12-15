@@ -16,6 +16,23 @@ export function captureResolution(cssWidth: number, cssHeight: number, pixelRati
   return { width: Math.min(3840, Math.max(320, Math.floor(cssWidth / 2) * 2)), height: Math.min(2160, Math.max(200, Math.floor(cssHeight / 2) * 2)), scale: 1 };
 }
 
+// Match the viewer's aspect first. A small window should show a scaled
+// workspace, not make applications lay out for a phone-sized Mac/PC.
+export function sharedDesktopResolution(cssWidth: number, cssHeight: number, pixelRatio: number, macOS: boolean, outputScale = 1) {
+  const long = Math.max(cssWidth, cssHeight), short = Math.min(cssWidth, cssHeight);
+  // A portrait phone with the trackpad open can be nearly square. Keep
+  // at least a normal browser window's width, even in that layout.
+  const workspace = Math.max(1, 1024 / cssWidth, Math.min(1440 / long, 900 / short), 720 / short);
+  // Windows changes display pixels and keeps its own DPI setting. macOS can
+  // choose a backing density independently of the logical workspace.
+  const dpi = !macOS && Number.isFinite(outputScale) ? Math.max(1, outputScale) : 1;
+  const factor = Math.min(workspace * dpi, 3840 / cssWidth, 2160 / cssHeight);
+  const width = Math.max(320, Math.round(cssWidth * factor / 2) * 2);
+  const height = Math.max(200, Math.round(cssHeight * factor / 2) * 2);
+  const scale = macOS && pixelRatio >= 1.5 && width <= 1920 && height <= 1080 ? 2 : 1;
+  return { width: width * scale, height: height * scale, scale };
+}
+
 // A video limit only affects encoding. Capture resolution and compositor scale
 // remain independent, including on physical desktops.
 export function encodingBounds(cssWidth: number, cssHeight: number, pixelRatio: number) {
