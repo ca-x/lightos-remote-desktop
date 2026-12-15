@@ -39,8 +39,8 @@ static BOOL supported(void) {
                                             initWithWidth:height:refreshRate:)];
 }
 
-// A virtual source and the original display form one mirrored desktop. An
-// unattached extended desktop is never exposed as a successful resize.
+// Mirror an attached monitor from the virtual source. With no monitor the
+// virtual source must itself become the primary, never an empty extension.
 static CGDirectDisplayID physical;
 static CGDisplayModeRef original;
 static CGDisplayModeRef applied;
@@ -54,6 +54,19 @@ static BOOL virtualOutput(CGDirectDisplayID display) {
   uint32_t model = CGDisplayModelNumber(display);
   return (vendor == 0x4c5a && model == 0x4352) ||
          (vendor == 0x756e6b6e && model == 0x76697274); // 'unkn' / 'virt'
+}
+
+// During reconfiguration CoreGraphics may return UINT32_MAX for a stale
+// display ID, including from its boolean queries.
+static BOOL isOnline(CGDirectDisplayID display) {
+  return display && display != UINT32_MAX && CGDisplayIsOnline(display) == 1;
+}
+
+static BOOL physicalOutput(CGDirectDisplayID display) {
+  return isOnline(display) && !virtualOutput(display) &&
+         (CGDisplayIsActive(display) == 1 ||
+          CGDisplayIsInMirrorSet(display) == 1 ||
+          CGDisplayIsAsleep(display) == 1);
 }
 
 bool lrd_virtual_output(const char *name) {
@@ -70,9 +83,7 @@ int lrd_virtual_status(void) {
     int flags = supported() ? 1 : 0;
     // Mirror sinks are online even though only the source is captured.
     for (uint32_t i = 0; i < count; ++i)
-      if (!virtualOutput(online[i]) &&
-          (CGDisplayIsActive(online[i]) || CGDisplayIsInMirrorSet(online[i]) ||
-           CGDisplayIsAsleep(online[i])))
+      if (physicalOutput(online[i]))
         return flags | 2;
     return flags;
   }
@@ -96,11 +107,11 @@ int lrd_viewport_reset(void) {
     @try {
       if (virtualPrimary)
         return setCanvas(1600, 1000, 1) ? 0 : -1;
-      if (retained && physical && CGDisplayIsOnline(physical) &&
+      if (retained && isOnline(physical) &&
           CGDisplayMirrorsDisplay(physical) == retained.displayID)
         mirror(physical, kCGNullDirectDisplay);
       retained = nil;
-      if (original && applied && CGDisplayIsOnline(physical)) {
+      if (original && applied && isOnline(physical)) {
         CGDisplayModeRef current = CGDisplayCopyDisplayMode(physical);
         BOOL unchanged = current && CFEqual(current, applied);
         if (current)
@@ -150,7 +161,7 @@ static CGDisplayModeRef copyCanvasMode(CGDirectDisplayID display, unsigned w,
 
 static BOOL canvasMatches(CGDirectDisplayID source, unsigned w, unsigned h,
                           unsigned density) {
-  if (!CGDisplayIsActive(source))
+  if (CGDisplayIsActive(source) != 1)
     return NO;
   CGSize size = CGDisplayBounds(source).size;
   if (fabs(size.width - w) > 1 || fabs(size.height - h) > 1)
@@ -170,13 +181,14 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
   unsigned stable = 0, attempts = 0;
   while (CFAbsoluteTimeGetCurrent() < end) {
     CGDirectDisplayID source = display.displayID;
-    if (source && CGDisplayIsOnline(source)) {
+    if (isOnline(source)) {
       CGDirectDisplayID parent = CGDisplayMirrorsDisplay(source);
-      // Never take over a different physical monitor's mirror group.
-      if (parent && parent != physical)
-        return NO;
-      if (parent) {
-        if (!mirror(source, kCGNullDirectDisplay))
+      if (parent == UINT32_MAX) {
+        stable = 0;
+      } else if (parent) {
+        // Never take over a different physical monitor's mirror group.
+        stable = 0;
+        if (parent != physical || !mirror(source, kCGNullDirectDisplay))
           return NO;
       } else if (!canvasMatches(source, w, h, density)) {
         stable = 0;
@@ -187,17 +199,17 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
           if (result == kCGErrorSuccess && ++attempts >= 4)
             return NO;
         }
-      } else if (virtualPrimary && (!physical || !CGDisplayIsOnline(physical))) {
+      } else if (virtualPrimary && !isOnline(physical)) {
         // A headless source has no sink to mirror. Only report success
         // after it has become the actual desktop, never an empty extension.
+        CGDirectDisplayID main = CGMainDisplayID();
         physical = 0;
-        if (CGMainDisplayID() == source) {
+        if (main == source) {
           if (++stable >= 3)
             return YES;
         } else {
           stable = 0;
-          CGDirectDisplayID main = CGMainDisplayID();
-          if (main && CGDisplayIsOnline(main) && main != source)
+          if (physicalOutput(main))
             physical = main;
         }
       } else if (CGDisplayMirrorsDisplay(physical) != source) {
@@ -211,6 +223,8 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
         // Mirroring can replace the mode a moment after the call succeeds.
         return YES;
       }
+    } else {
+      stable = 0;
     }
     [NSThread sleepForTimeInterval:.05];
   }
@@ -264,19 +278,25 @@ int lrd_virtual_start(char *target, size_t length) {
   @autoreleasepool {
     if (retained || physical || virtualPrimary || !supported() || length < 32)
       return -1;
+    int error = -2;
     @try {
       CGDirectDisplayID main = CGMainDisplayID();
-      physical = main && CGDisplayIsOnline(main) ? main : 0;
+      // WindowServer's headless placeholder disappears as soon as our
+      // display becomes primary. It must never be used as a mirror sink.
+      physical = physicalOutput(main) ? main : 0;
       virtualPrimary = YES;
       if (setCanvas(1600, 1000, 1)) {
         snprintf(target, length, "display-%u", retained.displayID);
         return 0;
       }
+      if (retained)
+        error = -3;
     } @catch (NSException *exception) {
       // Restore the original console even when the optional SPI throws.
+      error = -4;
     }
     lrd_virtual_stop();
-    return -2;
+    return error;
   }
 }
 
@@ -325,7 +345,7 @@ int lrd_viewport_apply(const char *name, unsigned width, unsigned height,
       CGDirectDisplayID id = 0;
       if (virtualPrimary) {
         if (sscanf(name, "display-%u", &id) != 1 || !retained ||
-            id != retained.displayID || !CGDisplayIsOnline(id))
+            id != retained.displayID || !isOnline(id))
           return -1;
         if (!setCanvas(width, height, scale) &&
             !(scale == 2 && setCanvas(width / 2, height / 2, 1)))
@@ -333,8 +353,8 @@ int lrd_viewport_apply(const char *name, unsigned width, unsigned height,
         snprintf(target, length, "display-%u", retained.displayID);
         return 0;
       }
-      if (sscanf(name, "display-%u", &id) != 1 || !id ||
-          !CGDisplayIsOnline(id) || (physical && physical != id))
+      if (sscanf(name, "display-%u", &id) != 1 || !physicalOutput(id) ||
+          (physical && physical != id))
         return -1;
       if (CGDisplayIsInMirrorSet(id) &&
           (!retained || CGDisplayMirrorsDisplay(id) != retained.displayID))

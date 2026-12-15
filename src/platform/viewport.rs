@@ -76,6 +76,13 @@ pub(super) fn is_virtual(name: &str) -> bool {
 fn start_primary() -> Result<String> {
     let mut target = [0u8; 128];
     let code = unsafe { lrd_virtual_start(target.as_mut_ptr().cast(), target.len()) };
+    #[cfg(target_os = "macos")]
+    match code {
+        -2 => bail!("macOS 未能创建虚拟显示器，请重新连接"),
+        -3 => bail!("macOS 已创建虚拟显示器，但未能将它设为主屏，请重新连接"),
+        -4 => bail!("macOS 配置虚拟显示器时发生异常，请重新连接"),
+        _ => {}
+    }
     ensure!(code == 0, "无法启用虚拟主屏 ({code})");
     let name = CStr::from_bytes_until_nul(&target)?.to_str()?;
     ensure!(!name.is_empty(), "无法识别虚拟主屏");

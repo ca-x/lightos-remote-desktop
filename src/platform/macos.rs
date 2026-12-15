@@ -303,7 +303,7 @@ impl NativePlatform for MacosPlatform {
             .context("invalid macOS display identifier")?
             .parse::<u32>()?;
         ensure!(
-            unsafe { CGDisplayIsActive(id) } != 0,
+            unsafe { CGDisplayIsActive(id) } == 1,
             "selected display disconnected"
         );
         let bounds = unsafe { CGDisplayBounds(id) };

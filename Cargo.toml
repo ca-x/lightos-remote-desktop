@@ -11,7 +11,7 @@ enigo = { path = "crates/enigo" }
 [package]
 name = "lightos-remote-desktop"
 license = "PolyForm-Noncommercial-1.0.0"
-version = "0.1.2-test.9"
+version = "0.1.2-test.10"
 edition = "2024"
 rust-version = "1.91"
 description = "A cross-platform Rust remote desktop host for browser clients"
