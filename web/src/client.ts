@@ -2977,8 +2977,14 @@ export function createClient(options: ClientOptions = {}) {
         viewportFailed();
         if (ready && !peer && !desktopPaused) offerPeer(videoPreference === "h264");
       }, 12000);
-      // A same-session mode change only needs a fresh encoder keyframe.
-      // Privacy epoch changes and decoder errors still tear down the peer.
+      // A native resize pauses capture and invalidates its privacy epoch.
+      // The viewport reply can precede rtc_stopped for that old peer. Retire
+      // it now so the reply can start a fresh offer in either message order.
+      if (peer) {
+        peer.input?.stop(false); // Never replay old coordinates after resize.
+        releasePeer(true);
+        release();
+      }
     }
     return sent;
   }
