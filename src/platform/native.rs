@@ -1646,10 +1646,18 @@ impl Held {
 }
 
 fn scroll_steps(remainder: &mut f64, pixels: f64, unit: f64) -> i32 {
-    *remainder += pixels;
-    let steps = (*remainder / unit).trunc() as i32;
-    *remainder -= f64::from(steps) * unit;
-    steps
+    let total = *remainder + pixels;
+    let exact = total / unit;
+    // A Win32 wheel unit is 100/120 CSS pixels. Rounding error there
+    // can hold back a whole unit and bias an equal reverse gesture.
+    let nearest = exact.round();
+    if (exact - nearest).abs() <= 1.0e-9 {
+        *remainder = 0.0;
+        return nearest as i32;
+    }
+    let steps = exact.trunc();
+    *remainder = total - steps * unit;
+    steps as i32
 }
 
 #[cfg(test)]
