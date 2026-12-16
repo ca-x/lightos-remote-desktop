@@ -7,6 +7,7 @@ type Sample = RTCInboundRtpStreamStats & {
 };
 const show = (n?: number, digits=1) => n != null && Number.isFinite(n) ? n.toFixed(digits) : "—";
 export class ReceiverStats {
+  constructor(private translate: (text:string) => string) {}
   private last?: Sample;
   private lastAudio?: Sample;
   private running = false;
@@ -31,7 +32,7 @@ export class ReceiverStats {
           bitrate:Math.max(1,Math.round(this.bps)),framerate,sdpFmtpLine:codec.sdpFmtpLine} as VideoConfiguration,
       } as MediaDecodingConfiguration);
       if (revision === this.revision && pc.connectionState !== "closed" && info.supported)
-        this.hint = info.powerEfficient ? " · 预估节能" : " · 预估非节能";
+        this.hint = " · " + this.translate(info.powerEfficient ? "Likely power efficient" : "Unlikely power efficient");
     } catch { /* Optional WebRTC capability queries are not universal. */ }
   }
   bps = 0;
@@ -67,18 +68,19 @@ export class ReceiverStats {
       const dropped = Number(v.framesDropped)-Number(prev.framesDropped);
       this.bps = (Number(v.bytesReceived)-Number(prev.bytesReceived))*8000/ms;
       this.jitterMs = Number(v.jitter)*1000;
-      const power = v.powerEfficientDecoder === true ? "节能解码" : v.powerEfficientDecoder === false ? "非节能解码" : "加速未知";
+      const t = this.translate;
+      const power = t(v.powerEfficientDecoder === true ? "Power efficient" : v.powerEfficientDecoder === false ? "Not power efficient" : "Acceleration unknown");
       // getStats retains the last inbound audio record while the audio track is muted.
       const skew = audioEnabled && audio && prevAudio && audio.ssrc === prevAudio.ssrc &&
         Number(audio.packetsReceived) > Number(prevAudio.packetsReceived) &&
         typeof v.estimatedPlayoutTimestamp === "number" && typeof audio.estimatedPlayoutTimestamp === "number"
         ? v.estimatedPlayoutTimestamp - audio.estimatedPlayoutTimestamp : NaN;
       this.details = [
-        [v.decoderImplementation || "解码器未知",power+this.hint].join(" · "),
-        "解码 " + show(fps) + " FPS · " + show(decode) + " ms · 丢帧 " + show(dropped,0),
-        "抖动 " + show(this.jitterMs) + " ms · 缓冲 " + show(buffer) + " ms",
-        "浏览器冻结 " + show(v.freezeCount,0) + " 次 · " + show(v.totalFreezesDuration,2) + " s",
-        ...(frames > 0 && Number.isFinite(skew) ? ["音视频播放时差 " + show(skew) + " ms"] : []),
+        [v.decoderImplementation || t("Decoder unknown"),power+this.hint].join(" · "),
+        (frames === 0 ? t("No decoded frames this interval") : t("Decoded")+" " + show(fps) + " FPS · " + show(decode) + " ms") + " · "+t("Dropped frames")+" " + show(dropped,0),
+        t("Jitter")+" " + show(this.jitterMs) + " ms · "+t("Buffer")+" " + show(buffer) + " ms",
+        t("Browser freezes")+" " + show(v.freezeCount,0) + " · " + show(v.totalFreezesDuration,2) + " s",
+        ...(frames > 0 && Number.isFinite(skew) ? [t("A/V offset")+" " + show(skew) + " ms"] : []),
       ].join("\n");
       if (frames>=5 && ms<3000) {
         void this.inspect(pc,report,v,fps);

@@ -150,7 +150,7 @@ export function createClient(options: ClientOptions = {}) {
     releasePeer(true);
     try {
       const current: DesktopPeer = new DesktopPeer({
-        send,
+        send, translate,
         frame(video, codec, backend, width, height, embedded) {
           if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
           const videoWidth = "displayWidth" in video ? video.displayWidth : video.videoWidth;
@@ -851,7 +851,7 @@ export function createClient(options: ClientOptions = {}) {
     resetDisplaySamples();
     pipelineMetrics = {};
     displayedStream = displayedFormat = sampledStream = hostMetrics = connectionDetails = rtcFailure = "";
-    setText("performance", "-- FPS · RTT -- ms");
+    setText("performance", "RTT -- ms");
     setText("video-details", "等待画面");
   }
 
@@ -898,7 +898,8 @@ export function createClient(options: ClientOptions = {}) {
       matches ? hostMetrics : "",
       translate("Desktop pixels") + " " + sourceWidth + " × " + sourceHeight + " · " +
         translate("Display area") + " " + width + " × " + height + " · DPR " + (window.devicePixelRatio || 1).toFixed(2),
-      (playingRTC ? "" : translate("Decoded") + " " + decoded + " · ") +
+      rendered === "0.0" && refreshed === "0.0" ? translate("No new video frames this interval") :
+        (playingRTC ? "" : translate("Decoded") + " " + decoded + " · ") +
         translate("Drawn") + " " + rendered + " · " + translate("Visible refresh") + " " + refreshed + " FPS",
       margins ? translate("Display aspect mismatch, showing the full desktop") : "",
       limited ? translate("Source below display pixel density") : "",
@@ -910,7 +911,7 @@ export function createClient(options: ClientOptions = {}) {
       translate("Drawn") + " P95 " + p95ms(renderSamples) + " ms · " + translate("Next refresh") + " P95 " + p95ms(refreshSamples) + " ms",
     ];
     if (playingRTC && peer?.metrics) {
-      details.push(peer.metrics, peer.receiverStats.details, "输入 · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
+      details.push(peer.metrics, peer.receiverStats.details, translate("Input transport")+" · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
     }
     if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
     if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
@@ -918,11 +919,11 @@ export function createClient(options: ClientOptions = {}) {
     const description=element("video-details").textContent?.split("\n")[0];
     if (description) setText("video-details",description+connectionDetails);
     element("performance").setAttribute("title", details.join("\n"));
-    setText("performance", `${fps.toFixed(1)} FPS · RTT ${rtt} ms · P95 ${p95} ms`);
+    setText("performance", `RTT ${rtt} ms · P95 ${p95} ms`);
     if (pendingPing && now - pendingPing.started >= 5000) {
       pendingPing = null;
       latestRtt = null;
-      setText("performance", `${fps.toFixed(1)} FPS · RTT 超时 · P95 ${p95} ms`);
+      setText("performance", `RTT 超时 · P95 ${p95} ms`);
     }
     if (!pendingPing && !document.hidden) {
       const id = ++pingSequence;
@@ -1689,11 +1690,12 @@ export function createClient(options: ClientOptions = {}) {
         const m=value.video_metrics;
         sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
         hostMetrics=(m.sample_ms === undefined || m.sample_ms >= 250) && typeof m.encode_fps==="number" && typeof m.source_fps==="number" ?
-          (typeof m.capture_fps==="number" ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" · " : "")+
-          translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS"+
-          (m.hardware===true?" · 硬编":" · 软编")+
-          (Number.isInteger(m.fps_limit)?" · 上限 "+m.fps_limit+" FPS":"")+
-          (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
+          (typeof m.capture_fps==="number" && m.capture_fps > 0 ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" FPS · " : "")+
+          (m.encode_fps === 0 && m.source_fps === 0 ? translate("Video idle") :
+            translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS")+
+          " · "+translate(m.hardware===true ? "Hardware encoder" : "Software encoder")+
+          (Number.isInteger(m.fps_limit)?" · "+translate("Limit")+" "+m.fps_limit+" FPS":"")+
+          (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · "+translate("Estimate")+" "+Math.round(m.budget/1000)+" kbps":"") : "";
       }
       if (rttSamples.length > 30) rttSamples.shift();
       pendingPing = null;

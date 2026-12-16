@@ -1,3 +1,4 @@
+import { PerformanceMeter } from "./PerformanceMeter";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Field, Input, Label, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Home, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
@@ -398,7 +399,7 @@ function Workspace() {
       shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
       setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
       haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
-      <DockSettings controls={controls} view={view} status={status} mode={modePicker}
+      <DockSettings meterVisible={showDeck && panel === "settings" && !editor} controls={controls} view={view} status={status} mode={modePicker}
         inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
         display={displayFields.dock} preferences={preferences.dock} about={about.dock}
@@ -474,7 +475,7 @@ function Workspace() {
             <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label connection-state"><span className={controls.ready ? "connection-dot online" : "connection-dot"} aria-hidden="true" /><span aria-live="polite">{status.state}</span></Menubar.Label>
               <div className="session-menu-status">
-                {controls.ready && <><p>{status.performance}</p><p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p></>}
+                {controls.ready && <><PerformanceMeter /><p>{status.performance}</p><p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p></>}
                 {controls.wanted && <p role="status">{status["desktop-status"]}</p>}
                 <p role="status" aria-live="polite">{status.message}</p>
               </div>

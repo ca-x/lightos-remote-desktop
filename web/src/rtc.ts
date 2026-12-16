@@ -4,6 +4,7 @@ import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
   send: Send;
+  translate: (text: string) => string;
   frame(video: HTMLVideoElement | VideoFrame, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
   failed(retryAVC: boolean): void;
   audioFailed(): void;
@@ -28,10 +29,11 @@ export class DesktopPeer {
   playing = false;
   metrics = "";
   private previousRtx = 0;
-  readonly receiverStats = new ReceiverStats();
+  readonly receiverStats: ReceiverStats;
   readonly input?: InputChannels;
 
   constructor(private hooks: Hooks, private id: number, private preference: "auto" | "h265" | "h264", audio: boolean, channels = false) {
+    this.receiverStats = new ReceiverStats(hooks.translate);
     this.pc = new RTCPeerConnection({iceServers: [], bundlePolicy: "max-bundle"});
     if (channels && typeof this.pc.createDataChannel === "function") {
       try { this.input = new InputChannels(this.pc, this.id, hooks.send); }
@@ -178,7 +180,7 @@ export class DesktopPeer {
         void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
         });
-        this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n丢包 " + loss + " · 重传 " + ratio;
+        this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n" + this.hooks.translate("Loss") + " " + loss + " · " + this.hooks.translate("Retransmissions") + " " + ratio;
         // A static desktop has no packets. Only time out if media keeps arriving without a decoded frame.
         const packets = Number(value.packets);
         if (this.playing && !document.hidden && packets > this.packets && performance.now()-this.lastFrame > 4500 && this.packets > 0) {

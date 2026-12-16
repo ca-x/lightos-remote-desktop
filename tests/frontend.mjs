@@ -862,15 +862,17 @@ test("toolbar counts drawn frames and matched monotonic RTT, clears metrics on d
   const timer = [...app.timers].find(([, value]) => value.delay === 1000);
   app.timers.delete(timer[0]);
   timer[1].callback();
-  assert.equal(app.nodes.performance.textContent, "1.0 FPS · RTT 80 ms · P95 80 ms");
+  assert.equal(app.nodes.performance.textContent, "RTT 80 ms · P95 80 ms");
+  assert.match(app.nodes.performance.attributes.title, /(?:绘制|Drawn) 1\.0 ·/);
   assert.equal(app.nodes["video-details"].textContent, "JPEG · 1280 × 720");
   app.advance(5000);
   const next = [...app.timers].find(([, value]) => value.delay === 1000);
   app.timers.delete(next[0]);
   next[1].callback();
-  assert.match(app.nodes.performance.textContent, /0.0 FPS · RTT 超时/);
+  assert.match(app.nodes.performance.textContent, /RTT 超时/);
+  assert.match(app.nodes.performance.attributes.title, /本周期画面无更新|No new video frames/);
   app.nodes.connection.fire("click");
-  assert.equal(app.nodes.performance.textContent, "-- FPS · RTT -- ms");
+  assert.equal(app.nodes.performance.textContent, "RTT -- ms");
   assert.equal(app.timers.size, 0);
 });
 

@@ -1,3 +1,4 @@
+import { PerformanceMeter } from "./PerformanceMeter";
 import { useCallback, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -65,6 +66,7 @@ export function TouchOptions({value, change, children}: {value:TouchPreferences;
 
 export const sizes = ["1280×720", "1600×900", "1920×1080", "2560×1440"];
 type DockSettingsProps = {
+  meterVisible: boolean;
   controls: ControlState;
   view: SessionView;
   status: Record<string,string>;
@@ -81,7 +83,7 @@ type DockSettingsProps = {
   invoke: (name:string)=>void;
 };
 
-export function DockSettings({controls,view,status,mode,inputPickers,editShortcuts,syncFailed,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
+export function DockSettings({meterVisible,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
   const { t } = useTranslation();
   return <>
     <section className="settings-section dock-choices">{mode}{inputPickers}
@@ -113,6 +115,7 @@ export function DockSettings({controls,view,status,mode,inputPickers,editShortcu
     <section className="settings-section"><h3>{t("connectionInfo")}</h3>
       <p>{status.state}</p>
       {controls.ready && <>
+        {meterVisible && <PerformanceMeter />}
         <p>{status.performance}</p>
         <p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p>
       </>}
