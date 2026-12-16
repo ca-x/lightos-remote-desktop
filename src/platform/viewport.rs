@@ -23,7 +23,13 @@ unsafe extern "C" {
     fn lrd_viewport_reset() -> i32;
     fn lrd_virtual_status() -> i32;
     fn lrd_virtual_output(name: *const c_char) -> bool;
-    fn lrd_virtual_start(target: *mut c_char, length: usize) -> i32;
+    fn lrd_virtual_start(
+        target: *mut c_char,
+        length: usize,
+        width: u32,
+        height: u32,
+        scale: f64,
+    ) -> i32;
     fn lrd_virtual_stop() -> i32;
 }
 
@@ -73,9 +79,18 @@ pub(super) fn is_virtual(name: &str) -> bool {
     CString::new(name).is_ok_and(|name| unsafe { lrd_virtual_output(name.as_ptr()) })
 }
 
-fn start_primary() -> Result<String> {
+fn start_primary(initial: Option<DisplayMode>) -> Result<String> {
     let mut target = [0u8; 128];
-    let code = unsafe { lrd_virtual_start(target.as_mut_ptr().cast(), target.len()) };
+    let (width, height, scale) = initial.map_or((0, 0, 1.), |m| (m.width, m.height, m.scale));
+    let code = unsafe {
+        lrd_virtual_start(
+            target.as_mut_ptr().cast(),
+            target.len(),
+            width,
+            height,
+            scale,
+        )
+    };
     #[cfg(target_os = "macos")]
     match code {
         -2 => bail!("macOS 未能创建虚拟显示器，请重新连接"),
@@ -98,7 +113,15 @@ pub fn display_owner() -> Result<()> {
     let mut command = [0u8];
     input.read_exact(&mut command)?;
     ensure!(command == [1], "invalid display request");
-    let name = start_primary()?;
+    let mut dimensions = [0u8; 4];
+    input.read_exact(&mut dimensions)?;
+    let [a, b, c, d] = dimensions;
+    let mode = DisplayMode {
+        width: u16::from_le_bytes([a, b]).into(),
+        height: u16::from_le_bytes([c, d]).into(),
+        scale: 1.,
+    };
+    let name = start_primary(mode.validate().ok().map(|_| mode))?;
     let session = (|| -> std::io::Result<()> {
         let mut output = std::io::stdout().lock();
         writeln!(output, "{name}")?;
@@ -117,13 +140,13 @@ struct Primary {
 }
 impl Primary {
     #[cfg(target_os = "macos")]
-    fn open() -> Result<(Self, String)> {
-        let name = start_primary()?;
+    fn open(initial: Option<DisplayMode>) -> Result<(Self, String)> {
+        let name = start_primary(initial)?;
         Ok((Self {}, name))
     }
 
     #[cfg(windows)]
-    fn open() -> Result<(Self, String)> {
+    fn open(initial: Option<DisplayMode>) -> Result<(Self, String)> {
         use std::{
             io::{BufRead, BufReader, Write},
             os::windows::process::CommandExt,
@@ -147,12 +170,17 @@ impl Primary {
             .spawn(move || {
                 let _ = reply.send(BufReader::new(pipe).lines().next());
             })?;
+        // The display owner is the same executable. Send the validated
+        // dimensions before it picks a mode, retaining EOF for restoration.
+        let (width, height) = initial.map_or((0, 0), |m| (m.width as u16, m.height as u16));
+        let [a, b] = width.to_le_bytes();
+        let [c, d] = height.to_le_bytes();
         owner
             .process
             .stdin
             .as_mut()
             .context("missing display control pipe")?
-            .write_all(&[1])?;
+            .write_all(&[1, a, b, c, d])?;
         let name = wait
             .recv_timeout(Duration::from_secs(8))
             .context("虚拟主屏初始化超时")?
@@ -186,12 +214,15 @@ pub(super) struct Lease {
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
 impl Lease {
-    pub fn acquire(virtual_primary: bool) -> Result<(Self, Option<String>)> {
+    pub fn acquire(
+        virtual_primary: bool,
+        initial: Option<DisplayMode>,
+    ) -> Result<(Self, Option<String>)> {
         let lock = GOVERNOR
             .try_lock()
             .context("另一连接正在恢复显示器，请稍后重试")?;
         let (primary, name) = if virtual_primary {
-            let (owner, name) = Primary::open()?;
+            let (owner, name) = Primary::open(initial)?;
             PRIMARY_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
             (Some(owner), Some(name))
         } else {

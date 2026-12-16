@@ -1329,6 +1329,17 @@ export function createClient(options: ClientOptions = {}) {
     const url = new URL("./ws", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     if (desktopConfirmed) url.searchParams.set("desktop", desktopMode);
+    // Only a previously identified native host can use a virtual primary.
+    // Leave the first connection, physical output and manual layouts alone.
+    if (desktopConfirmed && desktopMode === "virtual" && (remoteMac || remoteWindows) &&
+        followsWindow() && !document.hidden && lockScreenEpoch === null) {
+      const view = viewerSize();
+      if (view.width > 0 && view.height > 0) {
+        const {width, height, scale} = sharedDesktopResolution(view.width, view.height,
+          window.devicePixelRatio || 1, remoteMac, initialDisplayScale);
+        url.searchParams.set("initial_viewport", `${width}x${height}@${scale}`);
+      }
+    }
     if (desktopMode === "physical" && selectedOutput) url.searchParams.set("output", selectedOutput);
     const takingOver = takeoverRequested;
     takeoverRequested = false; // A retry must never evict another window without fresh consent.
@@ -1628,7 +1639,8 @@ export function createClient(options: ClientOptions = {}) {
       desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
       pendingChoices = value.desktops_pending === true ? discoveryRequest : null;
       populateDesktops(value);
-      initialDisplayScale = desktopOutputs.find(output => output.name === selectedOutput)?.scale ?? 1;
+      initialDisplayScale = desktopOutputs.find(output => output.name === selectedOutput)?.scale ??
+        (desktopMode === "virtual" && Number.isFinite(value.output_scale) && value.output_scale > 0 ? value.output_scale : 1);
       if (value.metrics === true) {
         stopMetrics();
         metricsStarted = performance.now();

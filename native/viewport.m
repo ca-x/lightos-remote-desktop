@@ -327,7 +327,8 @@ int lrd_virtual_stop(void) {
   return lrd_viewport_reset();
 }
 
-int lrd_virtual_start(char *target, size_t length) {
+int lrd_virtual_start(char *target, size_t length, unsigned width,
+                      unsigned height, double scale) {
   @autoreleasepool {
     if (retained || physical || virtualPrimary || !supported() || length < 32)
       return -1;
@@ -338,7 +339,10 @@ int lrd_virtual_start(char *target, size_t length) {
       // display becomes primary. It must never be used as a mirror sink.
       physical = physicalOutput(main) ? main : 0;
       virtualPrimary = YES;
-      if (setCanvas(1600, 1000, 1)) {
+      // The controller may already know its backing size when switching
+      // desktops. Start there so WindowServer only has to move windows once.
+      if ((width && height && setCanvas(width, height, scale)) ||
+          setCanvas(1600, 1000, 1)) {
         snprintf(target, length, "display-%u", retained.displayID);
         return 0;
       }

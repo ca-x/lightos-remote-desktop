@@ -294,7 +294,8 @@ extern "C" int lrd_virtual_stop() {
              : -1;
 }
 
-extern "C" int lrd_virtual_start(char *target, size_t capacity) {
+extern "C" int lrd_virtual_start(char *target, size_t capacity,
+                                 unsigned width, unsigned height, double) {
   if (changed || !readLayout(QDC_ONLY_ACTIVE_PATHS, saved))
     return -1;
   Layout candidates;
@@ -331,15 +332,20 @@ extern "C" int lrd_virtual_start(char *target, size_t capacity) {
               (d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) &&
               WideCharToMultiByte(CP_UTF8, 0, d.DeviceName, -1, target,
                                   static_cast<int>(capacity), nullptr, nullptr)) {
-            // MttVDD can attach at 800x600. Avoid showing an oversized
-            // desktop or launching apps into that size before the viewer
-            // sends its first viewport. Keep a working mode if refused.
+            // Use a tested mode before starting WGC. Old clients and a
+            // refused hint retain the existing safe MttVDD startup.
             DEVMODEW initial;
-            if (readMode(d.DeviceName, initial) &&
-                (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)) {
-              char selected[128] = {};
-              lrd_viewport_apply(target, 1600, 900, 1, selected,
-                                 sizeof(selected));
+            char selected[128] = {};
+            if (readMode(d.DeviceName, initial)) {
+              if (width && height &&
+                  (initial.dmPelsWidth != width || initial.dmPelsHeight != height ||
+                   initial.dmDisplayFrequency < 50) &&
+                  !lrd_viewport_apply(target, width, height, 1, selected,
+                                      sizeof(selected)))
+                return 0;
+              if (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)
+                lrd_viewport_apply(target, 1600, 900, 1, selected,
+                                   sizeof(selected));
             }
             return 0;
           }

@@ -65,6 +65,14 @@ pub trait HostPlatform: Send + Sync {
     fn virtual_unavailable_reason(&self, _config: &Config) -> String {
         "此主机尚不支持独立虚拟桌面".into()
     }
+    fn open_virtual_primary(
+        &self,
+        config: &Config,
+        cancelled: Arc<AtomicBool>,
+        _initial: Option<display_control::DisplayMode>,
+    ) -> Result<HostSession> {
+        self.open_virtual(config, cancelled)
+    }
     fn open_virtual(&self, _config: &Config, _cancelled: Arc<AtomicBool>) -> Result<HostSession> {
         anyhow::bail!("Independent virtual desktop is unavailable on this host")
     }

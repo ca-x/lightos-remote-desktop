@@ -66,6 +66,28 @@ struct DesktopRequest {
     output: Option<String>,
     #[serde(default)]
     takeover: bool,
+    initial_viewport: Option<String>,
+}
+
+impl DesktopRequest {
+    fn initial_viewport(&self) -> Option<DisplayMode> {
+        if self.desktop != Some(DesktopMode::Virtual) || self.output.is_some() {
+            return None;
+        }
+        let (size, scale) = self.initial_viewport.as_deref()?.split_once('@')?;
+        let (width, height) = size.split_once('x')?;
+        let mode = DisplayMode {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+            scale: match scale {
+                "1" => 1.0,
+                "2" if cfg!(target_os = "macos") => 2.0,
+                _ => return None,
+            },
+        };
+        mode.validate().ok()?;
+        (mode.width % 2 == 0 && mode.height % 2 == 0).then_some(mode)
+    }
 }
 
 struct BrowserController {
@@ -333,7 +355,7 @@ impl AppState {
         let context = if mode == DesktopMode::Virtual {
             let _ = authorization.send(false);
             self.host
-                .open_virtual(&self.config, cancelled)
+                .open_virtual_primary(&self.config, cancelled, request.initial_viewport())
                 .context("虚拟主屏初始化失败")?
         } else {
             self.host
@@ -1185,6 +1207,16 @@ async fn stream_connection(
         "outputs": state.outputs,
         "output": state.output
     });
+    if state.desktop == DesktopMode::Virtual && state.uses_viewport() {
+        manifest["outputs"] = json!([]);
+        if let Some(output) = state
+            .outputs
+            .iter()
+            .find(|o| Some(&o.name) == state.output.as_ref())
+        {
+            manifest["output_scale"] = output.scale.into();
+        }
+    }
     manifest["desktops_pending"] = menu_pending.into();
     let ready = Message::Text(manifest.to_string().into());
     if !matches!(

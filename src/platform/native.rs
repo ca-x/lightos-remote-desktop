@@ -136,7 +136,15 @@ impl HostPlatform for NativeHost {
         })
     }
     fn open_virtual(&self, config: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
-        self.open_primary(config, None, cancelled, true)
+        self.open_virtual_primary(config, cancelled, None)
+    }
+    fn open_virtual_primary(
+        &self,
+        config: &Config,
+        cancelled: Arc<AtomicBool>,
+        initial: Option<DisplayMode>,
+    ) -> Result<HostSession> {
+        self.open_primary(config, None, cancelled, true, initial)
     }
     fn open_physical(
         &self,
@@ -145,7 +153,7 @@ impl HostPlatform for NativeHost {
         cancelled: Arc<AtomicBool>,
         _: tokio::sync::oneshot::Sender<bool>,
     ) -> Result<HostSession> {
-        self.open_primary(config, output, cancelled, false)
+        self.open_primary(config, output, cancelled, false, None)
     }
 }
 
@@ -156,6 +164,7 @@ impl NativeHost {
         output: Option<String>,
         cancelled: Arc<AtomicBool>,
         virtual_primary: bool,
+        initial: Option<DisplayMode>,
     ) -> Result<HostSession> {
         ensure!(
             !cancelled.load(Ordering::Acquire),
@@ -170,7 +179,8 @@ impl NativeHost {
         if surface == NativeSurface::LockScreen {
             self.platform.wake_lock_display()?;
         }
-        let (lease, primary) = Lease::acquire(virtual_primary)?;
+        let initial = initial.filter(|_| virtual_primary && surface == NativeSurface::Desktop);
+        let (lease, primary) = Lease::acquire(virtual_primary, initial)?;
         let requested = primary.as_deref().or_else(|| {
             (surface == NativeSurface::Desktop)
                 .then_some(output.as_deref())
@@ -205,7 +215,9 @@ impl NativeHost {
             }
         };
         if virtual_primary {
-            outputs.clear();
+            // Keep the measured backing scale for the ready message, without
+            // offering this synthetic output in the physical monitor menu.
+            outputs.retain(|d| d.name == selected.name);
         }
         let backend = Arc::new(NativeBackend::start(
             self.platform.clone(),
