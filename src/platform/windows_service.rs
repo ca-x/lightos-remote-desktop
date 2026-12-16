@@ -925,6 +925,8 @@ fn supervise_loop(
         ServiceExitCode::Win32(0),
     ))?;
     let mut child: Option<SessionChild> = None;
+    let mut retry_secs = 1u64;
+    let mut launched_at = Instant::now();
     let mut next_launch = Instant::now();
     loop {
         if stop_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
@@ -943,16 +945,28 @@ fn supervise_loop(
                 if let Some(mut old) = child.take() {
                     old.stop();
                 }
-                next_launch = Instant::now() + Duration::from_secs(2);
+                // Retry a wake transient quickly but avoid an endless hot
+                // restart loop when a driver is persistently unavailable.
+                if !same_user || launched_at.elapsed() >= Duration::from_secs(60) {
+                    retry_secs = 1;
+                }
+                next_launch = Instant::now() + Duration::from_secs(retry_secs);
+                if same_user {
+                    retry_secs = (retry_secs * 2).min(30);
+                }
             }
         }
         if child.is_none() && ready && Instant::now() >= next_launch {
             let session = active.expect("ready session has an ID");
             match SessionChild::launch(session, &owner_sid, &config) {
-                Ok(started) => child = Some(started),
+                Ok(started) => {
+                    launched_at = Instant::now();
+                    child = Some(started);
+                }
                 Err(error) => {
                     tracing::warn!(%error, "interactive Windows desktop host unavailable");
-                    next_launch = Instant::now() + Duration::from_secs(10);
+                    next_launch = Instant::now() + Duration::from_secs(retry_secs);
+                    retry_secs = (retry_secs * 2).min(30);
                 }
             }
         }
