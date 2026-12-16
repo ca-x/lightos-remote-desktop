@@ -1479,8 +1479,8 @@ async fn stream_connection(
                                         last_offer=id;
                                         stop_rtc!();
                                         let Some(sdp)=value["sdp"].as_str().filter(|s|s.len()<=65536) else{continue;};
-                                        let hints=[value["avc_efficient"]==true,value["hevc_efficient"]==true];
-                                        rtc=Some(rtc::Link::open(id,sdp.to_owned(),hints,backend_preference,excluded_backends.clone(),&state,rtc_events.clone()));
+                                        let avc_only = value["video_codec"] == "h264";
+                                        rtc=Some(rtc::Link::open(id,sdp.to_owned(),avc_only,backend_preference,excluded_backends.clone(),&state,rtc_events.clone()));
                                         continue;
                                     }
                                     Some("rtc_stop")=>{

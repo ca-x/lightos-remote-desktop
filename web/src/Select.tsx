@@ -40,7 +40,7 @@ export function Select({ id, children, ...props }: SelectHTMLAttributes<HTMLSele
       <ListboxButton id={`${id}-trigger`} className="custom-select-trigger" aria-label={props["aria-label"]} title={props.title}>
         <span className="custom-select-value">{selected?.label ?? ""}</span><ChevronDown size={16} aria-hidden="true" />
       </ListboxButton>
-      <ListboxOptions anchor={{ to: "bottom start", gap: 6, padding: 12 }} portal modal={false} transition className="custom-select-options">
+      <ListboxOptions data-select={id} anchor={{ to: "bottom start", gap: 6, padding: 12 }} portal modal={false} transition className="custom-select-options">
         <ScrollArea className="select-scroll-area" contentClassName="custom-select-list">
           {snapshot.options.filter(option => !option.hidden).map((option, index) => <ListboxOption key={`${option.value}:${index}`} value={option.value} disabled={option.disabled} title={option.title} className="custom-select-option">
             <Check size={15} className="custom-select-check" aria-hidden="true" /><span>{option.label}</span>

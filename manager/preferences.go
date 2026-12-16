@@ -74,7 +74,7 @@ var preferenceOptions = map[string][]string{
 	"trackpad-type":   {"mac", "win"},
 	"mac-cursor":      {"always", "system"},
 	"screen-control":  {"trackpad", "touchscreen"},
-	"video-codec":     {"auto", "h264", "jpeg"},
+	"video-codec":     {"auto", "h265", "h264", "jpeg"},
 	"encoder-backend": {"auto", "vaapi", "nvenc", "qsv", "amf", "videotoolbox"},
 	"stream-strategy": {"auto", "low_latency", "smooth", "quality_first"},
 	"remote-input":    {"off", "on"},

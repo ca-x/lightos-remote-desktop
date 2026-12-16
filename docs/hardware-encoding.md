@@ -1,4 +1,16 @@
-# Optional native H.264 encoding
+# Desktop video encoding
+
+The viewer defaults to Auto. WebRTC prefers H.265 when the receiver offers
+a compatible Main profile and a hardware encoder passes the host probe. If
+either end cannot use H.265, the session falls back to H.264, then JPEG.
+The WebSocket stream carries H.264 or JPEG while WebRTC connects.
+
+The video menu also offers H.265, H.264 and JPEG. Choosing H.265 keeps the
+fallback available. Choosing H.264 excludes HEVC from negotiation. The
+current codec and encoder reflect decoded video and can differ from the
+saved preference. A fallback only affects the current connection.
+
+## Optional native H.264 encoding
 
 > LPK 0.1.38: all four managed runtime packages include hardware encoding dependencies. macOS uses the native ScreenCaptureKit → VideoToolbox path by default, with the bundled FFmpeg worker as compatibility fallback. The optional distribution packages below have separate packaging requirements. See [the Mac pipeline comparison](research/2026-11-03-glass-macos.md).
 

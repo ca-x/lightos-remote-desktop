@@ -7,15 +7,6 @@ interface Hooks {
   audioFailed(): void;
 }
 
-async function efficient(format: string) {
-  try {
-    const result = await navigator.mediaCapabilities.decodingInfo({
-      type: "webrtc", video: { contentType: format, width: 1920, height: 1080, bitrate: 4000000, framerate: 30 }
-    } as MediaDecodingConfiguration);
-    return result.supported && result.powerEfficient === true;
-  } catch { return false; } // Missing evidence stays unknown at the sender.
-}
-
 export class DesktopPeer {
   private pc: RTCPeerConnection;
   private video = document.createElement("video");
@@ -35,7 +26,7 @@ export class DesktopPeer {
   playing = false;
   metrics = "";
 
-  constructor(private hooks: Hooks, private id: number, private avcOnly: boolean, audio: boolean) {
+  constructor(private hooks: Hooks, private id: number, private preference: "auto" | "h265" | "h264", audio: boolean) {
     this.pc = new RTCPeerConnection({iceServers: [], bundlePolicy: "max-bundle"});
     this.video.muted = this.sink.muted = true;
     this.video.playsInline = true;
@@ -64,17 +55,18 @@ export class DesktopPeer {
   }
   private async offer(audio: boolean) {
     const transceiver = this.pc.addTransceiver("video", {direction:"recvonly"});
-    if (this.avcOnly) {
+    if (this.preference === "h264") {
+      // Also constrain the SDP for hosts that predate video_codec.
       const formats = RTCRtpReceiver.getCapabilities("video")?.codecs.filter(c => c.mimeType.toLowerCase() !== "video/h265");
       if (!formats?.length || !transceiver.setCodecPreferences) throw Error("Cannot restrict the retry to AVC");
       transceiver.setCodecPreferences(formats);
     }
     if (audio) this.pc.addTransceiver("audio", {direction:"recvonly"});
-    const [avc, hevc, offer] = await Promise.all([efficient("video/H264"), efficient("video/H265"), this.pc.createOffer()]);
+    const offer = await this.pc.createOffer();
     if (this.closed) return;
     await this.pc.setLocalDescription(offer);
     if (!this.closed && !this.hooks.send({type:"rtc_offer",id:this.id,sdp:this.pc.localDescription?.sdp,
-      avc_efficient:avc,hevc_efficient:hevc})) this.fail();
+      video_codec:this.preference})) this.fail();
   }
   private draw = () => {
     if (this.closed) return;
@@ -136,7 +128,9 @@ export class DesktopPeer {
     this.hooks.send({type:"rtc_audio",id:this.id,enabled:false});
   }
   private fail() {
-    if (!this.closed) this.hooks.failed(!this.avcOnly && this.codec === "H.265" && this.pc.connectionState === "connected");
+    // A rejected HEVC answer can fail before ICE connects. Retry AVC once
+    // while the socket keeps rendering, without changing the saved choice.
+    if (!this.closed) this.hooks.failed(this.preference !== "h264" && this.codec === "H.265");
   }
   close() {
     if (this.closed) return;

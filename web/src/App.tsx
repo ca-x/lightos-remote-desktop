@@ -560,7 +560,14 @@ function Workspace() {
           </form>
         </section>
         <section id="stream-section" className="settings-section"><h3>{t("streamSettings")}</h3>
-          <Field className="preference-field"><Label htmlFor="video-codec-trigger">{t("videoCodec")}</Label><Select id="video-codec" aria-label={t("videoCodec")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="h264">H.264</option><option value="jpeg">JPEG</option></Select></Field>
+          <Field className="preference-field"><Label htmlFor="video-codec-trigger">{t("videoCodec")}</Label>
+            <Select id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
+              <option value="auto">{t("autoCodec")}</option>
+              <option value="h265">H.265</option>
+              <option value="h264">H.264</option>
+              <option value="jpeg">JPEG</option>
+            </Select>
+          </Field>
           <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
           <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
           <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>

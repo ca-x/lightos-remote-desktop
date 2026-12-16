@@ -160,7 +160,7 @@ export function createClient(options: ClientOptions = {}) {
           resizeCanvas(video.videoWidth,video.videoHeight,0);
           drawing?.drawImage(video,0,0,canvas.width,canvas.height);
           cursor.present(embedded);
-          recordFrame("WebRTC · " + codec);
+          recordFrame(codec, undefined, undefined, true);
         },
         failed(retryAVC) {
           if (current !== peer) return;
@@ -172,7 +172,7 @@ export function createClient(options: ClientOptions = {}) {
           current.stopAudio();
           void useSocketAudio(audioContext,generation);
         }
-      },++rtcSequence,avcOnly,audioAvailable);
+      },++rtcSequence,avcOnly ? "h264" : videoPreference,audioAvailable);
       peer = current;
     } catch { /* The existing socket stream remains available. */ }
   }
@@ -202,6 +202,7 @@ export function createClient(options: ClientOptions = {}) {
     openh264: "OpenH264", turbojpeg: "TurboJPEG",
   };
   let activeBackend: string | null = null;
+  let socketFallback = "";
   let decodePreference: HardwareAcceleration = "no-preference";
   let waitingForBackend = false;
   const rejectedBackends = new Set<string>();
@@ -689,7 +690,7 @@ export function createClient(options: ClientOptions = {}) {
     if (lockScreenEpoch === null) preview.frame();
   }
 
-  function recordFrame(codec: string, started?: number, id?: number | null) {
+  function recordFrame(codec: string, started?: number, id?: number | null, rtc = false) {
     // A JPEG or keyframe from before the resize can already be in flight.
     // Decode and acknowledge it normally, but keep the loader until the
     // first new capture. A static or unsupported display must still open.
@@ -708,9 +709,15 @@ export function createClient(options: ClientOptions = {}) {
       renderSamples.push(Math.max(0, performance.now() - started));
       if (renderSamples.length > 120) renderSamples.shift();
     }
-    const socketVideo = codec === "H.264";
-    const parts = [socketVideo ? "WebSocket · H.264" : codec, canvas.width + " × " + canvas.height];
-    if ((socketVideo || codec.startsWith("WebRTC")) && activeBackend) {
+    const socketVideo = !rtc && codec === "H.264";
+    // The initial socket stream may have used a different codec and backend.
+    // Report the last decoded video, never a preference or an SDP offer.
+    if (codec !== "PNG") {
+      const backend = codec === "JPEG" ? "TurboJPEG" : activeBackend && (encoderNames[activeBackend] ?? activeBackend);
+      setText("encoder-status", [codec, backend, rtc ? "" : socketFallback].filter(Boolean).join(" · "));
+    }
+    const parts = [rtc ? "WebRTC · " + codec : socketVideo ? "WebSocket · H.264" : codec, canvas.width + " × " + canvas.height];
+    if ((socketVideo || rtc) && activeBackend) {
       parts.push(encoderNames[activeBackend] ?? activeBackend);
       // WebCodecs reports the selected preference, not the running decoder.
       if (socketVideo && decodePreference !== "no-preference") {
@@ -986,6 +993,7 @@ export function createClient(options: ClientOptions = {}) {
     waitingForFrame = true;
     canvas.inert = retainedFrame;
     setText("encoder-status", "");
+    socketFallback = "";
     rtcAvailable = false;
     releasePeer();
     desktopInitializing = false;
@@ -1666,7 +1674,11 @@ export function createClient(options: ClientOptions = {}) {
       if (!initial || videoPreference !== "auto") requestVideo("jpeg");
       if (videoPreference === "h264" && !rtcAvailable) message("H.264 is unavailable; using compatible JPEG video.");
     }
-    if (serverVideoCodecs.includes("h264")) offerPeer(videoPreference === "h264");
+    // video_codecs describes the socket stream. HEVC is negotiated via
+    // WebRTC and may work even while the AVC capability probe is pending.
+    if (serverVideoCodecs.includes("h264") || (rtcAvailable && videoPreference !== "h264")) {
+      offerPeer(videoPreference === "h264");
+    }
   }
 
   listen(element("video-codec"), "change", () => {
@@ -1736,9 +1748,8 @@ export function createClient(options: ClientOptions = {}) {
     pendingFrame = null;
     waitingForBackend = false;
     activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
-    const encoder = activeBackend && (encoderNames[activeBackend] ?? activeBackend);
-    setText("encoder-status", [encoder, typeof value.fallback_reason === "string" ? value.fallback_reason : ""].filter(Boolean).join(" · "));
-    if (value.codec === "jpeg") { message("Video: JPEG compatibility mode."); return; }
+    socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";
+    if (value.codec === "jpeg") return;
     if (!/^avc1\.[0-9a-f]{6}$/i.test(value.codec) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo(); return; }
     const token = videoToken;
     const session = generation;
@@ -1783,7 +1794,6 @@ export function createClient(options: ClientOptions = {}) {
       });
       configuringVideo = false;
       drainVideo();
-      message("Video: low-latency H.264.");
     } catch (error) { if (token === videoToken && session === generation && ready) fallbackVideo(error instanceof Error ? error.message : "Decoder configuration failed"); }
   }
 

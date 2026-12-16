@@ -40,7 +40,7 @@ impl Link {
     pub fn open(
         id: u64,
         offer: String,
-        hints: [bool; 2],
+        avc_only: bool,
         preference: BackendPreference,
         excluded: Vec<EncoderBackend>,
         state: &AppState,
@@ -58,7 +58,7 @@ impl Link {
                 frames,
                 enabled,
             };
-            if let Err(error) = session.run(offer, hints, preference, &excluded).await {
+            if let Err(error) = session.run(offer, avc_only, preference, &excluded).await {
                 tracing::info!(%error,"WebRTC stopped, retaining WebSocket");
             }
             let _ = events.send((id, Event::Stop)).await;
@@ -145,7 +145,7 @@ impl Transport {
     async fn run(
         mut self,
         offer: String,
-        hints: [bool; 2],
+        avc_only: bool,
         preference: BackendPreference,
         excluded: &[EncoderBackend],
     ) -> Result<()> {
@@ -154,13 +154,9 @@ impl Transport {
         let ip = local_ip();
         let port = socket.local_addr()?.port();
         let mut paths = vec![];
-        let decoder = |efficient| {
-            if efficient {
-                Decoder::PowerEfficient
-            } else {
-                Decoder::Unknown
-            }
-        };
+        // Browser power hints do not establish decoder support. With equal
+        // decoder evidence lzc-rtc prefers HEVC, subject to SDP profile
+        // compatibility and a successful encoder probe on this host.
         // The offer can arrive before the first native probe. Wait off the
         // control task, with a deadline so a wedged driver cannot block input.
         let cache = &self.state.codec_capabilities;
@@ -177,7 +173,7 @@ impl Transport {
             paths.push(VideoPath {
                 codec: Codec::H264Main,
                 encoder: Encoder::Hardware,
-                decoder: decoder(hints[0]),
+                decoder: Decoder::Unknown,
             });
         }
         let mut baseline_exclusions = excluded.to_vec();
@@ -191,13 +187,15 @@ impl Transport {
                 } else {
                     Encoder::Software
                 },
-                decoder: decoder(hints[0]),
+                decoder: Decoder::Unknown,
             });
         }
         let mut hevc = None;
-        if offer.to_ascii_lowercase().contains("h265/90000") {
+        if !avc_only && offer.to_ascii_lowercase().contains("h265/90000") {
             let native = HardwareEncoders::discover();
-            for backend in EncoderBackend::HARDWARE {
+            let mut candidates = EncoderBackend::HARDWARE;
+            candidates.sort_by_key(|&backend| Some(backend) != preference.requested_backend());
+            for backend in candidates {
                 if !backend.supported_platform()
                     || excluded.contains(&backend)
                     || backend == EncoderBackend::Amf && cfg!(target_os = "linux")
@@ -209,7 +207,7 @@ impl Transport {
                     paths.push(VideoPath {
                         codec: Codec::H265,
                         encoder: Encoder::Hardware,
-                        decoder: decoder(hints[1]),
+                        decoder: Decoder::Unknown,
                     });
                     break;
                 }

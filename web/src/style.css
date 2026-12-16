@@ -255,6 +255,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .custom-select-trigger[data-open] > svg { transform: rotate(180deg); }
 .custom-select-options { --anchor-max-height: 320px; z-index: 50; display: flex; flex-direction: column; width: var(--button-width); max-width: calc(100vw - 24px); max-height: min(320px, calc(100dvh - 24px)); overflow: hidden; border: 0; border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); outline: none; transition: opacity 125ms var(--ease-out); }
 .custom-select-options[data-closed] { opacity: 0; }
+.custom-select-options[data-select="video-codec"] { min-width: min(184px, calc(100vw - 24px)); }
 .custom-select-list { display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 6px 12px 6px 6px; }
 .custom-select-option { display: flex; flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 8px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; line-height: 1.5; user-select: none; outline: none; overflow-wrap: anywhere; transition: background-color 125ms ease; }
 .custom-select-check { flex: none; visibility: hidden; }
