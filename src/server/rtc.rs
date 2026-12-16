@@ -102,12 +102,21 @@ impl Link {
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
     }
-    pub fn rate(&self, width: u32, height: u32, cap: u32) -> EncoderRate {
+    pub fn rate(&self, width: u32, height: u32, cap: u32, refine: bool) -> EncoderRate {
         let base = media_codec::default_bitrate_for_fps(width, height, cap);
         let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
+        // Hardware rate control divides the target by its fixed codec clock.
+        // After >=95 ms without a new capture, spend at most two frame slots
+        // on detail. Only the existing bounded refinements get this allowance.
+        // Keep RTP pacing and the bandwidth estimate unchanged.
+        let slots = if refine && cap >= 30 && budget >= 1_000_000 {
+            2
+        } else {
+            1
+        };
         EncoderRate {
             fps: cap,
-            bitrate_bps: base.min(budget),
+            bitrate_bps: base.min(budget * slots),
         }
     }
     pub fn submit(

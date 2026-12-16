@@ -1493,7 +1493,7 @@ async fn stream_connection(
                                 codec = None;
                             }
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
-                            let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps)} else {encoder_rate(width,height,encoder_fps,target)};
+                            let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps,refinement && selected_backend == Some(EncoderBackend::Vaapi))} else {encoder_rate(width,height,encoder_fps,target)};
                             if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
                             #[cfg(any(windows,target_os = "macos",target_os = "linux"))]
                             let encoded = if native_path && encoder.accepts_native() && let Some(pixels) = frame.native.clone() {
