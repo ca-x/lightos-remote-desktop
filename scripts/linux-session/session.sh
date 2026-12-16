@@ -277,7 +277,7 @@ PARENT_LABWC
         # It exports focused app IDs only; no physical desktop settings change.
         adapter="$runtime/gnome-data/gnome-shell/extensions/lightos-input@lightos"
         mkdir -p "$adapter" "$runtime/gnome-data/gnome-shell/modes"
-        python3 - "$payload/gnome-input" "$adapter" <<'PY_ADAPTER'
+        shell_major=$(python3 - "$payload/gnome-input" "$adapter" <<'PY_ADAPTER'
 import json,pathlib,re,shutil,subprocess,sys
 source=pathlib.Path(sys.argv[1]);target=pathlib.Path(sys.argv[2])
 version=subprocess.check_output(['/usr/bin/gnome-shell','--version'],text=True)
@@ -286,7 +286,9 @@ if not major:raise RuntimeError('Could not identify GNOME Shell version')
 major=int(major.group(1))
 shutil.copyfile(source/('extension.js' if major>=45 else 'legacy.js'),target/'extension.js')
 (target/'metadata.json').write_text(json.dumps({'uuid':'lightos-input@lightos','name':'LightOS input context','description':'Focused application identity for the private remote desktop session','shell-version':[str(major)],'session-modes':['user','lightos-remote']}))
+print(major)
 PY_ADAPTER
+        )
         cp "$payload/gnome-input/lightos-remote.json" "$runtime/gnome-data/gnome-shell/modes/lightos-remote.json"
         export XDG_DATA_DIRS="$runtime/gnome-data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
         shell_help=$(/usr/bin/gnome-shell --help 2>&1)
@@ -296,10 +298,14 @@ PY_ADAPTER
             exit 1
           fi
           nested=--devkit
-          # GNOME 49 replaced the nested output with a devkit-owned virtual
-          # monitor. Resizing its viewer/Weston no longer resizes that monitor.
-          # Keep the failure scoped to this versioned path, not all desktops.
-          export LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND=gnome-devkit
+          # GNOME 50's default resizable devkit monitor follows the private
+          # kiosk window. Verify the actual Mutter output after every change.
+          # Keep the older fixed monitor on its original compatibility path.
+          if [ "$shell_major" -ge 50 ] && [ "${LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND:-}" = weston ]; then
+            export LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND=gnome-devkit-weston
+          else
+            export LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND=gnome-devkit
+          fi
         else
           nested=--nested
         fi

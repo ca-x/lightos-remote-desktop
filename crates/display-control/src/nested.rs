@@ -44,14 +44,13 @@ impl NestedDisplay {
         }
     }
 
-    fn devkit(&self) -> bool {
-        self.environment
-            .get("LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND")
-            .map(String::as_str)
-            == Some("gnome-devkit")
-            || (self.environment.is_empty()
-                && std::env::var("LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND").as_deref()
-                    == Ok("gnome-devkit"))
+    fn parent_kind(&self) -> Option<String> {
+        const KEY: &str = "LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND";
+        if self.environment.is_empty() {
+            std::env::var(KEY).ok()
+        } else {
+            self.environment.get(KEY).cloned()
+        }
     }
 
     async fn query(&self) -> Result<Vec<DisplayOutput>> {
@@ -62,12 +61,14 @@ impl NestedDisplay {
     async fn apply(&self, name: Option<&str>, mode: DisplayMode, fps: u32) -> Result<DisplayMode> {
         let _operation = self.operation.lock().await;
         mode.validate()?;
+        let kind = self.parent_kind();
+        let devkit = kind.as_deref() == Some("gnome-devkit-weston");
         ensure!(
-            !self.devkit(),
-            "GNOME devkit monitor does not follow the nested parent; dynamic mode negotiation is not integrated"
+            kind.as_deref() != Some("gnome-devkit"),
+            "fixed GNOME devkit output"
         );
         ensure!(
-            mode.scale == 1.0,
+            devkit || mode.scale == 1.0,
             "nested desktop resizing currently requires scale 1"
         );
         ensure!((1..=120).contains(&fps), "invalid refresh rate");
@@ -84,26 +85,33 @@ impl NestedDisplay {
         if crate::output_matches(selected, mode) {
             return Ok(mode);
         }
+        let size_changed = (selected.width, selected.height) != (mode.width, mode.height);
         let selected = selected.name.clone();
-        command::run_with_environment(
-            &self.helper,
-            &[
-                mode.width.to_string(),
-                mode.height.to_string(),
-                fps.to_string(),
-            ],
-            &self.target,
-            &self.environment,
-        )
-        .await?;
+        if size_changed {
+            command::run_with_environment(
+                &self.helper,
+                &[
+                    mode.width.to_string(),
+                    mode.height.to_string(),
+                    fps.to_string(),
+                ],
+                &self.target,
+                &self.environment,
+            )
+            .await?;
+        }
         loop {
-            if self
-                .query()
-                .await?
-                .iter()
-                .any(|output| output.name == selected && crate::output_matches(output, mode))
-            {
+            let current = self.query().await?;
+            ensure!(current.len() == 1, "nested output layout changed");
+            let active = crate::select_output(&current, Some(&selected))?;
+            if crate::output_matches(active, mode) {
                 return Ok(mode);
+            }
+            // Resizing the outer window changes the PipeWire stream first.
+            // Wait for Mutter to advertise that exact mode before applying
+            // scale. This keeps a 2x desktop at its original logical size.
+            if devkit && (active.width, active.height) == (mode.width, mode.height) {
+                return self.primary.resize(Some(&selected), mode, fps).await;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
@@ -117,15 +125,17 @@ impl DisplayController for NestedDisplay {
 
     fn capabilities(&self) -> BoxFuture<'_, DisplayCapabilities> {
         Box::pin(async {
-            if self.devkit() {
-                return DisplayCapabilities::unavailable(
-                    "GNOME devkit monitor does not follow the nested parent; dynamic mode negotiation is not integrated",
-                );
+            let kind = self.parent_kind();
+            if kind.as_deref() == Some("gnome-devkit") {
+                return DisplayCapabilities::unavailable("fixed GNOME devkit output");
             }
             match tokio::time::timeout(Duration::from_secs(3), self.query()).await {
                 Ok(Ok(outputs))
                     if outputs.len() == 1 && self.helper.is_absolute() && self.helper.is_file() =>
                 {
+                    if kind.as_deref() == Some("gnome-devkit-weston") {
+                        return self.primary.capabilities().await;
+                    }
                     DisplayCapabilities {
                         resize: true,
                         resize_scale: false,

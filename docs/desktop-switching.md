@@ -47,12 +47,12 @@ and connections never install packages. The session-only mode skips container
 codec/driver preparation; it preserves an existing PulseAudio/PipeWire stack.
 An actual install requires explicit local authorization and elevated privileges.
 
-Existing X11 dynamic RandR and nested output controllers are reused, not replaced
-by the withdrawn prototype's fixed-resolution wrapper. **GNOME 49 devkit is a
-known compatibility gap:** resizing its outer Weston viewer does not change the
-actual virtual monitor. That specific path reports resize unavailable until
-proper mode negotiation is integrated; other owned paths retain their existing
-capabilities. This gap prevents release acceptance of the current PC adapter.
+Owned virtual sessions use X11 RandR or the selected nested display controller.
+GNOME 49 devkit remains fixed-size. With GNOME 50 or newer on a private Weston
+kiosk, the launcher selects the resizable devkit path. It verifies a single
+Mutter output, waits for the new pixel mode, and requests the desired scale
+through a temporary Mutter configuration. Physical sessions and older launchers
+keep their original permission and size limits.
 
 Browser disconnect/reconnect and switching retain the created desktop and
 applications while the host process runs. The adapter currently still owns its

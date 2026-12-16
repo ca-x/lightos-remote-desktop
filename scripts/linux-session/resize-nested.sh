@@ -7,7 +7,7 @@ case "$width:$height:$fps" in *[!0-9:]*|:*|*::*|*:) exit 1 ;; esac
 [ "$height" -ge 200 ] && [ "$height" -le 2160 ]
 kill -0 "${LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_PID:?}"
 case "${LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_KIND:?}" in
-  weston)
+  weston|gnome-devkit-weston)
     export DISPLAY=${LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_DISPLAY:?}
     export XAUTHORITY=${LIGHTOS_REMOTE_DESKTOP_RESIZE_PARENT_AUTHORITY:?}
     # The parent is the sole Weston window on this service's authenticated Xvfb.
