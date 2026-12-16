@@ -33,6 +33,11 @@ for target, triple in [("darwin-arm64", "aarch64-apple-darwin"), ("darwin-x64", 
     subprocess.run(["python3", str(args.source / "scripts/build-viewer-input.py"), "--target", target, "--output", str(binary.with_name("lightos-input-capture")), "--identity", args.identity], cwd=args.source, env=environment, check=True)
     shutil.move(str(binary.with_name("NOTICE.input.txt")), str(directory / "NOTICE.input.txt"))
     binary.chmod(0o755)
+    # Leave Cargo's host tools and proc macros intact. Strip local symbols
+    # only from the staged executable, before signing the complete app.
+    if subprocess.run(["codesign", "--display", binary], capture_output=True).returncode == 0:
+        subprocess.run(["codesign", "--remove-signature", binary], check=True)
+    subprocess.run(["xcrun", "strip", "-x", binary], check=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.lightos.remote-desktop", "CFBundleName": "Lazycat Remote", "CFBundleDisplayName": "懒猫远程", "CFBundleExecutable": "lightos-remoted", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": args.version, "CFBundleVersion": args.version, "LSMinimumSystemVersion": "13.0", "LSUIElement": True, "NSHighResolutionCapable": True}))
     subprocess.run(["codesign", "--force", "--sign", args.identity, "--options", "runtime", "--timestamp=none", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
