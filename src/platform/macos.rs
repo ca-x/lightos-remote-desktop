@@ -532,6 +532,17 @@ impl SCStreamDelegateTrait for CaptureDelegate {
     }
 }
 
+// ScreenCaptureKit timestamps the intended presentation. A callback can
+// arrive just before the next refresh (observed 5–8 ms on the lock screen).
+// Bound that lead to one 30 Hz refresh and never publish a future Instant.
+// Missing, distant or pre-stream timestamps still cannot seed a lock frame.
+fn sample_instant(observed: Instant, age: f64) -> Option<Instant> {
+    if !(-1.0 / 30.0..=60.0).contains(&age) {
+        return None;
+    }
+    observed.checked_sub(Duration::from_secs_f64(age.max(0.0)))
+}
+
 fn copy_frame(
     sample: &CMSampleBuffer,
     expected_size: (u32, u32),
@@ -556,11 +567,9 @@ fn copy_frame(
     let mut state = events.state.lock().unwrap_or_else(|e| e.into_inner());
     if state.error.is_none() {
         let mut frame = Frame::new(width, height, Arc::from([]));
+        let observed = Instant::now();
         let age = unsafe { media_codec::videotoolbox::lrd_capture_age(sample.as_ptr()) };
-        let captured_at = (0.0..=60.0)
-            .contains(&age)
-            .then(|| Instant::now().checked_sub(Duration::from_secs_f64(age)))
-            .flatten();
+        let captured_at = sample_instant(observed, age);
         if surface == NativeSurface::LockScreen && captured_at.is_none_or(|time| time < opened_at) {
             return Ok(());
         }
@@ -1200,6 +1209,21 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_sample_handles_next_refresh_without_reviving_stale_pixels() {
+        let opened = Instant::now();
+        let observed = opened + Duration::from_millis(35);
+        assert_eq!(sample_instant(observed, -0.006584458), Some(observed));
+        assert_eq!(sample_instant(observed, 0.0), Some(observed));
+        assert_eq!(
+            sample_instant(observed, 0.036),
+            Some(opened - Duration::from_millis(1))
+        );
+        for age in [-0.034, 60.1, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(sample_instant(observed, age), None);
+        }
+    }
+
     #[test]
     fn gui_session_requires_affirmative_unlocked_state() {
         for (quartz, console, expected) in [
