@@ -48,6 +48,7 @@ mod input_channel;
 mod rtc;
 #[cfg(all(test, target_os = "linux"))]
 mod scaling_tests;
+mod scene;
 mod virtual_desktop;
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
@@ -1140,6 +1141,7 @@ async fn stream_connection(
     let mut first_video_sent = false;
     let mut counts = (Instant::now(), 0u32, 0u32);
     let mut last_sample = None;
+    let mut activity = scene::Activity::default();
     let mut refine_deadline = None;
     let mut refinements = 0;
     let mut encode_samples = LatencySamples::default();
@@ -1161,6 +1163,7 @@ async fn stream_connection(
                 applied_rate = None;
                 applied_jpeg_quality = None;
                 last_sample = None;
+                activity = scene::Activity::default();
                 refine_deadline = None;
                 refinements = 0;
                 pacing_tx.send_modify(FrameScheduler::reset);
@@ -1283,6 +1286,13 @@ async fn stream_connection(
                         let flow = pacing.borrow();
                         if flow.sequenced() && flow.strategy() != SchedulingStrategy::QualityFirst { video_bounds } else { None }
                     };
+                    // A physical display may exceed the video worker's 4K
+                    // limits. Fit the original frame once, including in quality
+                    // mode, instead of rejecting every encoder for this session.
+                    let bounds = if (h264 || live) && source_size.0 >= 320 && source_size.1 >= 200 {
+                        let (w,h) = bounds.unwrap_or(source_size);
+                        Some((w.min(source_size.0).min(3840) & !1, h.min(source_size.1).min(2160) & !1))
+                    } else { bounds };
                     let (width, height) = fit_dimensions(source_size, bounds);
                     if !live {pacing_tx.send_modify(|flow| flow.begin_frame((width, height)));}
                     let target = pacing.borrow().target();
@@ -1298,7 +1308,8 @@ async fn stream_connection(
                         last_sample = Some(captured_at);
                         counts.1 = counts.1.saturating_add(1);
                         capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
-                        refinements = if moving && (h264 || live) { 2 } else if moving && target.quality_percent < 100 { 1 } else { 0 };
+                        activity.update(captured_at,source_size,&frame.pixels,moving);
+                        refinements = if h264 || live { activity.scene.refinements(moving) } else if moving && target.quality_percent < 100 { 1 } else { 0 };
                         refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(95));
                     } else if refinement {
                         refinements -= 1;
@@ -1370,7 +1381,8 @@ async fn stream_connection(
                                         discard_stale_frame!(frame_epoch);
                                     }
                                     if !encoded.data.is_empty() { counts.2=counts.2.saturating_add(1); }
-                                    if link.submit(encode_started,encoded.data,encoder_fps,(width,height),pacing.borrow().strategy()).is_err() {
+                                    let (limit, strategy) = { let flow = pacing.borrow(); (encoder_fps.min(flow.viewer_hz()), flow.strategy()) };
+                                    if link.submit(encode_started,encoded.data,limit,(width,height),strategy,activity.scene).is_err() {
                                         // An encoded reference frame was lost before transmission.
                                         encoder.take();
                                     }
@@ -1575,9 +1587,13 @@ async fn stream_connection(
                                 && value.get("type").and_then(|kind| kind.as_str()) == Some("ping")
                                 && let Some(id) = value.get("id").and_then(|id| id.as_u64())
                             {
+                                if let Some(hz @ (60 | 90 | 120)) = value.get("refresh_hz").and_then(|v| v.as_u64()) {
+                                    pacing_tx.send_modify(|flow| flow.set_viewer_hz(hz as u32));
+                                }
                                 let flow = pacing.borrow();
                                 let elapsed=counts.0.elapsed().as_secs_f64().max(0.001);
                                 let message = Message::Text(json!({"type":"pong","id":id,"video_metrics":{
+                                    "scene":activity.scene.label(),"fps_limit":flow.viewer_hz().min(state.config.fps),
                                     "source_fps":f64::from(counts.1)/elapsed,"encode_fps":f64::from(counts.2)/elapsed,
                                     "hardware":(h264||live) && selected_backend.is_some_and(|b| b.is_hardware()),
                                     "budget":rtc.as_ref().filter(|link| link.live).map(|link| link.budget),
@@ -1821,7 +1837,7 @@ async fn wait_for_video_frame<T>(
     refresh: bool,
     deadline: Option<Instant>,
 ) -> Result<(), watch::error::RecvError> {
-    if let Some(deadline) = deadline {
+    if let Some(deadline) = deadline.filter(|at| *at > Instant::now()) {
         tokio::time::sleep_until(deadline.into()).await;
     }
     if refresh {

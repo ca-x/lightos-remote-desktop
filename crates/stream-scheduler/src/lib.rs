@@ -57,6 +57,7 @@ pub struct FrameScheduler {
     window: usize,
     negotiated_window: Option<usize>,
     frame_interval: Duration,
+    viewer_hz: u32,
     dimensions: Option<(u32, u32)>,
     ack_samples: LatencySamples,
     qos: AdaptiveRate,
@@ -75,6 +76,7 @@ impl Default for FrameScheduler {
             window: 1,
             negotiated_window: None,
             frame_interval: Duration::from_secs_f64(1.0 / 30.0),
+            viewer_hz: 120,
             dimensions: None,
             ack_samples: LatencySamples::default(),
             qos: AdaptiveRate::new(30, SchedulingStrategy::Auto),
@@ -127,15 +129,27 @@ impl FrameScheduler {
     pub fn set_quality_scalable(&mut self, scalable: bool) {
         self.qos.set_quality_scalable(scalable);
     }
+    /// A measured display rate is only a ceiling. It cannot raise the
+    /// configured cap or reset the queue when a browser changes screens.
+    pub fn set_viewer_hz(&mut self, hz: u32) {
+        if matches!(hz, 60 | 90 | 120) {
+            self.viewer_hz = hz;
+        }
+    }
+    pub fn viewer_hz(&self) -> u32 {
+        self.viewer_hz
+    }
     pub fn target(&self) -> RateTarget {
-        if self.enabled && self.sequenced {
+        let mut target = if self.enabled && self.sequenced {
             self.qos.target()
         } else {
             RateTarget {
                 fps: (1.0 / self.frame_interval.as_secs_f64()).round() as u32,
                 quality_percent: 100,
             }
-        }
+        };
+        target.fps = target.fps.min(self.viewer_hz);
+        target
     }
     pub fn refresh_requested(&self) -> bool {
         self.refresh_requested

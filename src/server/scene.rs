@@ -1,0 +1,125 @@
+//! Estimate how much of a desktop changes without forcing a native surface
+//! through a CPU readback. Never retain full frames or inspect app names.
+use std::time::{Duration, Instant};
+
+const COLS: usize = 40;
+const ROWS: usize = 24;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Scene {
+    #[default]
+    Desktop,
+    Detail,
+    Scroll,
+    Motion,
+}
+
+impl Scene {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Detail => "detail",
+            Self::Scroll => "scroll",
+            Self::Motion => "motion",
+        }
+    }
+
+    pub fn bits_per_pixel(self) -> f64 {
+        match self {
+            Self::Desktop => 0.024,
+            Self::Detail => 0.032,
+            Self::Scroll => 0.020,
+            Self::Motion => 0.018,
+        }
+    }
+
+    pub fn refinements(self, moving: bool) -> u8 {
+        match (self, moving) {
+            (Self::Detail, false) => 1,
+            (_, false) => 0,
+            (Self::Motion, true) => 1,
+            _ => 2,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Activity {
+    pub scene: Scene,
+    last: Option<Instant>,
+    size: (u32, u32),
+    luma: Vec<u8>,
+    candidate: Scene,
+    votes: u8,
+}
+
+impl Activity {
+    pub fn update(&mut self, at: Instant, size: (u32, u32), rgba: &[u8], moving: bool) {
+        if self.size != size {
+            *self = Self {
+                size,
+                ..Self::default()
+            };
+        }
+        if self
+            .last
+            .is_some_and(|t| at.saturating_duration_since(t) < Duration::from_millis(90))
+        {
+            return;
+        }
+        self.last = Some(at);
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        if w < 4 || h < 4 || w.checked_mul(h).and_then(|p| p.checked_mul(4)) != Some(rgba.len()) {
+            // ScreenCaptureKit can deliver only a native pixel buffer.
+            self.vote(if moving {
+                Scene::Scroll
+            } else {
+                Scene::Desktop
+            });
+            return;
+        }
+        let first = self.luma.is_empty();
+        self.luma.resize(COLS * ROWS, 0);
+        let luminance = |offset: usize| {
+            let p = &rgba[offset..offset + 3];
+            ((u16::from(p[0]) + u16::from(p[1]) * 2 + u16::from(p[2])) >> 2) as u8
+        };
+        let (mut edges, mut changed) = (0, 0);
+        for row in 0..ROWS {
+            let y = (2 * row + 1) * (h - 2) / (2 * ROWS);
+            for col in 0..COLS {
+                let x = (2 * col + 1) * (w - 2) / (2 * COLS);
+                let offset = (y * w + x) * 4;
+                let value = luminance(offset);
+                let previous = std::mem::replace(&mut self.luma[row * COLS + col], value);
+                changed += usize::from(previous.abs_diff(value) > 12);
+                edges += usize::from(
+                    value.abs_diff(luminance(offset + 8)) > 48
+                        || value.abs_diff(luminance(offset + w * 8)) > 48,
+                );
+            }
+        }
+        let n = COLS * ROWS;
+        let next = if !first && moving && changed * 10 > n * 3 && edges * 12 < n {
+            Scene::Motion
+        } else if !first && moving && changed * 16 > n {
+            Scene::Scroll
+        } else if edges * 25 > n {
+            Scene::Detail
+        } else {
+            Scene::Desktop
+        };
+        self.vote(next);
+    }
+
+    fn vote(&mut self, next: Scene) {
+        if self.candidate != next {
+            self.candidate = next;
+            self.votes = 0;
+        }
+        self.votes = self.votes.saturating_add(1);
+        if self.votes >= 2 {
+            self.scene = next;
+        }
+    }
+}

@@ -117,6 +117,7 @@ impl Link {
         fps: u32,
         size: (u32, u32),
         strategy: SchedulingStrategy,
+        scene: scene::Scene,
     ) -> Result<(), ()> {
         // Keep the encoder clock stable. Only pace admission of raw frames.
         // The writable grant is still the authoritative RTP backpressure.
@@ -124,7 +125,7 @@ impl Link {
             SchedulingStrategy::QualityFirst => 0.045,
             SchedulingStrategy::Smooth => 0.018,
             SchedulingStrategy::LowLatency => 0.027,
-            SchedulingStrategy::Auto => 0.024,
+            SchedulingStrategy::Auto => scene.bits_per_pixel(),
         };
         let pixels = f64::from(size.0) * f64::from(size.1);
         let bits = (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(15_000.);
@@ -140,7 +141,17 @@ impl Link {
         } else if (self.cadence - target).abs() >= 0.5 {
             self.cadence += (target - self.cadence) * 0.2;
         }
-        self.deadline = at + Duration::from_secs_f64(1. / self.cadence);
+        self.cadence = self.cadence.min(ceiling);
+        let period = Duration::from_secs_f64(1. / self.cadence);
+        // Keep a stable cadence despite timer rounding. Never accumulate
+        // missed deadlines during idle periods, stalls or encoder pressure.
+        let drift = at.saturating_duration_since(self.deadline);
+        let base = if drift < period / 4 {
+            self.deadline.min(at)
+        } else {
+            at
+        };
+        self.deadline = base + period;
         // Skipping a raw frame for rate control preserves the reference chain.
         // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;

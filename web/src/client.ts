@@ -763,7 +763,37 @@ export function createClient(options: ClientOptions = {}) {
     setText("video-details", parts.join(" · ") + connectionDetails);
   }
 
+  // Sample short foreground bursts. A permanent animation loop would wake
+  // the browser on an otherwise idle desktop. Never raise the host's limit.
+  let viewerHz: number | undefined;
+  let cadenceFrame: number | null = null;
+  let lastCadence = -Infinity;
+  function sampleDisplayCadence() {
+    if (document.hidden || cadenceFrame !== null || !ready || destroyed) return;
+    lastCadence = performance.now();
+    let previous = 0, remaining = 30;
+    const samples: number[] = [];
+    const step = (time: number) => {
+      cadenceFrame = null;
+      if (destroyed || !ready || document.hidden) return;
+      const gap = time - previous;
+      if (previous > 0 && gap >= 3 && gap < 40) samples.push(gap);
+      previous = time;
+      if (--remaining) cadenceFrame = requestAnimationFrame(step);
+      else if (samples.length >= 12) {
+        // Ignore occasional missed paints during a high-load connection.
+        const period = samples.sort((a,b)=>a-b)[Math.floor(samples.length/4)];
+        viewerHz = period < 9.6 ? 120 : period < 13.7 ? 90 : 60;
+      }
+    };
+    cadenceFrame = requestAnimationFrame(step);
+  }
+
   function stopMetrics() {
+    if (cadenceFrame !== null) cancelAnimationFrame(cadenceFrame);
+    cadenceFrame = null;
+    lastCadence = -Infinity;
+    viewerHz = undefined;
     cancelTimer(metricsTimer);
     metricsTimer = null;
     pendingPing = null;
@@ -790,6 +820,7 @@ export function createClient(options: ClientOptions = {}) {
       return;
     }
     const fps = renderedFrames * 1000 / Math.max(1, now - metricsStarted);
+    if (now - lastCadence >= 15000 && (fps >= 5 || lastCadence === -Infinity)) sampleDisplayCadence();
     renderedFrames = 0;
     metricsStarted = now;
     const sorted = [...rttSamples].sort((first, second) => first - second);
@@ -842,7 +873,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!pendingPing && !document.hidden) {
       const id = ++pingSequence;
       pendingPing = { id, started: now };
-      if (!send({ type: "ping", id })) pendingPing = null;
+      if (!send({ type: "ping", id, ...(viewerHz ? { refresh_hz: viewerHz } : {}) })) pendingPing = null;
     }
     if (ready && !destroyed) metricsTimer = setTimeout(sampleMetrics, 1000);
   }
@@ -1580,7 +1611,9 @@ export function createClient(options: ClientOptions = {}) {
         const m=value.video_metrics;
         sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
         hostMetrics=typeof m.encode_fps==="number" && typeof m.source_fps==="number" ? "采样 "+m.source_fps.toFixed(1)+" · 编码 "+m.encode_fps.toFixed(1)+" FPS"+
-          (m.hardware===true?" · 硬编":" · 软编")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
+          (m.hardware===true?" · 硬编":" · 软编")+
+          (Number.isInteger(m.fps_limit)?" · 上限 "+m.fps_limit+" FPS":"")+
+          (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
       }
       if (rttSamples.length > 30) rttSamples.shift();
       pendingPing = null;

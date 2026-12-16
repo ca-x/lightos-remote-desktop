@@ -131,6 +131,7 @@ const zh: Record<keyof typeof en, string> = {
 const clientPairs: [string, string][] = [
   ["Clipboard image pasted.", "图片已粘贴到远程桌面。"],
   ["Show keyboard", "展开键盘"], ["Hide keyboard", "收起键盘"],
+  ["Scene desktop", "桌面"], ["Scene detail", "细节"], ["Scene motion", "动态画面"], ["Scene scroll", "滚动"],
   ["Desktop pixels", "桌面像素"], ["Display area", "显示区域"], ["Drawn", "绘制"],
   ["Display aspect mismatch, showing the full desktop", "屏幕比例不匹配，已完整等比显示"],
   ["Source below display pixel density", "桌面分辨率低于当前显示区域的像素需求"],
