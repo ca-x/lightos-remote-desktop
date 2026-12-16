@@ -307,6 +307,8 @@ impl Transport {
         let start = Instant::now();
         let (mut rtc, mut answer) = Session::accept(config, &offer, start)?;
         let mut last_video: Option<Instant> = None;
+        #[cfg(windows)]
+        let mut video_timer = crate::platform::windows::VideoTimer::default();
         let mut last_audio: Option<Instant> = None;
         let selected = rtc.negotiated();
         let h265 = selected.video.codec == Codec::H265;
@@ -364,6 +366,8 @@ impl Transport {
                     }
                     Output::BandwidthEstimate(bps) => self.event(Event::Rate(bps)).await?,
                     Output::Stats(s) => {
+                        #[cfg(windows)]
+                        video_timer.release_if_idle();
                         self.signal(
                             json!({"type":"rtc_stats","rtt_ms":s.rtt.map(|d|d.as_millis()),
                         "loss":s.loss_fraction,"bps":s.send_bps,"packets":s.video_packets,
@@ -395,6 +399,8 @@ impl Transport {
                 next=self.frames.recv(),if writable=>{
                     granted = false;
                     let Some((captured,data))=next else {break};
+                    #[cfg(windows)]
+                    video_timer.on_frame(data.len());
                     // Use the capture clock for live frames. An initial static
                     // screen or a repeated keyframe needs a fresh timestamp.
                     let now = Instant::now();

@@ -79,6 +79,48 @@ use crate::{
     backend::{BackendKind, Frame},
 };
 
+// RTP pacing deadlines are often just 1–2 ms apart. Request finer waits
+// only while the peer is actually sending video. Failure leaves the system
+// timer unchanged and the normal pacing/backpressure rules still apply.
+#[derive(Default)]
+pub(crate) struct VideoTimer(Option<std::time::Instant>);
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
+
+impl VideoTimer {
+    pub(crate) fn on_frame(&mut self, size: usize) {
+        // Small updates fit in a few packets. Keep a short grace period
+        // between bursts to avoid toggling the timer on every delta frame.
+        if size < 8192 {
+            self.release_if_idle();
+        } else if self.0.is_some() || unsafe { timeBeginPeriod(1) } == 0 {
+            self.0 = Some(std::time::Instant::now());
+        }
+    }
+
+    pub(crate) fn release_if_idle(&mut self) {
+        if self
+            .0
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(200))
+        {
+            *self = Self::default();
+        }
+    }
+}
+
+impl Drop for VideoTimer {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            // SAFETY: this guard owns one matching request for one millisecond.
+            unsafe { timeEndPeriod(1) };
+        }
+    }
+}
+
 pub fn provider() -> Arc<dyn NativePlatform> {
     if let Err(error) = process_dpi_ready() {
         tracing::warn!(%error, "Windows physical-pixel DPI setup failed");
