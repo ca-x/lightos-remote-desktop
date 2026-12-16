@@ -24,6 +24,7 @@
     updating: "正在更新", disabled: "已关闭", running: "运行中", starting: "启动中", locked: "已锁屏", temporarily_unavailable: "暂不可连接", permission_required: "待授权", error: "启动失败", offline: "离线",
     permissions: "请求设备权限", requesting: "等待设备确认", permissionApproved: "权限已批准", permissionUnapproved: "权限未批准", unlockedOnly: "仅在桌面解锁时可访问", container: "LightOS实例", instanceManagedFallback: "版本和状态由lightos管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
+    lockHelperUnavailable: "已授权，但 Windows 锁屏服务暂时不可用。请稍后重试，或在这台电脑上解锁。",
     lockAccessHelp: "如需在锁屏时访问，请点击“请求设备权限”，并在这台 Windows 电脑上确认。",
     lockAccessPending: "请在被控 Windows 电脑上查看“懒猫远程 · 锁屏访问”确认窗口。",
     lockAccessDeferred: "设备尚未收到锁屏授权请求。请确认懒猫客户端在线后重试。",
@@ -58,6 +59,7 @@
     updating: "Updating", disabled: "Disabled", running: "Running", starting: "Starting", locked: "Locked", temporarily_unavailable: "Temporarily unavailable", permission_required: "Needs permission", error: "Failed", offline: "Offline",
     permissions: "Request access", requesting: "Waiting for approval", permissionApproved: "Access approved", permissionUnapproved: "Access not approved", unlockedOnly: "Unlocked desktop only", container: "LightOS instance", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
+    lockHelperUnavailable: "Access is approved, but the Windows lock screen is unavailable. Retry shortly or unlock the PC locally.",
     lockAccessHelp: "To enable access while locked, select Request access and confirm on the Windows computer.",
     lockAccessPending: "Check the Windows computer for the Lazycat Remote lock-screen access dialog.",
     lockAccessDeferred: "The administrator request was not confirmed. Try again and check the controlled Windows computer's own screen.",
@@ -446,13 +448,16 @@
     const permissionApproved = permissions.screen === "granted" && permissions.input === "granted";
     const windowsWithoutHelper = icon === "windows" && item.installed && permissions.lock_screen_authorized === false;
     const lockAuthorizationMissing = windowsWithoutHelper && permissions.lock_screen_setup_required !== false;
-    const waitForUnlock = windowsWithoutHelper && permissions.lock_screen_setup_required === false && permissions.reason_code === "session_locked";
+    const lockHelperUnavailable = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
+      permissions.reason_code === "session_locked" && permissions.can_start === false;
+    const waitForUnlock = lockHelperUnavailable ||
+      windowsWithoutHelper && permissions.lock_screen_setup_required === false && permissions.reason_code === "session_locked";
     const unlockedOnly = lockAuthorizationMissing && (permissionApproved || permissions.reason_code === "session_locked");
     if (!lockAuthorizationMissing || permissions.requesting) card.lockRequestFeedback = "";
     else if (Object.hasOwn(copy.lockRequestResults, permissions.lock_screen_request_result)) {
       card.lockRequestFeedback = copy.lockRequestResults[permissions.lock_screen_request_result];
     }
-    const windowsPermissionMessage = lockAuthorizationMissing
+    const windowsPermissionMessage = waitForUnlock ? (lockHelperUnavailable ? copy.lockHelperUnavailable : copy.physicalLocked) : lockAuthorizationMissing
       ? permissions.requesting ? copy.lockAccessPending : card.lockRequestFeedback || copy.lockAccessHelp
       : "";
     if (card.actionError === copy.lockAccessDeferred && !lockAuthorizationMissing) card.actionError = "";
@@ -461,7 +466,7 @@
     const state = item.status || (item.ready ? "running" : "disabled");
     const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
     const requestOnConnect = canAskMac(item) && item.access_enabled && !permissions.requesting;
-    const canConnect = !item.current_device && item.online !== false && !active && !stopping && !stopPending && !processing &&
+    const canConnect = !item.current_device && item.online !== false && !lockHelperUnavailable && !active && !stopping && !stopPending && !processing &&
       (requestOnConnect || canEnter && (!mac || permissionApproved)) && !(deferred && permissions.requesting);
     let badge = state;
     if (pending?.action === "start") badge = "starting";
@@ -553,7 +558,7 @@
     if (macHint || lockAuthorizationMissing) p.request.setAttribute("aria-describedby", p.error.id);
     else p.request.removeAttribute("aria-describedby");
     const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeMessage, clientUpdateRequired ? copy.client_update_required : "",
-      macHint ? macPermissionsHelp(item) : "", waitForUnlock ? copy.physicalLocked : card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,
+      macHint ? macPermissionsHelp(item) : "", card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,
       unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
     if (p.error.textContent !== message) p.error.textContent = message;
     p.error.hidden = !message;

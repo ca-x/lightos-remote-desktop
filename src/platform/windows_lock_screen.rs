@@ -776,6 +776,24 @@ fn pipe_name(session: u32) -> String {
     format!(r"\\.\pipe\LightOSRemoteDesktopLockScreen-{session}")
 }
 
+/// The SCM supervisor can remain active even when its per-session worker
+/// never started. Check availability without opening a client, waking the
+/// monitor, or exchanging input. This is not an authorization check.
+pub(in crate::platform) fn endpoint_present() -> bool {
+    use windows::Win32::{
+        Foundation::{ERROR_SEM_TIMEOUT, GetLastError},
+        System::Pipes::WaitNamedPipeW,
+    };
+    let Ok(session) = current_session_id() else {
+        return false;
+    };
+    let name = wide(OsStr::new(&pipe_name(session)));
+    // The worker serves one exchange at a time. Busy is not missing.
+    unsafe {
+        WaitNamedPipeW(PCWSTR(name.as_ptr()), 1).as_bool() || GetLastError() == ERROR_SEM_TIMEOUT
+    }
+}
+
 fn desktop_is_winlogon(handle: HANDLE) -> bool {
     let mut name = [0u16; 32];
     let result = unsafe {

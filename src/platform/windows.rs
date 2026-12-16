@@ -194,6 +194,12 @@ fn desktop_permission_report(request: bool) -> Result<super::permissions::Permis
         ));
     }
     if locked_console_session() && lock_screen::authorized() {
+        if !lock_screen::endpoint_present() {
+            return Ok(super::permissions::PermissionReport::unavailable(
+                "Windows 锁屏服务尚未就绪，请稍后重试或在本机解锁".into(),
+                "session_locked",
+            ));
+        }
         return Ok(super::permissions::PermissionReport::windows(
             permissions,
             "none",
@@ -394,7 +400,19 @@ impl NativePlatform for WindowsPlatform {
     }
 
     fn wake_lock_display(&self) -> Result<()> {
-        lock_screen::wake_display()
+        // A connection racing the lock transition can precede worker startup.
+        // Cover one supervisor retry. Never buffer credentials or desktop input.
+        let deadline = std::time::Instant::now() + Duration::from_millis(2600);
+        while !lock_screen::endpoint_present() {
+            ensure!(
+                std::time::Instant::now() < deadline
+                    && locked_console_session()
+                    && lock_screen::authorized(),
+                "Windows 锁屏服务尚未就绪，请稍后重试或在本机解锁"
+            );
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        lock_screen::wake_display().context("Windows 锁屏界面暂时不可用")
     }
 
     fn displays(&self) -> Result<Vec<DisplayOutput>> {
