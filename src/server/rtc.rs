@@ -34,6 +34,7 @@ pub(super) struct Link {
     pub budget: u64,
     cadence: f64,
     cost_ms: f64,
+    recent_bits: Option<((u32, u32), scene::Scene, f64)>,
     pub metadata: Option<(u32, u32, bool)>,
     video: mpsc::Sender<(Instant, Vec<u8>)>,
     audio: watch::Sender<bool>,
@@ -97,6 +98,7 @@ impl Link {
             budget: 4_000_000,
             cadence: 0.,
             cost_ms: 0.,
+            recent_bits: None,
             metadata: None,
             video,
             audio,
@@ -157,7 +159,30 @@ impl Link {
             SchedulingStrategy::Auto => scene.bits_per_pixel(),
         };
         let pixels = f64::from(size.0) * f64::from(size.1);
-        let bits = (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(15_000.);
+        let nominal = (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(15_000.);
+        // A scrolling region can compress to much less than a full screen.
+        // Ease the pixel-based admission limit only on sustained motion.
+        // Never raise the encoder budget or bypass the sender's writable grant.
+        let mut bits = nominal;
+        if strategy == SchedulingStrategy::Auto
+            && matches!(scene, scene::Scene::Motion | scene::Scene::Scroll)
+            && !self.refresh
+            && !data.is_empty()
+            && at.saturating_duration_since(self.deadline) < Duration::from_millis(100)
+        {
+            let previous = self
+                .recent_bits
+                .filter(|(s, kind, _)| *s == size && *kind == scene)
+                .map_or(nominal, |(_, _, estimate)| estimate);
+            // Reserve room for headers and variation between frames. Fall
+            // back to the conservative estimate faster than we ease it.
+            let sample = (data.len() as f64 * 8.0 * 1.15).clamp(15_000., nominal);
+            let gain = if sample > previous { 0.5 } else { 0.125 };
+            bits = previous + (sample - previous) * gain;
+            self.recent_bits = Some((size, scene, bits));
+        } else {
+            self.recent_bits = None;
+        }
         let network = self.budget.saturating_sub(96_000) as f64 * 0.9 / bits;
         self.cost_ms = self.cost_ms * 0.85 + at.elapsed().as_secs_f64() * 150.;
         let ceiling = f64::from(fps.max(1));
