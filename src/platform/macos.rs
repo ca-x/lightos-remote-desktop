@@ -744,7 +744,7 @@ pub(super) fn pasteboard_attachment() -> Option<Vec<u8>> {
 
 #[derive(Default)]
 struct AudioState {
-    packets: VecDeque<Vec<u8>>,
+    packets: VecDeque<(Vec<u8>, Option<Instant>)>,
     error: Option<String>,
 }
 #[derive(Default)]
@@ -800,6 +800,12 @@ fn audio_stream(events: Arc<AudioEvents>) -> Result<SCStream> {
                 events.fail("GUI session locked or screen permission revoked".into());
                 return;
             }
+            // SCK can deliver several audio buffers together. Keep their
+            // original sample clocks through the worker queue, like video.
+            let observed = Instant::now();
+            let age = unsafe { media_codec::videotoolbox::lrd_capture_age(sample.as_ptr()) };
+            let first_sample = sample_instant(observed, age)
+                .filter(|at| observed.duration_since(*at) < Duration::from_millis(250));
             match copy_audio(&sample) {
                 Ok(Some(pcm)) => {
                     let mut state = events.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -807,7 +813,7 @@ fn audio_stream(events: Arc<AudioEvents>) -> Result<SCStream> {
                         if state.packets.len() == 8 {
                             state.packets.pop_front();
                         }
-                        state.packets.push_back(pcm);
+                        state.packets.push_back((pcm, first_sample));
                         events.ready.notify_one();
                     }
                 }
@@ -985,8 +991,10 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
             if stop.load(Ordering::Acquire) || !audio_allowed()? {
                 break;
             }
-            if let Some(packet) = packet {
-                writer.push(&packet)?;
+            match packet {
+                Some((pcm, Some(first))) => writer.push_timed(&pcm, first)?,
+                Some((pcm, None)) => writer.push(&pcm)?,
+                None => {}
             }
         }
         Ok(())

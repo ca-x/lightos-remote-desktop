@@ -320,6 +320,14 @@ impl PcmWriter {
     pub fn push(&mut self, pcm: &[u8]) -> Result<()> {
         self.packetizer.push(pcm, &self.packets)
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn push_timed(&mut self, pcm: &[u8], first_sample: Instant) -> Result<()> {
+        // Native input is validated as 48 kHz stereo float32 before enqueue.
+        // Timestamp by sample position even if a packet spans two callbacks.
+        let end = first_sample + Duration::from_secs_f64(pcm.len() as f64 / (48_000.0 * 8.0));
+        self.packetizer.push_ending_at(pcm, &self.packets, end)
+    }
 }
 
 struct Packetizer {
@@ -354,13 +362,21 @@ impl Packetizer {
         Self::with_format(AudioFormat::Pcm).unwrap()
     }
 
-    fn push(&mut self, mut data: &[u8], packets: &PacketQueue) -> Result<()> {
+    fn push(&mut self, data: &[u8], packets: &PacketQueue) -> Result<()> {
+        self.push_ending_at(data, packets, Instant::now())
+    }
+
+    fn push_ending_at(
+        &mut self,
+        mut data: &[u8],
+        packets: &PacketQueue,
+        end: Instant,
+    ) -> Result<()> {
         let packet_bytes = if self.encoder.is_some() {
             PACKET_BYTES * 2
         } else {
             PACKET_BYTES
         };
-        let received = Instant::now();
         while !data.is_empty() {
             let length = (packet_bytes - self.pending.len()).min(data.len());
             self.pending.extend_from_slice(&data[..length]);
@@ -370,7 +386,7 @@ impl Packetizer {
                 // the packet and any later samples delivered in this callback.
                 let age =
                     Duration::from_secs_f64((packet_bytes + data.len()) as f64 / (48000.0 * 8.0));
-                let captured_at = received.checked_sub(age).unwrap_or(received);
+                let captured_at = end.checked_sub(age).unwrap_or(end);
                 if let Some(encoder) = self.encoder.as_mut() {
                     for (sample, bytes) in
                         self.samples.iter_mut().zip(self.pending.as_chunks::<4>().0)
