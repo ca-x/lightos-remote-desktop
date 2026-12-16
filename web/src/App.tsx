@@ -167,6 +167,7 @@ function Workspace({opening}: AppProps) {
     else return false;
     return true;
   };
+  const settingsVisible = settingsOpen || (showDeck && panel === "settings" && !editor);
   const displayFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
@@ -405,12 +406,12 @@ function Workspace({opening}: AppProps) {
       shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
       setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
       haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
-      <DockSettings meterVisible={showDeck && panel === "settings" && !editor} controls={controls} view={view} status={status} mode={modePicker}
+      {showDeck && <DockSettings meterVisible={settingsVisible} controls={controls} view={view} status={status} mode={modePicker}
         inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
         display={displayFields.dock} preferences={preferences.dock} about={about.dock}
         setRemoteInput={mobile ? undefined : enabled => lifecycle.current?.setRemoteInput(enabled)}
-        utility={showUtility} choose={choose} invoke={invoke}/>
+        utility={showUtility} choose={choose} invoke={invoke}/>}
     </ControlDock>
     <aside id="tools" className={open ? "is-open" : ""} data-edge={edge} aria-label={t("title")}>
       <div className="tool-shell">
@@ -509,7 +510,7 @@ function Workspace({opening}: AppProps) {
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
       <Button id="connection" /><Button id="takeover-connection" />
-      <section id="desktop-controls"><Select id="desktop-source" /><div id="monitor-controls"><Select id="monitor-source" /></div><p id="desktop-status" /></section>
+      <section id="desktop-controls"><select id="desktop-source" /><div id="monitor-controls"><select id="monitor-source" /></div><p id="desktop-status" /></section>
     </div>
     <Dialog open={takeoverOpen} onClose={() => setTakeoverOpen(false)} className="settings-shell is-open">
       <DialogBackdrop className="settings-backdrop" />
@@ -530,7 +531,7 @@ function Workspace({opening}: AppProps) {
             <Button id="keyboard-capture" hidden={mobile} onClick={() => setUtility(null)} type="button" aria-pressed="false" disabled={!controls.ready} />
             <p id="keyboard-state" hidden={mobile} />{!mobile && <p>{t("keyboardHelp")}</p>}
             <fieldset id="shortcut-modifiers"><legend>{t("chord")}</legend><label><input id="shortcut-ctrl" type="checkbox" /> Ctrl</label><label><input id="shortcut-alt" type="checkbox" /> Alt</label><label><input id="shortcut-shift" type="checkbox" /> Shift</label><label><input id="shortcut-super" type="checkbox" /> Super</label></fieldset>
-            <Field><Label htmlFor="shortcut-key-trigger">{t("mainKey")}</Label><Select id="shortcut-key" aria-label={t("mainKey")} /></Field>
+            <Field><Label htmlFor="shortcut-key-trigger">{t("mainKey")}</Label><Select active={utility === "keyboard"} id="shortcut-key" aria-label={t("mainKey")} /></Field>
             <Button id="send-shortcut" type="button" disabled={!controls.ready}>{t("sendChord")}</Button>
           </section>
           <section id="clipboard-section" hidden={utility !== "clipboard"} className="settings-section">
@@ -577,26 +578,26 @@ function Workspace({opening}: AppProps) {
         </section>
         <section id="stream-section" className="settings-section"><h3>{t("streamSettings")}</h3>
           <Field className="preference-field"><Label htmlFor="video-codec-trigger">{t("videoCodec")}</Label>
-            <Select id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
+            <Select active={settingsVisible} id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
               <option value="auto">{t("autoCodec")}</option>
               <option value="h265">H.265</option>
               <option value="h264">H.264</option>
               <option value="jpeg">JPEG</option>
             </Select>
           </Field>
-          <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
+          <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select active={settingsVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
           <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
-          <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>
+          <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>
           {!showDeck && <p>{t("streamHelp")}</p>}
         </section>
     </>)}
     {preferences.render(<>
         <section id="preferences-section" className="settings-section">{showDeck && <h3>{t("preferences")}</h3>}
-          <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
-          <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
+          <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select active={settingsVisible} id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
+          <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select active={settingsVisible} id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
           {view.macCursor && <Field className="preference-field">
             <Label htmlFor="mac-cursor-trigger">{t("macCursor")}</Label>
-            <Select id="mac-cursor" aria-label={t("macCursor")} value={view.macCursor}
+            <Select active={settingsVisible} id="mac-cursor" aria-label={t("macCursor")} value={view.macCursor}
               onChange={event => lifecycle.current?.setMacCursor(event.target.value === "always" ? "always" : "system")}>
               <option value="always">{t("cursorAlways")}</option>
               <option value="system">{t("system")}</option>
@@ -611,7 +612,7 @@ function Workspace({opening}: AppProps) {
         }}>
           <Field className="preference-field">
             <Label htmlFor="screen-control-trigger">{t("screenControlMode")}</Label>
-            <Select id="screen-control" aria-label={t("screenControlMode")} value={screenControl} onChange={(event) => {
+            <Select active={settingsVisible} id="screen-control" aria-label={t("screenControlMode")} value={screenControl} onChange={(event) => {
               const value = event.target.value as ScreenControlMode;
               savePreference(screenControlKey, value);
               setScreenControl(value);

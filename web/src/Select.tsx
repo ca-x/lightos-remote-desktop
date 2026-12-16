@@ -7,11 +7,14 @@ type Option = { value: string; label: string; disabled: boolean; hidden: boolean
 type Snapshot = { value: string; disabled: boolean; options: Option[] };
 
 /** Keep the native value contract used by the client, without showing its picker. */
-export function Select({ id, children, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { id: string }) {
+export function Select({ id, children, active = true, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { id: string; active?: boolean }) {
   const native = useRef<HTMLSelectElement>(null);
   const sync = useRef(() => {});
   const [snapshot, setSnapshot] = useState<Snapshot>({ value: "", disabled: !!props.disabled, options: [] });
+  // Keep the native element and its client listeners alive. Re-read the live
+  // options before the panel paints, including changes made while it was hidden.
   useLayoutEffect(() => {
+    if (!active) return;
     const node = native.current!;
     const read = () => {
       const options = Array.from(node.options, option => ({ value: option.value, label: option.label, disabled: option.disabled, hidden: Boolean(option.hidden), title: option.title }));
@@ -24,13 +27,13 @@ export function Select({ id, children, ...props }: SelectHTMLAttributes<HTMLSele
     node.addEventListener("change", read);
     read();
     return () => { sync.current = () => {}; observer.disconnect(); node.removeEventListener("change", read); };
-  }, []);
+  }, [active]);
   // The client also assigns values directly before publishing its control snapshot.
   useLayoutEffect(() => { sync.current(); });
   const selected = snapshot.options.find(option => option.value === snapshot.value);
   return <div className="custom-select">
     <select {...props} id={id} ref={native} hidden aria-hidden="true" aria-label={undefined} aria-labelledby={undefined} tabIndex={-1}>{children}</select>
-    <Listbox value={snapshot.value} disabled={props.disabled ?? snapshot.disabled} onChange={(value: string) => {
+    {active && <Listbox value={snapshot.value} disabled={props.disabled ?? snapshot.disabled} onChange={(value: string) => {
       const node = native.current!;
       if (node.disabled) return;
       node.value = value;
@@ -47,6 +50,6 @@ export function Select({ id, children, ...props }: SelectHTMLAttributes<HTMLSele
           </ListboxOption>)}
         </ScrollArea>
       </ListboxOptions>
-    </Listbox>
+    </Listbox>}
   </div>;
 }
