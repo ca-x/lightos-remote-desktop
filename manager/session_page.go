@@ -33,7 +33,7 @@ func decorateDesktopPage(response *http.Response, user, name string, preview, ma
 		// and unrelated session data must never enter the page.
 		prefs, _ := readPreferences(user)
 		initial, _ := json.Marshal(prefs)
-		extra := `<meta name="lazycat-controls" content="` + html.EscapeString(string(initial)) + `">`
+		extra := `<script src="/ios-close-button.js"></script><meta name="lazycat-controls" content="` + html.EscapeString(string(initial)) + `">`
 		if name = strings.TrimSpace(name); name != "" && !strings.Contains(text, "data-lightos-remote-desktop-title") {
 			title := html.EscapeString(name)
 			if current := desktopTitle.FindStringSubmatchIndex(text[:index]); current != nil {

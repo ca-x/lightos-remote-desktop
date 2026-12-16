@@ -23,9 +23,5 @@
       try { localStorage.setItem("lazycat-remote.theme", choice); } catch {}
       apply();
     });
-    if (bridge?.SetCloseBtnShowStatus?.postMessage) {
-      root.classList.add("native-close-visible");
-      bridge.SetCloseBtnShowStatus.postMessage({ params: [true] });
-    }
   });
 })();

@@ -1,6 +1,6 @@
 # 懒猫远程
 
-独立 LPK 的显示名称为“懒猫远程”，包 ID 保持 `cloud.lazycat.lightos.remote-desktop`，可直接覆盖升级。管理页使用新的黑白灰矢量图标和设备卡片，支持明暗主题。沿用管理页面的 `lzcapp-navigation-bar-scheme=hidden`、自主管理暗色主题和 `--lzc-safe-area-*` 约定，尊重宿主状态栏与关闭按钮的占位。
+独立 LPK 的显示名称为“懒猫远程”，包 ID 保持 `cloud.lazycat.lightos.remote-desktop`，可直接覆盖升级。管理页使用新的黑白灰矢量图标和设备卡片，支持明暗主题。沿用管理页面的 `lzcapp-navigation-bar-scheme=hidden`、自主管理暗色主题和 `--lzc-safe-area-*` 约定，尊重宿主状态栏与关闭按钮的占位。iOS 客户端进入远程桌面时隐藏右上角小程序关闭按钮。需要关闭小程序时，点房屋图标回到管理页，再点顶部的关闭按钮。
 
 ## 物理机控制
 

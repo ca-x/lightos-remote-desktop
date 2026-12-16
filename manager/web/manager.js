@@ -721,6 +721,7 @@
     if (target.runtime_version) meta("lightos-version",target.runtime_version);
     if (target.managed) meta("lazycat-managed-desktop",target.ready ? "true" : "launch");
     history.pushState(null,"",target.url);
+    window.syncRemoteCloseButton?.();
     window.addEventListener("popstate",()=>location.reload(),{once:true});
     const style = document.createElement("link");
     style.rel = "stylesheet";
