@@ -116,6 +116,8 @@ fn handle(
                 codec: encoded.codec,
             })
         }
+        #[cfg(windows)]
+        Request::InitShared { .. } => anyhow::bail!("native-only shared frame"),
         Request::ProbeDevice { .. } | Request::InitDevice { .. } => {
             unreachable!("device request normalized")
         }

@@ -10,6 +10,9 @@ pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod shared_frame;
 
+#[cfg(windows)]
+pub(crate) mod windows_frame;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EncoderDevice {
     Vaapi(PathBuf),
@@ -61,6 +64,14 @@ pub enum RequestPayload<P> {
     InitDevice {
         device: EncoderDevice,
         settings: EncoderSettings,
+    },
+    // Appended to v1. Only the Windows native child of this same executable
+    // can be offered a duplicated handle. External workers keep the old init.
+    #[cfg(windows)]
+    InitShared {
+        backend: EncoderBackend,
+        settings: EncoderSettings,
+        handle: u64,
     },
 }
 pub type Request = RequestPayload<Vec<u8>>;

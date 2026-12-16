@@ -272,7 +272,12 @@ impl HardwareEncoders {
             return worker.create_compat(backend, settings);
         }
         #[cfg(target_os = "linux")]
-        return crate::native::open(backend, settings, hevc, self.devices.device(backend)?);
+        return Ok(crate::native::open(
+            backend,
+            settings,
+            hevc,
+            self.devices.device(backend)?,
+        )?);
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         bail!("no native encoder on this platform")
     }
@@ -345,6 +350,8 @@ fn file_signature(path: &Path, read_contents: bool) -> Option<String> {
 struct Worker {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     shared: Option<wire::shared_frame::SharedFrame>,
+    #[cfg(windows)]
+    shared: Option<wire::windows_frame::Writer>,
     child: Child,
     input: FramedWrite<ChildStdin, LengthDelimitedCodec>,
     output: FramedRead<ChildStdout, LengthDelimitedCodec>,
@@ -417,6 +424,8 @@ impl Worker {
         Ok(Self {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             shared,
+            #[cfg(windows)]
+            shared: None,
             child,
             input,
             output,
@@ -434,7 +443,7 @@ impl Worker {
         }
         self.poisoned = true;
         let result = timeout(deadline, async {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             let request = match request {
                 Request::Frame { pixels, rate } if self.shared.is_some() => {
                     self.shared.as_mut().unwrap().write(pixels)?;
@@ -501,6 +510,21 @@ impl VideoEncoder for HardwareEncoder {
                         settings: self.settings,
                     },
                 };
+                #[cfg(windows)]
+                let request = if self.factory.native_worker.is_some()
+                    && self.device.is_none()
+                    && let Ok((view, handle)) =
+                        wire::windows_frame::Writer::new(&worker.child, frame_size)
+                {
+                    worker.shared = Some(view);
+                    Request::InitShared {
+                        backend: self.backend,
+                        settings: self.settings,
+                        handle,
+                    }
+                } else {
+                    request
+                };
                 let reply = worker
                     .exchange(request, self.factory.deadlines.init)
                     .await?;
@@ -508,7 +532,7 @@ impl VideoEncoder for HardwareEncoder {
                     matches!(reply, Reply::Ready | Reply::ReadySharedFrame),
                     "invalid codec initialization response"
                 );
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 if matches!(reply, Reply::ReadySharedFrame) {
                     ensure!(
                         worker.shared.is_some(),
@@ -519,7 +543,7 @@ impl VideoEncoder for HardwareEncoder {
                     // sending complete pixels over the compatible v1 protocol.
                     worker.shared = None;
                 }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 ensure!(
                     matches!(reply, Reply::Ready),
                     "unexpected shared-frame acknowledgement"

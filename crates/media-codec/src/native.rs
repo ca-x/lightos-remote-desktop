@@ -12,13 +12,28 @@ mod mf;
 mod nv12;
 use nv12::convert;
 
+enum Pixels {
+    Owned(Arc<[u8]>),
+    #[cfg(windows)]
+    Shared(Arc<worker_protocol::windows_frame::Reader>),
+}
+impl std::ops::Deref for Pixels {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(data) => data,
+            #[cfg(windows)]
+            Self::Shared(frame) => frame.pixels(),
+        }
+    }
+}
 struct Request {
     force_key: bool,
-    rgba: Arc<[u8]>,
+    rgba: Pixels,
     rate: EncoderRate,
     reply: oneshot::Sender<Result<EncodedFrame>>,
 }
-struct Native {
+pub(crate) struct Native {
     force_key: bool,
     queue: mpsc::SyncSender<Request>,
     settings: EncoderSettings,
@@ -26,12 +41,12 @@ struct Native {
 }
 type Driver = Box<dyn FnMut(&[u8], u32, bool) -> Result<Vec<u8>>>;
 
-pub fn open(
+pub(crate) fn open(
     backend: EncoderBackend,
     settings: EncoderSettings,
     hevc: bool,
     device: Option<EncoderDevice>,
-) -> Result<Box<dyn VideoEncoder>> {
+) -> Result<Box<Native>> {
     let (tx, rx) = mpsc::sync_channel::<Request>(1);
     let EncoderSettings {
         width, height, fps, ..
@@ -128,29 +143,33 @@ impl VideoEncoder for Native {
         Ok(())
     }
     fn encode(&mut self, rgba: Arc<[u8]>) -> BoxFuture<'_, Result<EncodedFrame>> {
-        Box::pin(async move {
-            ensure!(
-                rgba.len() == (self.settings.width * self.settings.height * 4) as usize,
-                "invalid RGBA length"
-            );
-            let (reply, result) = oneshot::channel();
-            if self
-                .queue
-                .try_send(Request {
-                    force_key: std::mem::take(&mut self.force_key),
-                    rgba,
-                    rate: self.rate,
-                    reply,
-                })
-                .is_err()
-            {
-                bail!("encoder unavailable")
-            }
-            tokio::time::timeout(Duration::from_secs(5), result)
-                .await
-                .context("GPU frame timeout")?
-                .context("driver exited")?
-        })
+        Box::pin(self.encode_input(Pixels::Owned(rgba)))
+    }
+}
+
+impl Native {
+    async fn encode_input(&mut self, rgba: Pixels) -> Result<EncodedFrame> {
+        ensure!(
+            rgba.len() == (self.settings.width * self.settings.height * 4) as usize,
+            "invalid RGBA length"
+        );
+        let (reply, result) = oneshot::channel();
+        if self
+            .queue
+            .try_send(Request {
+                force_key: std::mem::take(&mut self.force_key),
+                rgba,
+                rate: self.rate,
+                reply,
+            })
+            .is_err()
+        {
+            bail!("encoder unavailable")
+        }
+        tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .context("GPU frame timeout")?
+            .context("driver exited")?
     }
 }
 
@@ -161,7 +180,8 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let mut scratch = Vec::new();
-    let mut encoder: Option<Box<dyn VideoEncoder>> = None;
+    let mut encoder: Option<Box<Native>> = None;
+    let mut shared = None;
     loop {
         let mut len = [0; 4];
         if input.read(&mut len[..1])? == 0 {
@@ -179,10 +199,34 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
                     encoder = Some(open(backend, settings, hevc, None)?);
                     Ok(Reply::Ready)
                 }
+                RequestRef::InitShared {
+                    backend,
+                    settings,
+                    handle,
+                } if encoder.is_none() => {
+                    wire::validate_settings(settings)?;
+                    let len = settings.width as usize * settings.height as usize * 4;
+                    encoder = Some(open(backend, settings, hevc, None)?);
+                    shared = wire::windows_frame::Reader::open(handle, len)
+                        .ok()
+                        .map(Arc::new);
+                    Ok(if shared.is_some() {
+                        Reply::ReadySharedFrame
+                    } else {
+                        Reply::Ready
+                    })
+                }
                 RequestRef::Frame { pixels, rate } => {
                     let encoder = encoder.as_mut().context("missing encoder")?;
                     encoder.set_rate(rate)?;
-                    let frame = encoder.encode(pixels.into()).await?;
+                    let rgba = if let Some(view) = &shared {
+                        ensure!(pixels.is_empty(), "unexpected inline shared frame");
+                        Pixels::Shared(view.clone())
+                    } else {
+                        worker_protocol::validate_pixels(encoder.settings, pixels)?;
+                        Pixels::Owned(pixels.into())
+                    };
+                    let frame = encoder.encode_input(rgba).await?;
                     Ok(Reply::Frame {
                         data: frame.data,
                         key: frame.key,
