@@ -25,6 +25,8 @@ pub(crate) mod mutter;
 #[cfg(target_os = "linux")]
 pub mod portal;
 #[cfg(target_os = "linux")]
+mod rgba;
+#[cfg(target_os = "linux")]
 pub mod selector;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_clipboard;

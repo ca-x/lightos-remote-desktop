@@ -394,18 +394,6 @@ fn image_rgba(
     image_rgba_data(&reply.data, width, height, order, format, visual, None)
 }
 
-// The common little-endian BGRX layout has no padding between pixels.
-// Keep the byte positions static so LLVM can use vector byte shuffles.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn bgrx_to_rgba(input: &[u8], output: &mut [u8]) {
-    let pixels = input.as_chunks::<4>().0;
-    let target = output.as_chunks_mut::<4>().0;
-    for (pixel, out) in pixels.iter().zip(target) {
-        *out = [pixel[2], pixel[1], pixel[0], 255];
-    }
-}
-
 fn image_rgba_data(
     data: &[u8],
     width: u16,
@@ -460,13 +448,8 @@ fn image_rgba_data(
             byte_channel(visual.blue_mask),
         )
     {
-        #[cfg(target_arch = "x86_64")]
-        if (red, green, blue) == (2, 1, 0)
-            && expected == len
-            && std::is_x86_feature_detected!("avx2")
-        {
-            // SAFETY: AVX2 support was checked on this processor.
-            unsafe { bgrx_to_rgba(&data[..expected], rgba) };
+        if (red, green, blue) == (2, 1, 0) && expected == len {
+            super::rgba::copy::<true, false>(&data[..expected], rgba);
             return Ok(storage);
         }
         // Keep channel indices constant on common XRGB/XBGR paths so

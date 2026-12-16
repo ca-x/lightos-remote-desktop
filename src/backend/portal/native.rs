@@ -965,16 +965,43 @@ impl PixelFormat {
             None
         }
     }
+
+    fn copy(self, source: &[u8], pixels: &mut [u8]) {
+        use crate::backend::rgba;
+        match self {
+            Self::Rgba => pixels.copy_from_slice(source),
+            Self::Rgbx => rgba::copy::<false, false>(source, pixels),
+            Self::Bgra => rgba::copy::<true, true>(source, pixels),
+            Self::Bgrx => rgba::copy::<true, false>(source, pixels),
+        }
+    }
 }
 
-/// Keep two reusable slots: the published frame may still be held by a viewer.
-/// Arc copy-on-write protects any slower consumer before pixels are overwritten.
+/// Cycle two slots. Allocate a third only when both the published frame
+/// and an older frame are still in use. Never clone pixels for a full write.
 #[derive(Default)]
 struct FrameConverter {
-    buffers: [Arc<[u8]>; 2],
+    buffers: [Arc<[u8]>; 3],
     next: usize,
 }
 impl FrameConverter {
+    fn writable(&mut self, length: usize) -> &mut Arc<[u8]> {
+        if !self.buffers[0].is_empty() && self.buffers[0].len() != length {
+            *self = Self::default();
+        }
+        let preferred = self.next;
+        self.next ^= 1;
+        let index = [preferred, self.next, 2]
+            .into_iter()
+            .find(|&i| self.buffers[i].is_empty() || Arc::get_mut(&mut self.buffers[i]).is_some())
+            .unwrap_or(preferred);
+        let storage = &mut self.buffers[index];
+        if storage.len() != length || Arc::get_mut(storage).is_none() {
+            *storage = std::iter::repeat_n(0u8, length).collect();
+        }
+        storage
+    }
+
     fn convert(
         &mut self,
         bytes: &[u8],
@@ -1009,30 +1036,18 @@ impl FrameConverter {
                     .is_some_and(|end| end <= bytes.len()),
             "truncated Portal video frame"
         );
-        let storage = &mut self.buffers[self.next];
-        if storage.len() != length {
-            *storage = vec![0; length].into();
-        }
-        let pixels = Arc::make_mut(storage);
-        for (row_index, destination) in pixels.chunks_exact_mut(row).enumerate() {
-            let start = offset + row_index * stride;
-            let source = &bytes[start..start + row];
-            destination.copy_from_slice(&source[..row]);
-            for pixel in destination.as_chunks_mut::<4>().0 {
-                match format {
-                    PixelFormat::Rgba => {}
-                    PixelFormat::Rgbx => pixel[3] = 255,
-                    PixelFormat::Bgra => pixel.swap(0, 2),
-                    PixelFormat::Bgrx => {
-                        pixel.swap(0, 2);
-                        pixel[3] = 255;
-                    }
-                }
+        let storage = self.writable(length);
+        let pixels = Arc::get_mut(storage).context("PipeWire capture slot still in use")?;
+        let data = &bytes[offset..offset + needed];
+        if stride == row {
+            format.copy(data, pixels);
+        } else {
+            // The final row need not include trailing padding.
+            for (source, destination) in data.chunks(stride).zip(pixels.chunks_exact_mut(row)) {
+                format.copy(&source[..row], destination);
             }
         }
-        let frame = Frame::new(width, height, storage.clone());
-        self.next = (self.next + 1) % self.buffers.len();
-        Ok(frame)
+        Ok(Frame::new(width, height, storage.clone()))
     }
 }
 
