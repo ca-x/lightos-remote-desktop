@@ -8,6 +8,7 @@ pub(super) fn open(
     hevc: bool,
     mut bitrate: u32,
     device: Option<EncoderDevice>,
+    packed: bool,
 ) -> Result<Driver> {
     if backend == EncoderBackend::Nvenc {
         let index = if let Some(EncoderDevice::Nvenc(n)) = device {
@@ -15,7 +16,7 @@ pub(super) fn open(
         } else {
             0
         };
-        return nvidia(settings, hevc, bitrate, index);
+        return nvidia(settings, hevc, bitrate, index, packed);
     }
     ensure!(
         backend == EncoderBackend::Vaapi,
@@ -47,7 +48,13 @@ pub(super) fn open(
     }))
 }
 
-fn nvidia(s: EncoderSettings, hevc: bool, mut bitrate: u32, index: usize) -> Result<Driver> {
+fn nvidia(
+    s: EncoderSettings,
+    hevc: bool,
+    mut bitrate: u32,
+    index: usize,
+    packed: bool,
+) -> Result<Driver> {
     use kodecs_nvenc::{EncodePictureParams, Encoder, EncoderInitParams, sys::nvEncodeAPI::*};
     Encoder::load().map_err(|e| anyhow::anyhow!("NVENC: {e}"))?;
     let cuda =
@@ -84,8 +91,14 @@ fn nvidia(s: EncoderSettings, hevc: bool, mut bitrate: u32, index: usize) -> Res
         .framerate(s.fps, 1)
         .enable_picture_type_decision();
     unsafe { init.encode_config(cfg) };
-    let mut session =
-        encoder.start_session(NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12, init)?;
+    let mut session = encoder.start_session(
+        if packed {
+            NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_ABGR
+        } else {
+            NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_NV12
+        },
+        init,
+    )?;
     let mut buffers = Some((
         session.create_input_buffer()?,
         session.create_output_bitstream()?,
@@ -104,8 +117,12 @@ fn nvidia(s: EncoderSettings, hevc: bool, mut bitrate: u32, index: usize) -> Res
                 0,
                 pitch,
                 pixels,
-                s.width as usize,
-                s.height as usize * 3 / 2,
+                s.width as usize * if packed { 4 } else { 1 },
+                if packed {
+                    s.height as usize
+                } else {
+                    s.height as usize * 3 / 2
+                },
             )?;
         }
         sequence += 1;

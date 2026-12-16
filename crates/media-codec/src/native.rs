@@ -47,33 +47,48 @@ pub fn open(
     std::thread::Builder::new()
         .name(format!("encode-{}", backend.id()))
         .spawn(move || {
-            let mut driver = None;
-            let mut nv12 = vec![0; (width * height) as usize * 3 / 2];
+            let mut driver: Option<Driver> = None;
+            let mut nv12 = Vec::new();
+            // Packed RGBA is ABGR in NVENC word order. Ask the encoder GPU
+            // to subsample directly, preserving NV12 for older hardware.
+            let mut packed = backend == EncoderBackend::Nvenc;
             while let Ok(req) = rx.recv() {
                 let result = (|| {
-                    let first = driver.is_none();
-                    if first {
-                        #[cfg(windows)]
-                        let native = mf::open(
-                            backend,
-                            settings,
-                            hevc,
-                            req.rate.bitrate_bps,
-                            device.clone(),
-                        )?;
-                        #[cfg(target_os = "linux")]
-                        let native = linux::open(
-                            backend,
-                            settings,
-                            hevc,
-                            req.rate.bitrate_bps,
-                            device.clone(),
-                        )?;
-                        driver = Some(native);
-                    }
-                    convert(&req.rgba, &mut nv12, width as usize, height as usize);
-                    let force_key = first || req.force_key;
-                    let data = driver.as_mut().unwrap()(&nv12, req.rate.bitrate_bps, force_key)?;
+                    let force_key = driver.is_none() || req.force_key;
+                    let data = loop {
+                        let first = driver.is_none();
+                        let attempt = (|| {
+                            if first {
+                                #[cfg(target_os = "linux")]
+                                use linux::open as create;
+                                #[cfg(windows)]
+                                use mf::open as create;
+                                driver = Some(create(
+                                    backend,
+                                    settings,
+                                    hevc,
+                                    req.rate.bitrate_bps,
+                                    device.clone(),
+                                    packed,
+                                )?);
+                            }
+                            let pixels = if packed {
+                                &req.rgba[..]
+                            } else {
+                                nv12.resize((width * height) as usize * 3 / 2, 0);
+                                convert(&req.rgba, &mut nv12, width as usize, height as usize);
+                                &nv12
+                            };
+                            driver.as_mut().unwrap()(pixels, req.rate.bitrate_bps, force_key)
+                        })();
+                        match attempt {
+                            Err(_) if first && packed => {
+                                driver = None;
+                                packed = false;
+                            }
+                            result => break result?,
+                        }
+                    };
                     ensure!(
                         data.len() <= 16 * 1024 * 1024 && !data.is_empty(),
                         "invalid hardware output"

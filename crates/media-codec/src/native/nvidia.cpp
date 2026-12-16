@@ -33,6 +33,7 @@ struct Nvidia {
   NV_ENC_INPUT_PTR mapped = nullptr;
   void *encoder = nullptr;
   uint64_t seq = 0;
+  bool packed = false;
   HRESULT start(UINT w, UINT h, UINT fps, UINT bps, bool hevc) {
     static HMODULE library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr,
                                             LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -101,7 +102,7 @@ struct Nvidia {
     D3D11_TEXTURE2D_DESC tex = {};
     tex.Width = w;
     tex.Height = h;
-    tex.Format = DXGI_FORMAT_NV12;
+    tex.Format = packed ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_NV12;
     tex.ArraySize = tex.MipLevels = tex.SampleDesc.Count = 1;
     DX(device->CreateTexture2D(&tex, nullptr, &texture));
     NV_ENC_REGISTER_RESOURCE reg = {};
@@ -110,7 +111,7 @@ struct Nvidia {
     reg.resourceToRegister = texture.Get();
     reg.width = w;
     reg.height = h;
-    reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+    reg.bufferFormat = packed ? NV_ENC_BUFFER_FORMAT_ABGR : NV_ENC_BUFFER_FORMAT_NV12;
     NV(api.nvEncRegisterResource(encoder, &reg));
     resource = reg.registeredResource;
     NV_ENC_CREATE_BITSTREAM_BUFFER bs = {};
@@ -128,7 +129,7 @@ struct Nvidia {
       change.reInitEncodeParams = init;
       NV(api.nvEncReconfigureEncoder(encoder, &change));
     }
-    gpu->UpdateSubresource(texture.Get(), 0, nullptr, pixels, init.encodeWidth,
+    gpu->UpdateSubresource(texture.Get(), 0, nullptr, pixels, init.encodeWidth * (packed ? 4 : 1),
                            0);
     NV_ENC_MAP_INPUT_RESOURCE map = {};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
@@ -175,13 +176,14 @@ struct Nvidia {
 };
 } // namespace
 extern "C" void lrd_nv_release(void *e) { delete static_cast<Nvidia *>(e); }
-extern "C" void *lrd_nv_create(UINT w, UINT h, UINT fps, UINT rate, bool hevc,
+extern "C" void *lrd_nv_create(bool packed, UINT w, UINT h, UINT fps, UINT rate, bool hevc,
                                HRESULT *hr) {
   auto e = new (std::nothrow) Nvidia;
   if (!e) {
     *hr = E_OUTOFMEMORY;
     return nullptr;
   }
+  e->packed = packed;
   *hr = e->start(w, h, fps, rate, hevc);
   if (FAILED(*hr)) {
     delete e;

@@ -26,6 +26,7 @@ struct Encoder {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> gpu;
   ComPtr<IMFDXGIDeviceManager> manager;
+  ComPtr<IMFVideoSampleAllocatorEx> pool;
   ComPtr<IMFActivate> provider;
   ComPtr<IMFTransform> transform;
   ComPtr<IMFMediaEventGenerator> events;
@@ -90,6 +91,13 @@ struct Encoder {
     CHECK(transform->SetOutputType(0, output.Get(), 0));
     CHECK(media(MFVideoFormat_NV12, &in));
     CHECK(transform->SetInputType(0, in.Get(), 0));
+    // The allocator only recycles a sample after the asynchronous MFT drops
+    // its final reference. A driver without a compatible pool uses fresh NV12.
+    pool.Reset();
+    if (SUCCEEDED(MFCreateVideoSampleAllocatorEx(IID_PPV_ARGS(&pool))) &&
+        (FAILED(pool->SetDirectXManager(manager.Get())) ||
+         FAILED(pool->InitializeSampleAllocatorEx(1, 4, nullptr, in.Get()))))
+      pool.Reset();
     CHECK(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
     return transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
   }
@@ -155,6 +163,24 @@ struct Encoder {
     }
     return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
   }
+  HRESULT reuse(const BYTE *pixels, IMFSample **sample) {
+    CHECK(pool->AllocateSample(sample));
+    ComPtr<IMFMediaBuffer> buffer;
+    CHECK((*sample)->GetBufferByIndex(0, &buffer));
+    ComPtr<IMFDXGIBuffer> dxgi;
+    CHECK(buffer.As(&dxgi));
+    ComPtr<ID3D11Texture2D> surface;
+    CHECK(dxgi->GetResource(IID_PPV_ARGS(&surface)));
+    D3D11_TEXTURE2D_DESC desc = {};
+    surface->GetDesc(&desc);
+    if (desc.Format != DXGI_FORMAT_NV12 || desc.Width != w || desc.Height != h ||
+        desc.Usage != D3D11_USAGE_DEFAULT)
+      return E_FAIL;
+    UINT subresource;
+    CHECK(dxgi->GetSubresourceIndex(&subresource));
+    gpu->UpdateSubresource(surface.Get(), subresource, nullptr, pixels, w, 0);
+    return buffer->SetCurrentLength(w * h * 3 / 2);
+  }
   HRESULT encode(const BYTE *pixels, UINT bps, BYTE *out, UINT capacity,
                  UINT *written) {
     CHECK(wait(true));
@@ -162,21 +188,27 @@ struct Encoder {
       property(CODECAPI_AVEncCommonMeanBitRate, bps);
       rate = bps;
     }
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = w;
-    desc.Height = h;
-    desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_NV12;
-    D3D11_SUBRESOURCE_DATA data = {pixels, w, w * h * 3 / 2};
-    ComPtr<ID3D11Texture2D> surface;
-    CHECK(device->CreateTexture2D(&desc, &data, &surface));
-    ComPtr<IMFMediaBuffer> buffer;
-    CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), surface.Get(), 0,
-                                    FALSE, &buffer));
-    CHECK(buffer->SetCurrentLength(w * h * 3 / 2));
     ComPtr<IMFSample> sample;
-    CHECK(MFCreateSample(&sample));
-    CHECK(sample->AddBuffer(buffer.Get()));
+    if (pool && FAILED(reuse(pixels, &sample))) {
+      pool.Reset();
+      sample.Reset();
+    }
+    if (!sample) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      desc.Width = w;
+      desc.Height = h;
+      desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+      desc.Format = DXGI_FORMAT_NV12;
+      D3D11_SUBRESOURCE_DATA data = {pixels, w, w * h * 3 / 2};
+      ComPtr<ID3D11Texture2D> surface;
+      CHECK(device->CreateTexture2D(&desc, &data, &surface));
+      ComPtr<IMFMediaBuffer> buffer;
+      CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), surface.Get(), 0,
+                                      FALSE, &buffer));
+      CHECK(buffer->SetCurrentLength(w * h * 3 / 2));
+      CHECK(MFCreateSample(&sample));
+      CHECK(sample->AddBuffer(buffer.Get()));
+    }
     CHECK(sample->SetSampleTime(pts));
     CHECK(sample->SetSampleDuration(10000000 / fps));
     pts += 10000000 / fps;

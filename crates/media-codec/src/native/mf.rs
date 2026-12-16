@@ -21,6 +21,7 @@ unsafe extern "C" {
     ) -> i32;
     fn lrd_mf_release(ctx: *mut c_void);
     fn lrd_nv_create(
+        packed: bool,
         width: u32,
         height: u32,
         fps: u32,
@@ -62,6 +63,7 @@ pub(super) fn open(
     hevc: bool,
     rate: u32,
     _device: Option<EncoderDevice>,
+    packed: bool,
 ) -> Result<Driver> {
     let vendor = match backend {
         EncoderBackend::Nvenc => 0x10de,
@@ -73,7 +75,7 @@ pub(super) fn open(
     let nv = backend == EncoderBackend::Nvenc;
     let handle = unsafe {
         if nv {
-            lrd_nv_create(s.width, s.height, s.fps, rate, hevc, &mut hr)
+            lrd_nv_create(packed, s.width, s.height, s.fps, rate, hevc, &mut hr)
         } else {
             lrd_mf_create(vendor, s.width, s.height, s.fps, rate, hevc, &mut hr)
         }
@@ -85,7 +87,7 @@ pub(super) fn open(
         vec![0; (s.width * s.height * 2).clamp(1024 * 1024, 16 * 1024 * 1024) as usize];
     Ok(Box::new(move |pixels, bps, _| {
         let mut written = 0;
-        // The synchronous call consumes exactly one NV12 image and copies bounded output.
+        // The synchronous call consumes one packed RGBA or NV12 image and copies bounded output.
         let hr = unsafe {
             encode(
                 transform.handle(),
