@@ -1,6 +1,6 @@
 import { PerformanceMeter } from "./PerformanceMeter";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button, Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Field, Input, Label, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
+import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Home, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import * as Menubar from "@radix-ui/react-menubar";
@@ -168,6 +168,9 @@ function Workspace({opening}: AppProps) {
     return true;
   };
   const settingsVisible = settingsOpen || (showDeck && panel === "settings" && !editor);
+  // Keep native controls bound to the session from startup. Mount the
+  // dialog shells with the toolbar and retain them for subsequent transitions.
+  const utilityFields = useSettingsSection(false);
   const displayFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
@@ -387,10 +390,10 @@ function Workspace({opening}: AppProps) {
       </div>
       {canUseVirtual && <p className="desktop-recovery-hint">{t(sharedPrimary ? "sharedDesktopHint" : "virtualDesktopHint")}</p>}
       <div className="desktop-recovery-actions">
-        {ownership && ownership !== "unavailable" && <Button className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</Button>}
-        {(!ownership || ownership === "unavailable") && <Button className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</Button>}
-        {canReturn && <Button disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</Button>}
-        {canUseVirtual && <Button className="recovery-primary" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "virtual")}>{t("useVirtualDesktop")}</Button>}
+        {ownership && ownership !== "unavailable" && <button type="button" className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</button>}
+        {(!ownership || ownership === "unavailable") && <button type="button" className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</button>}
+        {canReturn && <button type="button" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</button>}
+        {canUseVirtual && <button type="button" className="recovery-primary" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "virtual")}>{t("useVirtualDesktop")}</button>}
       </div>
     </div>
     <div id="desktop-authorization" className="desktop-recovery desktop-authorization" role="status" aria-live="polite" hidden={!controls.authorizationPending || controls.ready || !controls.wanted}>
@@ -489,14 +492,14 @@ function Workspace({opening}: AppProps) {
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(2)}>{t("about")}</Menubar.Item>
             </ToolMenu>
           </Menubar.Root>}
-          <Button id="audio" className="icon-button toolbar-action" title={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-label={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-pressed={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable}>{controls.audioEnabled ? <Volume2 size={19} aria-hidden="true" /> : <VolumeX size={19} aria-hidden="true" />}</Button>
-          <Button id="landscape-keyboard" className="icon-button toolbar-action" hidden={!landscape} title={t("showKeyboard")} aria-label={t("showKeyboard")} aria-pressed={false} disabled={!controls.ready}><Keyboard size={19} aria-hidden="true"/></Button>
-          {landscape && <Button className="icon-button toolbar-action" title={t("mobileShortcuts")} aria-label={t("mobileShortcuts")} aria-pressed={landscapeShortcuts} onClick={() => setLandscapeShortcuts(!landscapeShortcuts)}><List size={19} aria-hidden="true"/></Button>}
+          <button type="button" id="audio" className="icon-button toolbar-action" title={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-label={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-pressed={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable}>{controls.audioEnabled ? <Volume2 size={19} aria-hidden="true" /> : <VolumeX size={19} aria-hidden="true" />}</button>
+          <button type="button" id="landscape-keyboard" className="icon-button toolbar-action" hidden={!landscape} title={t("showKeyboard")} aria-label={t("showKeyboard")} aria-pressed={false} disabled={!controls.ready}><Keyboard size={19} aria-hidden="true"/></button>
+          {landscape && <button type="button" className="icon-button toolbar-action" title={t("mobileShortcuts")} aria-label={t("mobileShortcuts")} aria-pressed={landscapeShortcuts} onClick={() => setLandscapeShortcuts(!landscapeShortcuts)}><List size={19} aria-hidden="true"/></button>}
           <div className="toolbar-end">
-            <Button id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></Button>
-            <Button id="fullscreen" hidden={landscape && view.fullscreen} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</Button>
+            <button type="button" id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></button>
+            <button type="button" id="fullscreen" hidden={landscape && view.fullscreen} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</button>
             {landscape && <a className="icon-button toolbar-action" href={homeHref} title={homeLabel} aria-label={homeLabel}><Home size={19} aria-hidden="true"/></a>}
-            {landscape && <Button className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></Button>}
+            {landscape && <button type="button" className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></button>}
           </div>
         </div>
       </div>
@@ -506,10 +509,10 @@ function Workspace({opening}: AppProps) {
     </aside>
     </div>
     <div hidden aria-hidden="true">
-      <Button id="mode-fit" /><Button id="mode-actual" />
+      <button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
-      <Button id="connection" /><Button id="takeover-connection" />
+      <button type="button" id="connection" /><button type="button" id="takeover-connection" />
       <section id="desktop-controls"><select id="desktop-source" /><div id="monitor-controls"><select id="monitor-source" /></div><p id="desktop-status" /></section>
     </div>
     <Dialog open={takeoverOpen} onClose={() => setTakeoverOpen(false)} className="settings-shell is-open">
@@ -518,35 +521,38 @@ function Workspace({opening}: AppProps) {
         <header className="settings-heading"><DialogTitle>{t("desktopOccupied")}</DialogTitle></header>
         <DialogDescription className="takeover-description">{t("takeoverConfirmation")}</DialogDescription>
         <div className="takeover-actions">
-          <Button data-autofocus onClick={() => setTakeoverOpen(false)}>{t("cancelTakeover")}</Button>
-          <Button onClick={() => { setTakeoverOpen(false); invoke("takeover-connection"); }}>{t("confirmTakeover")}</Button>
+          <button type="button" data-autofocus onClick={() => setTakeoverOpen(false)}>{t("cancelTakeover")}</button>
+          <button type="button" onClick={() => { setTakeoverOpen(false); invoke("takeover-connection"); }}>{t("confirmTakeover")}</button>
         </div>
       </DialogPanel></div>
     </Dialog>
-    <Dialog static open={utility !== null} onClose={() => setUtility(null)} className={`settings-shell ${utility ? "is-open" : ""}`} inert={utility === null} aria-hidden={utility === null}>
+    {menusMounted || utility !== null ? <Dialog static open={utility !== null} onClose={() => setUtility(null)} className={`settings-shell ${utility ? "is-open" : ""}`} inert={utility === null} aria-hidden={utility === null}>
       <DialogBackdrop className="settings-backdrop" /><div className="settings-positioner"><DialogPanel className="settings-dialog utility-dialog">
-        <header className="settings-heading"><DialogTitle>{t(utility === "keyboard" ? "keyboard" : "clipboard")}</DialogTitle><Button className="icon-button" aria-label={t("closeSettings")} onClick={() => setUtility(null)}><X size={20} aria-hidden="true" /></Button></header>
+        <header className="settings-heading"><DialogTitle>{t(utility === "keyboard" ? "keyboard" : "clipboard")}</DialogTitle><button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setUtility(null)}><X size={20} aria-hidden="true" /></button></header>
         <div className="scroll-area settings-scroll-area"><div ref={utilityScroll} className="settings-content scroll-viewport" tabIndex={0}>
-          <section id="keyboard-section" hidden={utility !== "keyboard"} className="settings-section">
-            <Button id="keyboard-capture" hidden={mobile} onClick={() => setUtility(null)} type="button" aria-pressed="false" disabled={!controls.ready} />
-            <p id="keyboard-state" hidden={mobile} />{!mobile && <p>{t("keyboardHelp")}</p>}
-            <fieldset id="shortcut-modifiers"><legend>{t("chord")}</legend><label><input id="shortcut-ctrl" type="checkbox" /> Ctrl</label><label><input id="shortcut-alt" type="checkbox" /> Alt</label><label><input id="shortcut-shift" type="checkbox" /> Shift</label><label><input id="shortcut-super" type="checkbox" /> Super</label></fieldset>
-            <Field><Label htmlFor="shortcut-key-trigger">{t("mainKey")}</Label><Select active={utility === "keyboard"} id="shortcut-key" aria-label={t("mainKey")} /></Field>
-            <Button id="send-shortcut" type="button" disabled={!controls.ready}>{t("sendChord")}</Button>
-          </section>
-          <section id="clipboard-section" hidden={utility !== "clipboard"} className="settings-section">
-            <Field className="text-controls"><Label htmlFor="text">{t("input")}</Label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" />
-              <div className="clipboard-actions"><Button id="send-text" type="button" disabled={!controls.ready}>{t("sendText")}</Button><Button id="clipboard-get" type="button" disabled={!controls.ready}>{t("getClipboard")}</Button><Button id="clipboard-set" type="button" disabled={!controls.ready}>{t("setClipboard")}</Button><Button id="paste-local" type="button" disabled={!controls.ready}>{t("pasteLocal")}</Button></div>
-            </Field>
-          </section>
+          {utilityFields.dialog}
         </div><Scrollbars target={utilityScroll} axis="y" /></div>
       </DialogPanel></div>
-    </Dialog>
-    <Dialog static open={settingsOpen} onClose={() => {setSettingsOpen(false);setEditingShortcuts(false);}} className={`settings-shell ${settingsOpen ? "is-open" : ""}`} inert={!settingsOpen} aria-hidden={!settingsOpen}>
+    </Dialog> : <div hidden>{utilityFields.dialog}</div>}
+    {utilityFields.render(<>
+      <section id="keyboard-section" hidden={utility !== "keyboard"} className="settings-section">
+        <button id="keyboard-capture" hidden={mobile} onClick={() => setUtility(null)} type="button" aria-pressed="false" disabled={!controls.ready} />
+        <p id="keyboard-state" hidden={mobile} />{!mobile && <p>{t("keyboardHelp")}</p>}
+        <fieldset id="shortcut-modifiers"><legend>{t("chord")}</legend><label><input id="shortcut-ctrl" type="checkbox" /> Ctrl</label><label><input id="shortcut-alt" type="checkbox" /> Alt</label><label><input id="shortcut-shift" type="checkbox" /> Shift</label><label><input id="shortcut-super" type="checkbox" /> Super</label></fieldset>
+        <div><label htmlFor="shortcut-key-trigger">{t("mainKey")}</label><Select active={utility === "keyboard"} id="shortcut-key" aria-label={t("mainKey")} /></div>
+        <button id="send-shortcut" type="button" disabled={!controls.ready}>{t("sendChord")}</button>
+      </section>
+      <section id="clipboard-section" hidden={utility !== "clipboard"} className="settings-section">
+        <div className="text-controls"><label htmlFor="text">{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" />
+          <div className="clipboard-actions"><button id="send-text" type="button" disabled={!controls.ready}>{t("sendText")}</button><button id="clipboard-get" type="button" disabled={!controls.ready}>{t("getClipboard")}</button><button id="clipboard-set" type="button" disabled={!controls.ready}>{t("setClipboard")}</button><button id="paste-local" type="button" disabled={!controls.ready}>{t("pasteLocal")}</button></div>
+        </div>
+      </section>
+    </>)}
+    {menusMounted || settingsOpen ? <Dialog static open={settingsOpen} onClose={() => {setSettingsOpen(false);setEditingShortcuts(false);}} className={`settings-shell ${settingsOpen ? "is-open" : ""}`} inert={!settingsOpen} aria-hidden={!settingsOpen}>
       <DialogBackdrop className="settings-backdrop" />
       <div className="settings-positioner">
         <DialogPanel className="settings-dialog">
-          <header className="settings-heading settings-heading-compact"><DialogTitle>{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => {setSettingsOpen(false);setEditingShortcuts(false);}} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
+          <header className="settings-heading settings-heading-compact"><DialogTitle>{t("settings")}</DialogTitle><button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => {setSettingsOpen(false);setEditingShortcuts(false);}} data-autofocus><X size={20} aria-hidden="true" /></button></header>
           {!showDeck && editor}
           <TabGroup hidden={editingShortcuts && !showDeck} className="settings-body" selectedIndex={settingsTab} onChange={setSettingsTab}>
             <TabList className="settings-tabs"><Tab><SlidersHorizontal size={16} aria-hidden="true" />{t("displayMenu")}</Tab><Tab><Palette size={16} aria-hidden="true" />{t("preferences")}</Tab><Tab><Info size={16} aria-hidden="true" />{t("about")}</Tab></TabList>
@@ -558,11 +564,11 @@ function Workspace({opening}: AppProps) {
           </TabGroup>
         </DialogPanel>
       </div>
-    </Dialog>
+    </Dialog> : <div hidden>{displayFields.dialog}{preferences.dialog}{about.dialog}</div>}
     {displayFields.render(<>
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
           {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
-          <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><Button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</Button></div>
+          <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</button></div>
           {!controls.resizeAvailable && <p>{t("physicalResize")}</p>}
           {showDeck && !noResize && <label className="touch-option">{t("displayPresets")}
             <select value="" onChange={e => applyPreset(e.target.value)}>
@@ -571,38 +577,38 @@ function Workspace({opening}: AppProps) {
             </select>
           </label>}
           <form hidden={showDeck && !controls.resizeAvailable} id="resize" className="resolution-grid" aria-label={t("resolution")}>
-            <Field><Label>{t("width")}</Label><Input id="width" type="number" min="320" max="3840" step="1" defaultValue="1280" required disabled={noResize} /></Field>
-            <Field><Label>{t("height")}</Label><Input id="height" type="number" min="200" max="2160" step="1" defaultValue="720" required disabled={noResize} /></Field>
-            <Button id="apply-size" type="submit" disabled={noResize}>{t("resize")}</Button>
+            <div><label htmlFor="width">{t("width")}</label><input id="width" type="number" min="320" max="3840" step="1" defaultValue="1280" required disabled={noResize} /></div>
+            <div><label htmlFor="height">{t("height")}</label><input id="height" type="number" min="200" max="2160" step="1" defaultValue="720" required disabled={noResize} /></div>
+            <button id="apply-size" type="submit" disabled={noResize}>{t("resize")}</button>
           </form>
         </section>
         <section id="stream-section" className="settings-section"><h3>{t("streamSettings")}</h3>
-          <Field className="preference-field"><Label htmlFor="video-codec-trigger">{t("videoCodec")}</Label>
+          <div className="preference-field"><label htmlFor="video-codec-trigger">{t("videoCodec")}</label>
             <Select active={settingsVisible} id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
               <option value="auto">{t("autoCodec")}</option>
               <option value="h265">H.265</option>
               <option value="h264">H.264</option>
               <option value="jpeg">JPEG</option>
             </Select>
-          </Field>
-          <Field className="preference-field"><Label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</Label><Select active={settingsVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></Field>
+          </div>
+          <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={settingsVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
           <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
-          <Field className="preference-field"><Label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</Label><Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></Field>
+          <div className="preference-field"><label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</label><Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></div>
           {!showDeck && <p>{t("streamHelp")}</p>}
         </section>
     </>)}
     {preferences.render(<>
         <section id="preferences-section" className="settings-section">{showDeck && <h3>{t("preferences")}</h3>}
-          <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select active={settingsVisible} id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
-          <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select active={settingsVisible} id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
-          {view.macCursor && <Field className="preference-field">
-            <Label htmlFor="mac-cursor-trigger">{t("macCursor")}</Label>
+          <div className="preference-field"><label htmlFor="language-trigger">{t("language")}</label><Select active={settingsVisible} id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></div>
+          <div className="preference-field"><label htmlFor="theme-trigger">{t("theme")}</label><Select active={settingsVisible} id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></div>
+          {view.macCursor && <div className="preference-field">
+            <label htmlFor="mac-cursor-trigger">{t("macCursor")}</label>
             <Select active={settingsVisible} id="mac-cursor" aria-label={t("macCursor")} value={view.macCursor}
               onChange={event => lifecycle.current?.setMacCursor(event.target.value === "always" ? "always" : "system")}>
               <option value="always">{t("cursorAlways")}</option>
               <option value="system">{t("system")}</option>
             </Select>
-          </Field>}
+          </div>}
           {!showDeck && <button className="dock-action configure-shortcuts" type="button" onClick={()=>setEditingShortcuts(true)}>{t("shortcutSettings")}<ChevronRight size={16}/></button>}
           {!showDeck && syncFailed && <p role="status">{t("syncRetry")}</p>}
         </section>
@@ -610,8 +616,8 @@ function Workspace({opening}: AppProps) {
           savePreference(touchKey, JSON.stringify(next));
           setTouch(next);
         }}>
-          <Field className="preference-field">
-            <Label htmlFor="screen-control-trigger">{t("screenControlMode")}</Label>
+          <div className="preference-field">
+            <label htmlFor="screen-control-trigger">{t("screenControlMode")}</label>
             <Select active={settingsVisible} id="screen-control" aria-label={t("screenControlMode")} value={screenControl} onChange={(event) => {
               const value = event.target.value as ScreenControlMode;
               savePreference(screenControlKey, value);
@@ -620,7 +626,7 @@ function Workspace({opening}: AppProps) {
               <option value="trackpad">{t("trackpadMode")}</option>
               <option value="touchscreen">{t("touchscreenMode")}</option>
             </Select>
-          </Field>
+          </div>
         </TouchOptions>}
     </>)}
     {about.render(
