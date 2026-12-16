@@ -37,8 +37,13 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     }
     const rotation = rotated();
     const sx = (rotation ? bounds.height : bounds.width) / shape.units_width, sy = (rotation ? bounds.width : bounds.height) / shape.units_height;
-    const width = shape.display_width * sx, height = shape.display_height * sy;
-    const hx = shape.hotspot_x * sx, hy = shape.hotspot_y * sy;
+    // The Mac I-beam has a very thin stem. When a Retina display is fitted
+    // into a small viewport it can disappear between CSS pixels. Enlarge
+    // the bitmap and hotspot together, never the pointer coordinates.
+    const extent = Math.max(shape.display_width * sx, shape.display_height * sy);
+    const scale = macDesktop && extent > 0 && extent < 20 ? 20 / extent : 1;
+    const width = shape.display_width * sx * scale, height = shape.display_height * sy * scale;
+    const hx = shape.hotspot_x * sx * scale, hy = shape.hotspot_y * sy * scale;
     const density = shape.width / width;
     const cursor = `image-set(url("${url}") ${density.toFixed(5)}x) ${hx.toFixed(2)} ${hy.toFixed(2)}, default`;
     // Browsers can hide a CSS cursor independently when a key is pressed.

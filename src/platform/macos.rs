@@ -220,8 +220,12 @@ impl NativePlatform for MacosPlatform {
     fn supports_cursor(&self) -> bool {
         true
     }
-    fn cursor_frame(&self, output: &DisplayOutput) -> Result<Option<crate::backend::CursorFrame>> {
-        macos_cursor::capture(output)
+    fn cursor_frame(
+        &self,
+        output: &DisplayOutput,
+        previous: Option<&crate::backend::CursorFrame>,
+    ) -> Result<Option<crate::backend::CursorFrame>> {
+        macos_cursor::capture(output, previous)
     }
     fn kind(&self) -> BackendKind {
         BackendKind::Macos

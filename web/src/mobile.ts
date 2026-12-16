@@ -113,10 +113,11 @@ export function createMobileControls(options: MobileOptions) {
   let fullFrame = { width: window.innerWidth, height: window.innerHeight };
   let keyboardWasVisible = false;
   let restoredScroll = false;
-  // Native IME animations change the window height, sometimes in several
-  // steps. Only a width change invalidates the measured panel size.
-  let imeWidth = 0;
+  // IME size is specific to this device and posture, unlike account preferences.
+  // Keep one sample per form factor so folding and unfolding can reuse both.
+  let imeFrame = "";
   let imeHeight = 0;
+  const imeCache = (width: number) => width >= 540 ? "lightos-ime-wide" : "lightos-ime-narrow";
   let pendingInset = 0;
   let measurement: ReturnType<typeof setTimeout> | null = null;
   const systemPanel = () => docked() && bar.dataset?.system === "true" && bar.dataset.panel === "keyboard";
@@ -276,15 +277,26 @@ export function createMobileControls(options: MobileOptions) {
       top = Math.max(0, visualBounds().top);
     }
     viewport.classList.toggle("compact-mobile", bounds.height <= 500);
-    if (docked() && bounds.width !== imeWidth) {
-      imeWidth = bounds.width;
+    const frameKey = `${bounds.width}x${bounds.height}@${window.devicePixelRatio}`;
+    if (docked() && frameKey !== imeFrame) {
+      imeFrame = frameKey;
       imeHeight = 0;
       pendingInset = 0;
       if (measurement !== null) clearTimeout(measurement);
       measurement = null;
-      viewport.style.removeProperty?.("--measured-ime");
+      try {
+        const saved = JSON.parse(localStorage.getItem(imeCache(bounds.width)) ?? "null");
+        if (saved?.frame === frameKey && Number.isInteger(saved.height) && saved.height > 80 && saved.height < bounds.height - 100) {
+          imeHeight = saved.height;
+        }
+      } catch { /* The host may disable local storage. */ }
+      if (imeHeight) viewport.style.setProperty("--measured-ime", imeHeight + "px");
+      else viewport.style.removeProperty?.("--measured-ime");
     }
-    const candidate = systemPanel() && focused() && inset > 80 && !imeHeight ? Math.round(inset) : 0;
+    // A resizing WebView can report both the old visual-viewport inset and
+    // the new window height in one frame. Never lay out the desktop from it.
+    const candidate = systemPanel() && focused() && inset > 80 && inset < bounds.height - 100 &&
+      Math.abs(inset - imeHeight) > 1 ? Math.round(inset) : 0;
     // Scrolling and video layout updates can continue after the keyboard
     // settles. Restart the measurement only when the inset itself changes.
     if (candidate !== pendingInset) {
@@ -293,9 +305,14 @@ export function createMobileControls(options: MobileOptions) {
       measurement = candidate ? setTimeout(() => {
         measurement = null;
         pendingInset = 0;
-        if (disposed || !systemPanel() || !focused() || bounds.width !== window.innerWidth) return;
+        if (disposed || !systemPanel() || !focused() || frameKey !== imeFrame || bounds.width !== window.innerWidth) return;
+        const current = bounds.height - Math.min(visualBounds().height, window.innerHeight);
+        if (Math.abs(current - candidate) > 1) { requestLayout(); return; }
         imeHeight = candidate;
         viewport.style.setProperty("--measured-ime", imeHeight + "px");
+        try {
+          localStorage.setItem(imeCache(bounds.width), JSON.stringify({ frame: frameKey, height: imeHeight }));
+        } catch { /* Retain the measurement for this session. */ }
         requestLayout();
       }, 130) : null;
     }
@@ -314,11 +331,9 @@ export function createMobileControls(options: MobileOptions) {
     const keyboardVisible = docked() ? systemPanel() && inset > 80 :
       inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
-    const reserved = barHeight();
-    // Candidate rows or a new keyboard can make the visible strip taller
-    // than the saved panel height. Fit locally without resizing the host.
-    const strip = keyboardVisible && docked() ? bar.querySelector(".dock-strip")?.getBoundingClientRect().height ?? 0 : 0;
-    viewport.style.setProperty("--mobile-bar-height", `${strip ? Math.max(reserved, inset + strip) : reserved}px`);
+    // The dock and the desktop share the same settled height. The live
+    // keyboard inset is only needed for floating controls and form editing.
+    viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
     options.layout();
   }
 

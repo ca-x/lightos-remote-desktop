@@ -351,6 +351,7 @@ impl NativeBackend {
             let worker = std::thread::Builder::new()
                 .name("native-cursor".into())
                 .spawn(move || {
+                    let mut hidden_since = None;
                     while !cursor_state.stopped.load(Ordering::Acquire)
                         && !cursor_cancelled.load(Ordering::Acquire)
                     {
@@ -361,7 +362,8 @@ impl NativeBackend {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .clone();
-                            let frame = cursor_platform.cursor_frame(&output);
+                            let previous = cursor_state.cursors.borrow().clone();
+                            let frame = cursor_platform.cursor_frame(&output, previous.as_deref());
                             let _gate = cursor_state
                                 .publish_gate
                                 .lock()
@@ -372,9 +374,9 @@ impl NativeBackend {
                             {
                                 cursor_state.cursors.send_if_modified(|latest| {
                                     let mut next = frame.ok().flatten();
-                                    // AppKit may hide the pointer, install a transparent
-                                    // cursor, or stop returning a shape during composition.
-                                    // Keep only this epoch's last usable image and hotspot.
+                                    // AppKit may transiently hide or clear the image while
+                                    // switching shapes. Debounce only the disappearance.
+                                    // An explicit hide still takes effect outside typing.
                                     if cfg!(target_os = "macos")
                                         && !cursor_state.lock_screen.load(Ordering::Acquire)
                                         && next.as_ref().is_none_or(|frame| !frame.visible)
@@ -385,9 +387,15 @@ impl NativeBackend {
                                             held.x = frame.x;
                                             held.y = frame.y;
                                         }
+                                        let since = hidden_since.get_or_insert_with(Instant::now);
                                         held.visible = cursor_state.typing.load(Ordering::Acquire)
-                                            || (next.is_none() && previous.visible);
+                                            || (previous.visible
+                                                && (next.is_none()
+                                                    || since.elapsed()
+                                                        < Duration::from_millis(120)));
                                         next = Some(held);
+                                    } else {
+                                        hidden_since = None;
                                     }
                                     let next = next.map(Arc::new);
                                     if *latest == next {

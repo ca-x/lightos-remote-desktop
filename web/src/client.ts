@@ -788,14 +788,18 @@ export function createClient(options: ClientOptions = {}) {
     const view = viewerSize();
     const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
     const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
-    // The closest portrait Windows mode is often 1024x1280. Fill narrow
-    // side margins locally, keeping both the top row and the taskbar visible.
-    // Keep extreme mismatches (e.g. a landscape-only monitor) proportional.
+    // On unfolded phones the nearest Windows mode can be narrower or wider
+    // than the dock. Fit both axes without clipping icons or the taskbar.
     const widthRatio = sourceWidth * view.height / (sourceHeight * view.width);
+    const wideDock = lightBookEnabled && view.bounds && view.bounds.width >= 540;
     const fitWindows = remoteWindows && (!view.bounds || mobileLandscape ||
-      (mobileFollow && widthRatio >= 0.8 && widthRatio < 1));
-    const matched = follow && view.width > 0 && view.height > 0 &&
-      (fitWindows || Math.abs(widthRatio - 1) <= (mobileFollow ? 0.10 : 0.01));
+      (mobileFollow && widthRatio >= (wideDock ? 0.75 : 0.8) && widthRatio <= (wideDock ? 1.25 : 1)));
+    // The first stable IME measurement is a local correction. The virtual
+    // desktop keeps its existing resolution across subsequent panel changes.
+    const virtualDock = lightBookEnabled && !nativeViewport && desktopMode === "virtual" &&
+      resizeAvailable && followsWindow() && widthRatio >= 0.8 && widthRatio <= 1.25;
+    const matched = view.width > 0 && view.height > 0 && (virtualDock ||
+      (follow && (fitWindows || Math.abs(widthRatio - 1) <= (mobileFollow ? 0.10 : 0.01))));
     viewport.classList.toggle("match-viewport", matched);
     const cover = !remoteWindows && ((mobileFollow && !matched) ||
       (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport));

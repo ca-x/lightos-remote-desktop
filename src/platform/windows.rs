@@ -322,7 +322,11 @@ impl NativePlatform for WindowsPlatform {
         true
     }
 
-    fn cursor_frame(&self, output: &DisplayOutput) -> Result<Option<crate::backend::CursorFrame>> {
+    fn cursor_frame(
+        &self,
+        output: &DisplayOutput,
+        _: Option<&crate::backend::CursorFrame>,
+    ) -> Result<Option<crate::backend::CursorFrame>> {
         let _dpi = PhysicalPixelContext::enter()?;
         windows_cursor::capture(output).map(Some)
     }

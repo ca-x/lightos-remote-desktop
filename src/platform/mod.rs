@@ -144,7 +144,11 @@ pub trait NativePlatform: PermissionProvider {
     fn supports_cursor(&self) -> bool {
         false
     }
-    fn cursor_frame(&self, _: &DisplayOutput) -> Result<Option<crate::backend::CursorFrame>> {
+    fn cursor_frame(
+        &self,
+        _: &DisplayOutput,
+        _: Option<&crate::backend::CursorFrame>,
+    ) -> Result<Option<crate::backend::CursorFrame>> {
         Ok(None)
     }
     fn probe_input(&self) -> Result<()> {
