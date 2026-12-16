@@ -113,6 +113,14 @@ export function createClient(options: ClientOptions = {}) {
     && location.pathname.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1];
   let lastServerActivity = 0;
   let connectedAt: number | null = null;
+  // Local User Timing entries use the navigation clock. Keep a single
+  // attempt, without connection identifiers, content or input data.
+  const openingMarks = new Set<string>();
+  function markOpening(stage: string, at = performance.now()) {
+    if (openingMarks.has(stage) || typeof performance.mark !== "function") return;
+    openingMarks.add(stage);
+    try { performance.mark("desktop." + stage, { startTime: at }); } catch { /* Optional diagnostics. */ }
+  }
   let connectionFailure = "";
   // A codec handover may finish while createImageBitmap is decoding the
   // opening JPEG. Authorization and lock transitions still invalidate it.
@@ -568,7 +576,7 @@ export function createClient(options: ClientOptions = {}) {
     // Keep the horizontal expansion direction separate from the dock edge:
     // top/bottom show vertical arrows until the toolbar opens.
     options.onToolbarDirection?.(expandLeft ? "left" : "right");
-    // Keep the full layout mounted. Only its clip changes during expansion, so
+    // After first open only the clip changes during expansion, so
     // closing and rapid reversals never remeasure an intermediate animation.
     const panel = element("tool-panel");
     const panelWidth = panel.offsetWidth || panel.getBoundingClientRect().width;
@@ -714,6 +722,7 @@ export function createClient(options: ClientOptions = {}) {
   function onRefresh() {
     refreshFrame = null;
     if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || switchingDesktop) return;
+    if (refreshedFrames === 0 && openingMarks.has("draw")) markOpening("refresh");
     refreshedFrames++;
     recordDuration(refreshSamples, performance.now() - lastDraw);
   }
@@ -760,6 +769,11 @@ export function createClient(options: ClientOptions = {}) {
 
   function recordFrame(codec: string, drawStart: number, id?: number | null, rtc = false, decodeStart?: number) {
     const drawn = performance.now();
+    if (waitingForFrame) {
+      if (decodeStart !== undefined) markOpening("decodeStart", decodeStart);
+      markOpening("decoded", drawStart);
+      markOpening("draw", drawn);
+    }
     // Show this session's first image even while its mode is changing.
     presentFrame();
     if (pendingSurface && sourceWidth === pendingSurface.width && sourceHeight === pendingSurface.height) {
@@ -1268,6 +1282,9 @@ export function createClient(options: ClientOptions = {}) {
     if (takingOver) url.searchParams.set("takeover", "true");
     if (desktopChoices.length) desktopStatus(`正在连接${desktopLabel()}，尚未确认${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
     let current;
+    for (const stage of openingMarks) performance.clearMarks?.("desktop." + stage);
+    openingMarks.clear();
+    markOpening("connect");
     try { current = new WebSocket(url); } catch (error) {
       connectionFailure = `Could not connect: ${errorMessage(error)}`;
       message(connectionFailure);
@@ -1279,6 +1296,7 @@ export function createClient(options: ClientOptions = {}) {
     current.binaryType = "arraybuffer";
     current.onopen = () => {
       if (current !== socket || !wanted || destroyed) { current.close(); return; }
+      markOpening("open");
       setText("state", "Waiting for desktop");
       message("Connected; waiting for server readiness.");
     };
@@ -1300,6 +1318,7 @@ export function createClient(options: ClientOptions = {}) {
       } else if (ready && !desktopPaused && event.data instanceof ArrayBuffer && event.data.byteLength > 1) {
         const kind = new Uint8Array(event.data, 0, 1)[0];
         if (peer?.playing && (kind === 1 || kind === 3)) return;
+        if (waitingForFrame && (kind === 1 || kind === 3)) markOpening("socketVideo");
         if (kind === 1 && event.data.byteLength <= 16777216) {
           pendingFrame = { data: event.data.slice(1), generation, videoToken, openingEpoch, id: pendingFrameId };
           pendingFrameId = null;
@@ -1488,6 +1507,7 @@ export function createClient(options: ClientOptions = {}) {
         message("Server supplied an invalid desktop size.");
         return;
       }
+      markOpening("ready");
       sourceWidth = width; sourceHeight = height;
       if (lockEpoch(value.lock_screen_epoch) !== null) {
         retainedFrame = false;

@@ -97,6 +97,9 @@ function Workspace() {
   const toolbarScroll = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState("");
+  // Mount the menu tree on first use. Keep it through later closes so
+  // the toolbar can reverse its animation without losing its layout.
+  const [menusMounted, setMenusMounted] = useState(false);
   const [utility, setUtility] = useState<"clipboard" | "keyboard" | null>(null);
   const [view, setView] = useState(initialView);
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -408,7 +411,7 @@ function Workspace() {
     </ControlDock>
     <aside id="tools" className={open ? "is-open" : ""} data-edge={edge} aria-label={t("title")}>
       <div className="tool-shell">
-      <button type="button" id="tools-toggle" className="tool-handle" title={t("drag")} aria-label={t(open ? "close" : "open")} aria-expanded={open} aria-controls="tool-panel" onClick={() => { setOpen(!open); setMenu(""); }}>
+      <button type="button" id="tools-toggle" className="tool-handle" title={t("drag")} aria-label={t(open ? "close" : "open")} aria-expanded={open} aria-controls="tool-panel" onClick={() => { setMenusMounted(true); setOpen(!open); setMenu(""); }}>
         <ToolbarChevron edge={edge} direction={toolDirection} expanded={open} />
       </button>
       <div className="scroll-area toolbar-scroll-area" inert={!open} aria-hidden={!open}>
@@ -424,7 +427,7 @@ function Workspace() {
           event.stopPropagation();
           buttons[event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (current + delta + buttons.length) % buttons.length]?.focus();
         }}>
-          <Menubar.Root value={open ? menu : ""} onValueChange={setMenu} className="session-menubar" aria-label={t("toolbar")}>
+          {menusMounted && <Menubar.Root value={open ? menu : ""} onValueChange={setMenu} className="session-menubar" aria-label={t("toolbar")}>
             <ToolMenu edge={edge} id="display-menu" label={t("displayMenu")} icon={<Monitor size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label">{t("pictureSize")}</Menubar.Label>
               <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke(value === "actual" ? "mode-actual" : "mode-fit")}>
@@ -481,7 +484,7 @@ function Workspace() {
               </div>
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(2)}>{t("about")}</Menubar.Item>
             </ToolMenu>
-          </Menubar.Root>
+          </Menubar.Root>}
           <Button id="audio" className="icon-button toolbar-action" title={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-label={t(controls.audioEnabled ? "audioOff" : "audioOn")} aria-pressed={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable}>{controls.audioEnabled ? <Volume2 size={19} aria-hidden="true" /> : <VolumeX size={19} aria-hidden="true" />}</Button>
           <Button id="landscape-keyboard" className="icon-button toolbar-action" hidden={!landscape} title={t("showKeyboard")} aria-label={t("showKeyboard")} aria-pressed={false} disabled={!controls.ready}><Keyboard size={19} aria-hidden="true"/></Button>
           {landscape && <Button className="icon-button toolbar-action" title={t("mobileShortcuts")} aria-label={t("mobileShortcuts")} aria-pressed={landscapeShortcuts} onClick={() => setLandscapeShortcuts(!landscapeShortcuts)}><List size={19} aria-hidden="true"/></Button>}
