@@ -1,4 +1,5 @@
 // The desktop socket authenticates signaling. No external STUN, TURN or media service.
+import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
   send: Send;
@@ -25,6 +26,8 @@ export class DesktopPeer {
   private opus = false;
   playing = false;
   metrics = "";
+  private previousRtx = 0;
+  readonly receiverStats = new ReceiverStats();
 
   constructor(private hooks: Hooks, private id: number, private preference: "auto" | "h265" | "h264", audio: boolean) {
     this.pc = new RTCPeerConnection({iceServers: [], bundlePolicy: "max-bundle"});
@@ -95,7 +98,14 @@ export class DesktopPeer {
       case "rtc_stats": {
         const kbps = Math.round(Number(value.bps) / 1000);
         const loss = typeof value.loss === "number" ? (value.loss * 100).toFixed(1)+"%" : "--";
-        this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · " + loss + " loss";
+        const retransmits = Number(value.retransmits);
+        const count = Number(value.packets)-this.packets;
+        const ratio = count>0 ? ((retransmits-this.previousRtx)*100/count).toFixed(1)+"%" : "—";
+        this.previousRtx = retransmits;
+        void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),()=>{
+          if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
+        });
+        this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n丢包 " + loss + " · 重传 " + ratio;
         // A static desktop has no packets. Only time out if media keeps arriving without a decoded frame.
         const packets = Number(value.packets);
         if (this.playing && !document.hidden && packets > this.packets && performance.now()-this.lastFrame > 4500 && this.packets > 0) {

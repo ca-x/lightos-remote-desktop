@@ -465,7 +465,7 @@ function Workspace() {
             <ToolMenu edge={edge} id="info-menu" label={t("connectionInfo")} icon={<Activity size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label connection-state"><span className={controls.ready ? "connection-dot online" : "connection-dot"} aria-hidden="true" /><span aria-live="polite">{status.state}</span></Menubar.Label>
               <div className="session-menu-status">
-                {controls.ready && <><p>{status.performance}</p><p>{status["video-details"]}</p></>}
+                {controls.ready && <><p>{status.performance}</p><p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p></>}
                 {controls.wanted && <p role="status">{status["desktop-status"]}</p>}
                 <p role="status" aria-live="polite">{status.message}</p>
               </div>

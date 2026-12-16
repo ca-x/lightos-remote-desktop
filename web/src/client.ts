@@ -150,6 +150,8 @@ export function createClient(options: ClientOptions = {}) {
           if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
           if (!validDimensions(video.videoWidth, video.videoHeight)) throw Error("Invalid RTC frame");
           if (!current.playing) {
+            renderSamples.length = 0;
+            if(!avcOnly || codec==="H.265")rtcFailure="";
             closeVideo();
             pendingFrame = null;
             pendingFrameId = null;
@@ -158,12 +160,14 @@ export function createClient(options: ClientOptions = {}) {
           }
           if (validDimensions(width, height)) frameSourceSizes.set(0, {width, height});
           resizeCanvas(video.videoWidth,video.videoHeight,0);
+          const drawStart = performance.now();
           drawing?.drawImage(video,0,0,canvas.width,canvas.height);
           cursor.present(embedded);
-          recordFrame(codec, undefined, undefined, true);
+          recordFrame(codec, drawStart, undefined, true);
         },
         failed(retryAVC) {
           if (current !== peer) return;
+          rtcFailure = retryAVC ? "H.265 解码或连接失败，重试 H.264" : "WebRTC 不可用，回退 WebSocket";
           releasePeer(true);
           if (retryAVC && !desktopPaused) offerPeer(true);
         },
@@ -654,6 +658,9 @@ export function createClient(options: ClientOptions = {}) {
   const frameCursorModes = new Map<number, boolean>();
   const rttSamples: number[] = [];
   const renderSamples: number[] = [];
+  let hostMetrics = "", sampledEncoder = "";
+  let connectionDetails = "";
+  let rtcFailure = "";
   let pipelineMetrics: Record<string, { count: number; p50_ms: number | null; p95_ms: number | null }> = {};
   function cursorFreeFrame(id?:number|null) {
     const embedded=typeof id==="number"?(frameCursorModes.get(id)??cursorEmbedded):cursorEmbedded;
@@ -707,7 +714,7 @@ export function createClient(options: ClientOptions = {}) {
       for (const key of frameCursorModes.keys()) if (key <= id) frameCursorModes.delete(key);
       for (const key of frameSourceSizes.keys()) if (key <= id) frameSourceSizes.delete(key);
     }
-    renderedFrames += 1;
+    if (!firstFit && !document.hidden) renderedFrames += 1;
     if (started !== undefined) {
       renderSamples.push(Math.max(0, performance.now() - started));
       if (renderSamples.length > 120) renderSamples.shift();
@@ -730,7 +737,7 @@ export function createClient(options: ClientOptions = {}) {
         if(decodeAttempt.reason) parts.push(decodeAttempt.reason);
       }
     }
-    setText("video-details", parts.join(" · "));
+    setText("video-details", parts.join(" · ") + connectionDetails);
   }
 
   function stopMetrics() {
@@ -741,6 +748,7 @@ export function createClient(options: ClientOptions = {}) {
     rttSamples.length = 0;
     renderSamples.length = 0;
     pipelineMetrics = {};
+    hostMetrics = connectionDetails = rtcFailure = "";
     renderedFrames = 0;
     setText("performance", "-- FPS · RTT -- ms");
     setText("video-details", "等待画面");
@@ -771,13 +779,17 @@ export function createClient(options: ClientOptions = {}) {
       return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "--";
     };
     const details = [
-      `${translate("Encode")} P95 ${serverP95("encode")} ms`,
-      `${translate("Socket send")} P95 ${serverP95("send")} ms`,
-      `ACK P95 ${serverP95("ack")} ms`,
-      `${translate("Decode / draw")} P95 ${renderP95} ms`,
+      sampledEncoder===(activeBackend??"turbojpeg") ? hostMetrics : "",
+      `采集到编码前 P95 ${serverP95("capture_age")} ms · ${translate("Encode")} P95 ${serverP95("encode")} ms`,
+      peer?.playing ? "绘制 P95 "+renderP95+" ms" :
+        `${translate("Socket send")} P95 ${serverP95("send")} ms · ACK P95 ${serverP95("ack")} ms · ${translate("Decode / draw")} P95 ${renderP95} ms`,
     ];
-    if (peer?.playing && peer.metrics) details.push(peer.metrics);
+    if (peer?.playing && peer.metrics) details.push(peer.metrics,peer.receiverStats.details);
+    if (rtcFailure || (!peer?.playing && socketFallback)) details.push(rtcFailure || socketFallback);
     if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
+    connectionDetails = pipelineMetrics.encode || peer?.playing ? "\n"+details.filter(Boolean).join("\n") : "";
+    const description=element("video-details").textContent?.split("\n")[0];
+    if (description) setText("video-details",description+connectionDetails);
     element("performance").setAttribute("title", details.join("\n"));
     setText("performance", `${fps.toFixed(1)} FPS · RTT ${rtt} ms · P95 ${p95} ms`);
     if (pendingPing && now - pendingPing.started >= 5000) {
@@ -1506,7 +1518,13 @@ export function createClient(options: ClientOptions = {}) {
     } else if (value.type === "pong" && pendingPing && value.id === pendingPing.id) {
       latestRtt = Math.max(0, performance.now() - pendingPing.started);
       rttSamples.push(latestRtt);
-      if (value.video_metrics && typeof value.video_metrics === "object") pipelineMetrics = value.video_metrics;
+      if (value.video_metrics && typeof value.video_metrics === "object") {
+        pipelineMetrics = value.video_metrics;
+        const m=value.video_metrics;
+        sampledEncoder=m.encoder_backend??"";
+        hostMetrics=typeof m.encode_fps==="number" && typeof m.source_fps==="number" ? "采样 "+m.source_fps.toFixed(1)+" · 编码 "+m.encode_fps.toFixed(1)+" FPS"+
+          (m.hardware===true?" · 硬编":" · 软编")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
+      }
       if (rttSamples.length > 30) rttSamples.shift();
       pendingPing = null;
     } else if (value.type === "frame_id" && Number.isSafeInteger(value.id) && value.id > 0) {

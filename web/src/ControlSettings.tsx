@@ -114,7 +114,7 @@ export function DockSettings({controls,view,status,mode,inputPickers,editShortcu
       <p>{status.state}</p>
       {controls.ready && <>
         <p>{status.performance}</p>
-        <p>{status["video-details"]}</p>
+        <p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p>
       </>}
       {controls.wanted && (status["desktop-status"] || status.message) && <details>
         <summary>{t("sessionDetails")}</summary>
