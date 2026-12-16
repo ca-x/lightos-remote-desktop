@@ -30,7 +30,7 @@ unsafe extern "C" {
         width: u32,
         height: u32,
         scale: f64,
-        #[cfg(windows)] max_hz: u32,
+        max_hz: u32,
     ) -> i32;
     fn lrd_virtual_stop() -> i32;
 }
@@ -81,7 +81,7 @@ pub(super) fn is_virtual(name: &str) -> bool {
     CString::new(name).is_ok_and(|name| unsafe { lrd_virtual_output(name.as_ptr()) })
 }
 
-fn start_primary(initial: Option<DisplayMode>, _max_hz: u32) -> Result<String> {
+fn start_primary(initial: Option<DisplayMode>, max_hz: u32) -> Result<String> {
     let mut target = [0u8; 128];
     let (width, height, scale) = initial.map_or((0, 0, 1.), |m| (m.width, m.height, m.scale));
     let code = unsafe {
@@ -91,8 +91,7 @@ fn start_primary(initial: Option<DisplayMode>, _max_hz: u32) -> Result<String> {
             width,
             height,
             scale,
-            #[cfg(windows)]
-            _max_hz,
+            max_hz,
         )
     };
     #[cfg(target_os = "macos")]

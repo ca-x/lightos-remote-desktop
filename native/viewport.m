@@ -98,6 +98,7 @@ static CGDirectDisplayID physical;
 static CGDisplayModeRef original;
 static CGDisplayModeRef applied;
 static BOOL virtualPrimary;
+static unsigned primaryHz;
 static BOOL setCanvas(unsigned width, unsigned height, double scale);
 
 // Do not classify an ordinary monitor with an unknown manufacturer as
@@ -306,29 +307,42 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
     if (!display)
       return NO;
   }
-  id<DisplayConfig> settings =
-      [NSClassFromString(@"CGVirtualDisplaySettings") new];
-  settings.hiDPI = density == 2;
-  id mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-      initWithWidth:w
-             height:h
-        refreshRate:60.0];
-  if (!mode)
-    return NO;
-  settings.modes = @[ mode ];
-  if (![display applySettings:settings])
-    return NO;
-  retained = display;
-  return activateCanvas(display, w, h, density);
+  // Only the session's virtual primary may use a faster clock. A mirror
+  // used to fit an existing physical desktop keeps its original 60 Hz.
+  for (unsigned hz = virtualPrimary ? primaryHz : 60; hz >= 60; hz -= 30) {
+    @try {
+      id<DisplayConfig> settings =
+          [NSClassFromString(@"CGVirtualDisplaySettings") new];
+      settings.hiDPI = density == 2;
+      id mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
+          initWithWidth:w
+                 height:h
+            refreshRate:hz];
+      if (!mode)
+        continue;
+      settings.modes = @[ mode ];
+      if (![display applySettings:settings])
+        continue;
+    } @catch (NSException *exception) {
+      if (hz == 60)
+        @throw;
+      continue;
+    }
+    retained = display;
+    if (activateCanvas(display, w, h, density))
+      return YES;
+  }
+  return NO;
 }
 
 int lrd_virtual_stop(void) {
   virtualPrimary = NO;
+  primaryHz = 0;
   return lrd_viewport_reset();
 }
 
 int lrd_virtual_start(char *target, size_t length, unsigned width,
-                      unsigned height, double scale) {
+                      unsigned height, double scale, unsigned maxHz) {
   @autoreleasepool {
     if (retained || physical || virtualPrimary || !supported() || length < 32)
       return -1;
@@ -338,6 +352,7 @@ int lrd_virtual_start(char *target, size_t length, unsigned width,
       // WindowServer's headless placeholder disappears as soon as our
       // display becomes primary. It must never be used as a mirror sink.
       physical = physicalOutput(main) ? main : 0;
+      primaryHz = maxHz == 120 || maxHz == 90 ? maxHz : 60;
       virtualPrimary = YES;
       // The controller may already know its backing size when switching
       // desktops. Start there so WindowServer only has to move windows once.
