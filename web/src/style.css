@@ -313,7 +313,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .settings-tabs button[data-selected] { background: var(--surface); box-shadow: 0 1px 3px #1111; }
 
 /* Reserve the same space on all three tabs. A full keyboard is sized by its
-   columns. An IME is measured separately for each window size. */
+   columns. Measure the IME again when the available width changes. */
 .touch-desktop .mobile-shortcuts {
   --strip: 54px; --edge: 48px; --gap: clamp(3px, .85vw, 6px);
   --inset: clamp(4px, 1.25vw, 12px);

@@ -113,10 +113,11 @@ export function createMobileControls(options: MobileOptions) {
   let fullFrame = { width: Number(input.dataset?.frameWidth) || window.innerWidth,
     height: Number(input.dataset?.frameHeight) || window.innerHeight };
   let keyboardWasVisible = false;
-  // Learn the settled keyboard size for this exact window. The OS can report
-  // many intermediate visual viewports while presenting its input view.
-  let imeFrame = "";
+  // Native IME animations change the window height, sometimes in several
+  // steps. Only a width change invalidates the measured panel size.
+  let imeWidth = 0;
   let imeHeight = 0;
+  let pendingInset = 0;
   let measurement: ReturnType<typeof setTimeout> | null = null;
   const systemPanel = () => docked() && bar.dataset?.system === "true" && bar.dataset.panel === "keyboard";
   const sticky = new Set<string>();
@@ -263,23 +264,28 @@ export function createMobileControls(options: MobileOptions) {
       : Math.max(0, window.innerHeight - visual.height - visual.top);
     const top = docked() ? Math.max(0, Math.min(visual.top, inset)) : bounds.top;
     viewport.classList.toggle("compact-mobile", bounds.height <= 500);
-    if (docked()) {
-      const id = bounds.width + "x" + bounds.height;
-      if (id !== imeFrame) {
-        imeFrame = id;
-        imeHeight = 0;
-        viewport.style.removeProperty?.("--measured-ime");
-      }
+    if (docked() && bounds.width !== imeWidth) {
+      imeWidth = bounds.width;
+      imeHeight = 0;
+      pendingInset = 0;
       if (measurement !== null) clearTimeout(measurement);
-      if (systemPanel() && focused() && inset > 80 && !imeHeight) {
-        measurement = setTimeout(() => {
-          measurement = null;
-          if (disposed || !systemPanel() || !focused() || id !== imeFrame) return;
-          imeHeight = Math.round(inset);
-          viewport.style.setProperty("--measured-ime", imeHeight+"px");
-          requestLayout();
-        }, 130);
-      }
+      measurement = null;
+      viewport.style.removeProperty?.("--measured-ime");
+    }
+    const candidate = systemPanel() && focused() && inset > 80 && !imeHeight ? Math.round(inset) : 0;
+    // Scrolling and video layout updates can continue after the keyboard
+    // settles. Restart the measurement only when the inset itself changes.
+    if (candidate !== pendingInset) {
+      pendingInset = candidate;
+      if (measurement !== null) clearTimeout(measurement);
+      measurement = candidate ? setTimeout(() => {
+        measurement = null;
+        pendingInset = 0;
+        if (disposed || !systemPanel() || !focused() || bounds.width !== window.innerWidth) return;
+        imeHeight = candidate;
+        viewport.style.setProperty("--measured-ime", imeHeight + "px");
+        requestLayout();
+      }, 130) : null;
     }
     const editing = docked() && inset > 80 && bar.contains?.(document.activeElement);
     viewport.classList.toggle("editing-settings", !!editing);
@@ -498,11 +504,21 @@ export function createMobileControls(options: MobileOptions) {
     if (closingTimer !== null) clearTimeout(closingTimer);
     closingTimer = null; update(); requestLayout();
   });
+  function waitForKeyboardClose() {
+    if (closingTimer !== null) clearTimeout(closingTimer);
+    closingTimer = setTimeout(() => { closingTimer = null; requestLayout(); }, 350);
+  }
+
+  function resize() {
+    // A host may dismiss the keys and the input accessory in separate steps.
+    if (docked() && closingTimer !== null) waitForKeyboardClose();
+    requestLayout();
+  }
+
   listen(input, "blur", () => {
     composing = false;
     sticky.clear();
-    if (closingTimer !== null) clearTimeout(closingTimer);
-    closingTimer = setTimeout(() => { closingTimer = null; requestLayout(); }, 350);
+    waitForKeyboardClose();
     update(); requestLayout();
   });
   listen(input, "compositionstart", () => {
@@ -697,10 +713,10 @@ export function createMobileControls(options: MobileOptions) {
     if (!keepKeyboard || !docked()) hideKeyboard();
   }
 
-  listen(window.visualViewport, "resize", requestLayout);
+  listen(window.visualViewport, "resize", resize);
   listen(window.visualViewport, "scroll", requestLayout);
   listen(window, "scroll", requestLayout, { passive: true });
-  listen(window, "resize", requestLayout);
+  listen(window, "resize", resize);
   listen(window, "orientationchange", requestLayout);
   listen(window, "blur", () => { cancelTouches(); cancelRepeat(); sticky.clear(); update(); });
   listen(document, "visibilitychange", () => { if (document.hidden) { reset(); hideFullscreenExit(); } });
