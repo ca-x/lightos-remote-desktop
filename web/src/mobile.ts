@@ -229,8 +229,10 @@ export function createMobileControls(options: MobileOptions) {
     const bounds = visualBounds();
     if (!docked()) return bounds;
     const width = window.innerWidth;
+    // Some hosts animate the resize in small steps. Keep the original height
+    // from the first step, even before the keyboard visibility threshold.
     const obscured = (focused() || closingTimer !== null || bar.contains?.(document.activeElement)) && fullFrame.width === width
-      && window.innerHeight < fullFrame.height - 80;
+      && window.innerHeight < fullFrame.height;
     if (!obscured) fullFrame = { width, height: window.innerHeight };
     return { ...fullFrame, left: 0, top: 0 };
   }
@@ -253,7 +255,14 @@ export function createMobileControls(options: MobileOptions) {
       }
     }
     const visual = visualBounds();
-    const inset = Math.max(0, (docked() ? bounds.height : window.innerHeight) - visual.height - visual.top);
+    // A WKWebView may pan the entire page up by the keyboard height. The
+    // visible height still shrank by that amount. Use the pan only to anchor
+    // fixed elements, never to cancel the keyboard measurement.
+    const inset = docked()
+      ? Math.max(0, bounds.height - Math.min(visual.height, window.innerHeight))
+      : Math.max(0, window.innerHeight - visual.height - visual.top);
+    const top = docked() ? Math.max(0, Math.min(visual.top, inset)) : bounds.top;
+    viewport.classList.toggle("compact-mobile", bounds.height <= 500);
     if (docked()) {
       const id = bounds.width + "x" + bounds.height;
       if (id !== imeFrame) {
@@ -276,15 +285,15 @@ export function createMobileControls(options: MobileOptions) {
     viewport.classList.toggle("editing-settings", !!editing);
     viewport.style.setProperty("--mobile-height", `${bounds.height}px`);
     viewport.style.setProperty("--mobile-width", `${bounds.width}px`);
-    viewport.style.setProperty("--mobile-top", `${bounds.top}px`);
+    viewport.style.setProperty("--mobile-top", `${top}px`);
     viewport.style.setProperty("--mobile-left", `${bounds.left}px`);
     viewport.style.setProperty("--dock-width", `${bounds.width}px`);
     viewport.style.setProperty("--dock-left", `${bounds.left}px`);
-    viewport.style.setProperty("--dock-top", `${bounds.top}px`);
+    viewport.style.setProperty("--dock-top", `${top}px`);
     viewport.style.setProperty("--visible-height", `${bounds.height}px`);
     viewport.style.setProperty("--keyboard-inset", `${inset}px`);
     viewport.classList.toggle("software-keyboard-open", touch && (focused() || closingTimer !== null));
-    const keyboardVisible = docked() ? systemPanel() && focused() && inset > 80 :
+    const keyboardVisible = docked() ? systemPanel() && inset > 80 :
       inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
     const reserved = barHeight();
@@ -690,6 +699,7 @@ export function createMobileControls(options: MobileOptions) {
 
   listen(window.visualViewport, "resize", requestLayout);
   listen(window.visualViewport, "scroll", requestLayout);
+  listen(window, "scroll", requestLayout, { passive: true });
   listen(window, "resize", requestLayout);
   listen(window, "orientationchange", requestLayout);
   listen(window, "blur", () => { cancelTouches(); cancelRepeat(); sticky.clear(); update(); });
@@ -741,6 +751,7 @@ export function createMobileControls(options: MobileOptions) {
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
       viewport.classList.toggle("touch-desktop", false);
+      viewport.classList.toggle("compact-mobile", false);
       viewport.classList.toggle("mobile-fullscreen", false);
       viewport.classList.toggle("mobile-landscape", false);
       viewport.classList.toggle("software-keyboard-open", false);

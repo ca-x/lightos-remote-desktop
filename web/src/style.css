@@ -469,13 +469,12 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   .dock-edge:hover, .dock-tabs button[aria-selected=false]:hover { color: var(--text); }
   .mobile-key:hover:not(:disabled):not([aria-pressed=true]), .lightbook-key:hover:not(:disabled):not(.is-pressed) { filter: brightness(.93); }
 }
-@media (max-height: 500px) {
-  .touch-desktop .mobile-shortcuts { --strip: 44px; --gap: 2px; }
-  .touch-desktop .mobile-shortcuts[data-system=false] {
-    --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .64));
-  }
-  .lightbook-legend small { display: none; }
+/* Base the strip on the unobscured window, including during native IME resize. */
+.touch-desktop.compact-mobile .mobile-shortcuts { --strip: 44px; --gap: 2px; }
+.touch-desktop.compact-mobile .mobile-shortcuts[data-system=false] {
+  --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .64));
 }
+.compact-mobile .lightbook-legend small { display: none; }
 @media (max-width: 460px) {
   .dock-tabs:lang(en) button { font-size: 12px; flex-direction: column; gap: 2px; }
   .dock-tabs:lang(en)::before { inset-block: 3px; }
@@ -502,7 +501,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   #tools:not(.is-open):not(:hover):not(:focus-within) .tool-chevron { opacity: .72; }
 }
 .editing-settings .mobile-shortcuts[data-deck=true][data-panel=settings] {
-  top: max(0px, calc(var(--mobile-height) - var(--keyboard-inset) - var(--deck-height)));
+  top: calc(var(--dock-top, 0px) + max(0px, var(--mobile-height) - var(--keyboard-inset) - var(--deck-height)));
   max-height: calc(var(--mobile-height) - var(--keyboard-inset));
 }
 /* Headless UI portals live outside the rotated chrome. */
