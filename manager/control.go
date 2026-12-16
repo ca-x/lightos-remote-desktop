@@ -131,9 +131,15 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 
 func needsWindowsLockAuthorization(state map[string]any) bool {
 	permissions, _ := state["permissions"].(map[string]any)
-	return state["target"] == "win32-x64" &&
-		permissions["can_start"] == true && permissions["lock_screen_authorized"] == false &&
-		permissions["lock_screen_setup_required"] != false
+	return state["target"] == "win32-x64" && permissions["can_start"] == true &&
+		needsWindowsLockSetup(permissions)
+}
+
+func needsWindowsLockSetup(permissions map[string]any) bool {
+	if permissions["lock_screen_authorized"] == true {
+		return permissions["lock_screen_update_available"] == true
+	}
+	return permissions["lock_screen_authorized"] == false && permissions["lock_screen_setup_required"] != false
 }
 
 // A controller acknowledges the wake even when a read-only probe occupies

@@ -25,6 +25,9 @@
     permissions: "请求设备权限", requesting: "等待设备确认", permissionApproved: "权限已批准", permissionUnapproved: "权限未批准", unlockedOnly: "仅在桌面解锁时可访问", container: "LightOS实例", instanceManagedFallback: "版本和状态由lightos管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
     lockHelperUnavailable: "已授权，但 Windows 锁屏服务暂时不可用。请稍后重试，或在这台电脑上解锁。",
+    lockUpdate: "更新锁屏服务",
+    lockUpdateHelp: "锁屏服务有可用更新。点击“更新锁屏服务”，在这台 Windows 电脑上确认。原有授权将保留。",
+    lockUpdateLocked: "锁屏服务有可用更新。请在 Windows 电脑解锁后，从这里发起更新。",
     lockAccessHelp: "如需在锁屏时访问，请点击“请求设备权限”，并在这台 Windows 电脑上确认。",
     lockAccessPending: "请在被控 Windows 电脑上查看“懒猫远程 · 锁屏访问”确认窗口。",
     lockAccessDeferred: "设备尚未收到锁屏授权请求。请确认懒猫客户端在线后重试。",
@@ -60,6 +63,9 @@
     permissions: "Request access", requesting: "Waiting for approval", permissionApproved: "Access approved", permissionUnapproved: "Access not approved", unlockedOnly: "Unlocked desktop only", container: "LightOS instance", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
     lockHelperUnavailable: "Access is approved, but the Windows lock screen is unavailable. Retry shortly or unlock the PC locally.",
+    lockUpdate: "Update lock screen service",
+    lockUpdateHelp: "A lock screen service update is available. Select Update lock screen service and confirm on the PC. Existing access will be preserved.",
+    lockUpdateLocked: "A lock screen service update is available. Unlock the Windows computer before requesting the update here.",
     lockAccessHelp: "To enable access while locked, select Request access and confirm on the Windows computer.",
     lockAccessPending: "Check the Windows computer for the Lazycat Remote lock-screen access dialog.",
     lockAccessDeferred: "The administrator request was not confirmed. Try again and check the controlled Windows computer's own screen.",
@@ -448,19 +454,24 @@
     const permissionApproved = permissions.screen === "granted" && permissions.input === "granted";
     const windowsWithoutHelper = icon === "windows" && item.installed && permissions.lock_screen_authorized === false;
     const lockAuthorizationMissing = windowsWithoutHelper && permissions.lock_screen_setup_required !== false;
+    const lockUpdate = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
+      permissions.lock_screen_update_available === true;
+    const updateLocked = lockUpdate && (item.status === "locked" || ["session_locked", "lock_screen_ready"].includes(permissions.reason_code));
+    const needsSetup = lockAuthorizationMissing || lockUpdate;
     const lockHelperUnavailable = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
       permissions.reason_code === "session_locked" && permissions.can_start === false;
     const waitForUnlock = lockHelperUnavailable ||
       windowsWithoutHelper && permissions.lock_screen_setup_required === false && permissions.reason_code === "session_locked";
     const unlockedOnly = lockAuthorizationMissing && (permissionApproved || permissions.reason_code === "session_locked");
-    if (!lockAuthorizationMissing || permissions.requesting) card.lockRequestFeedback = "";
+    if (!needsSetup || permissions.requesting) card.lockRequestFeedback = "";
     else if (Object.hasOwn(copy.lockRequestResults, permissions.lock_screen_request_result)) {
       card.lockRequestFeedback = copy.lockRequestResults[permissions.lock_screen_request_result];
     }
-    const windowsPermissionMessage = waitForUnlock ? (lockHelperUnavailable ? copy.lockHelperUnavailable : copy.physicalLocked) : lockAuthorizationMissing
-      ? permissions.requesting ? copy.lockAccessPending : card.lockRequestFeedback || copy.lockAccessHelp
-      : "";
-    if (card.actionError === copy.lockAccessDeferred && !lockAuthorizationMissing) card.actionError = "";
+    const windowsPermissionMessage = updateLocked ? copy.lockUpdateLocked
+      : waitForUnlock ? (lockHelperUnavailable ? copy.lockHelperUnavailable : copy.physicalLocked)
+      : !needsSetup ? "" : permissions.requesting ? copy.lockAccessPending
+      : card.lockRequestFeedback || (lockUpdate ? copy.lockUpdateHelp : copy.lockAccessHelp);
+    if (card.actionError === copy.lockAccessDeferred && !needsSetup) card.actionError = "";
     p.permissionSummary.textContent = waitForUnlock ? copy.locked : unlockedOnly ? copy.unlockedOnly : permissionApproved ? copy.permissionApproved : copy.permissionUnapproved;
     p.permissionSummary.hidden = item.kind !== "device";
     const state = item.status || (item.ready ? "running" : "disabled");
@@ -529,8 +540,8 @@
     if (openMenu?.card === card) renderPower(openMenu);
     p.toggle.ariaLabel = `${toggleLabel}: ${item.name}`;
     p.uninstall.disabled = p.toggle.disabled || stopping || stopPending || !item.can_install || !item.can_uninstall;
-    p.request.hidden = item.kind !== "device" || waitForUnlock || permissionApproved && !lockAuthorizationMissing;
-    p.request.textContent = !mac && (permissions.requesting || pendingPermissions.has(item.id)) ? copy.requesting : copy.permissions;
+    p.request.hidden = item.kind !== "device" || waitForUnlock || updateLocked || permissionApproved && !needsSetup;
+    p.request.textContent = !mac && (permissions.requesting || pendingPermissions.has(item.id)) ? copy.requesting : lockUpdate ? copy.lockUpdate : copy.permissions;
     p.request.disabled = item.online === false || !item.managed || !item.installed || switching ||
       (!mac && (pendingPermissions.has(item.id) || permissions.requesting === true));
     p.request.title = !item.installed ? copy.not_installed : windowsPermissionMessage;
@@ -555,7 +566,7 @@
     const runtimeMessage = deployment.stage === "failed" ? deployment.error || copy.failedInstall
       : item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "";
     const macHint = mac && item.managed && item.installed && !permissionApproved;
-    if (macHint || lockAuthorizationMissing) p.request.setAttribute("aria-describedby", p.error.id);
+    if (macHint || needsSetup) p.request.setAttribute("aria-describedby", p.error.id);
     else p.request.removeAttribute("aria-describedby");
     const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeMessage, clientUpdateRequired ? copy.client_update_required : "",
       macHint ? macPermissionsHelp(item) : "", card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,

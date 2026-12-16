@@ -152,7 +152,7 @@ func keepWindowsLockResult(record, previous hostRecord) {
 		return
 	}
 	p, _ := current["permissions"].(map[string]any)
-	if p["lock_screen_authorized"] != false || p["lock_screen_setup_required"] != true {
+	if !needsWindowsLockSetup(p) {
 		return
 	}
 	if p["requesting"] == true {

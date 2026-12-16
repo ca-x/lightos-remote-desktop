@@ -193,12 +193,60 @@ pub(in crate::platform) fn authorized() -> bool {
     allowed
 }
 
+// Installation receipt for the permissions UI only. Authorization and login
+// access must never depend on the receipt. Keep it stable across desktop-only
+// updates, and invalidate it if the installed helper is replaced or rolled back.
+const RECEIPT: &str = "lock-screen.protocol";
+
+fn receipt(dir: &Path, sid: &str) -> Result<String> {
+    let exe = dir.join(BINARY_FILE);
+    validate_managed_path(&exe, false, sid)?;
+    let meta = fs::metadata(exe)?;
+    Ok(format!("2 {} {}", meta.file_size(), meta.last_write_time()))
+}
+
+pub(in crate::platform) fn update_available() -> bool {
+    let check = || -> Result<bool> {
+        let dir = executable_dir()?;
+        let sid = current_user_sid()?;
+        let path = dir.join(RECEIPT);
+        if !existing_service_owner(&dir, &sid)? {
+            return Ok(false);
+        }
+        if !managed_exists(&path)? {
+            return Ok(true);
+        }
+        validate_managed_path(&path, false, &sid)?;
+        let mut installed = String::new();
+        fs::File::open(path)?
+            .take(128)
+            .read_to_string(&mut installed)?;
+        Ok(installed != receipt(&dir, &sid)?)
+    };
+    check().unwrap_or(false)
+}
+
+fn record_install(dir: &Path, sid: &str) -> Result<()> {
+    let data = receipt(dir, sid)?;
+    let staged = dir.join(format!("protocol-{:032x}.tmp", rand::random::<u128>()));
+    write_secure_staging_file(&staged, &settings_sddl(sid, false), sid, |file| {
+        file.write_all(data.as_bytes())?;
+        Ok(())
+    })?;
+    let result = replace(&staged, &dir.join(RECEIPT), sid);
+    if result.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    result
+}
+
 pub(in crate::platform) fn request_setup() -> Result<&'static str> {
     use windows::Win32::UI::WindowsAndMessaging::{
         IDNO, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
         MessageBoxW,
     };
-    if authorized() {
+    let updating = authorized();
+    if updating && !update_available() {
         return Ok("authorized");
     }
     let session = current_session_id()?;
@@ -216,9 +264,15 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
     let choice = unsafe {
         MessageBoxW(
             None,
-            windows::core::w!(
-                "是否允许懒猫远程在这台电脑锁屏时继续访问桌面？选择“是”将申请安装锁屏辅助服务。"
-            ),
+            if updating {
+                windows::core::w!(
+                    "是否更新懒猫远程锁屏服务？更新期间锁屏访问会短暂中断，原有授权将保留。"
+                )
+            } else {
+                windows::core::w!(
+                    "是否允许懒猫远程在这台电脑锁屏时继续访问桌面？选择“是”将申请安装锁屏辅助服务。"
+                )
+            },
             windows::core::w!("懒猫远程 · 锁屏访问"),
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
         )
@@ -338,7 +392,8 @@ pub fn install(owner_sid: &str) -> Result<()> {
                 "unexpected existing Windows lock-screen service"
             );
             validate_managed_path(&executable, false, &sid)?;
-            return refresh_existing_service(&service, &binaries, &executable, &owner, &sid);
+            refresh_existing_service(&service, &binaries, &executable, &owner, &sid)?;
+            return record_install(&binaries, &sid);
         }
         Err(windows_service::Error::Winapi(error))
             if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) => {}
@@ -383,7 +438,7 @@ pub fn install(owner_sid: &str) -> Result<()> {
             let _ = service.delete();
             return Err(error.into());
         }
-        Ok(())
+        record_install(&binaries, &sid)
     })();
     for path in [&staged, &staged_owner] {
         let _ = fs::remove_file(path);

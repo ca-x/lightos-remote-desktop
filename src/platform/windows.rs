@@ -205,7 +205,8 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
     let _apartment = Apartment(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
     let authorized = lock_screen::authorized();
     let blank_password = !authorized && lock_screen::current_console_has_blank_password();
-    let setup_result = if request && !authorized && !blank_password {
+    let update = authorized && lock_screen::update_available();
+    let setup_result = if request && (update || !authorized && !blank_password) {
         if session_active().unwrap_or(false) {
             Some(lock_screen::request_setup().unwrap_or_else(|error| {
                 tracing::warn!(%error, "Windows lock-screen setup was not completed");
@@ -225,6 +226,11 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         authorized
     };
     report.lock_screen_setup_required = !report.lock_screen_authorized && !blank_password;
+    report.lock_screen_update_available = if request {
+        report.lock_screen_authorized && lock_screen::update_available()
+    } else {
+        update
+    };
     Ok(report)
 }
 
