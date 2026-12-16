@@ -385,6 +385,11 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   transform: translateY(calc(var(--deck-height) - var(--strip) - var(--keyboard-inset)));
 }
 .software-keyboard-visible [data-system=true][data-panel=keyboard] .ime-prompt { visibility: hidden; }
+/* Wait for the native keyboard before showing the manual fallback. */
+.touch-desktop:not(.software-keyboard-visible) [data-system=true][data-panel=keyboard] .ime-prompt {
+  animation: ime-wait 480ms step-end;
+}
+@keyframes ime-wait { from { visibility: hidden; } to { visibility: visible; } }
 .lightbook-deck {
   --lightbook-gap: var(--gap);
   --lightbook-key-width: var(--unit);

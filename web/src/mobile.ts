@@ -262,7 +262,7 @@ export function createMobileControls(options: MobileOptions) {
     const inset = docked()
       ? Math.max(0, bounds.height - Math.min(visual.height, window.innerHeight))
       : Math.max(0, window.innerHeight - visual.height - visual.top);
-    const top = docked() ? Math.max(0, Math.min(visual.top, inset)) : bounds.top;
+    const top = docked() ? Math.max(0, visual.top) : bounds.top;
     viewport.classList.toggle("compact-mobile", bounds.height <= 500);
     if (docked() && bounds.width !== imeWidth) {
       imeWidth = bounds.width;
@@ -506,12 +506,20 @@ export function createMobileControls(options: MobileOptions) {
   });
   function waitForKeyboardClose() {
     if (closingTimer !== null) clearTimeout(closingTimer);
-    closingTimer = setTimeout(() => { closingTimer = null; requestLayout(); }, 350);
+    // Only a fallback for hosts that never restore the old window size.
+    closingTimer = setTimeout(() => { closingTimer = null; requestLayout(); }, docked() ? 1000 : 350);
   }
 
   function resize() {
-    // A host may dismiss the keys and the input accessory in separate steps.
-    if (docked() && closingTimer !== null) waitForKeyboardClose();
+    // iOS restores the keys and the form accessory in separate resizes.
+    // Release on the actual return to full height, not the first resize.
+    if (docked() && closingTimer !== null) {
+      if (window.innerWidth !== fullFrame.width ||
+          Math.min(window.innerHeight, visualBounds().height) >= fullFrame.height - 1) {
+        clearTimeout(closingTimer);
+        closingTimer = null;
+      } else waitForKeyboardClose();
+    }
     requestLayout();
   }
 

@@ -2785,7 +2785,9 @@ export function createClient(options: ClientOptions = {}) {
     },
     layout: () => { updateCanvasDensity(); pictureZoom.layout(); layoutTools(); scheduleAutoResize(); scheduleVideoScale(); },
   });
-  setLightBook(options.lightBook === true);
+  // With a pre-focused input the keyboard can already be on screen.
+  // Place the dock before the first paint and the initial resolution request.
+  if (lightBookEnabled) mobile.refreshLayout();
   wanted = true;
   setToolsOpen(false);
   updateDisplayMode();
