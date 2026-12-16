@@ -185,7 +185,10 @@ pub(crate) fn physical_output_selection(
     }
     let selected = match requested {
         Some(name) => outputs.iter().find(|output| output.name == name),
-        None => outputs.first(),
+        None => outputs
+            .iter()
+            .find(|o| o.x == 0 && o.y == 0)
+            .or_else(|| outputs.first()),
     }
     .ok_or_else(|| anyhow::anyhow!("所选显示器不可用，请刷新显示器列表"))?
     .name
@@ -311,24 +314,34 @@ impl LinuxHost {
             );
         }
         let selected = backend::probe(&target, false, Some(&cancelled))?.require_available()?;
-        let active: Arc<dyn DesktopBackend> =
-            if !session.is_owned() && selected == BackendKind::Portal {
-                Arc::new(backend::DeferredPortalBackend::new())
+        // An attached service can start before any viewer. Binding capture
+        // to the entire root here would bypass per-monitor selection on the
+        // first connection and keep the original capture alive after unplug.
+        let per_viewer = !session.is_owned()
+            && (selected == BackendKind::Portal
+                || session_displays(config, &session)
+                    .outputs()
+                    .is_ok_and(|v| !v.is_empty()));
+        let active: Arc<dyn DesktopBackend> = if per_viewer {
+            if selected != BackendKind::Portal {
+                backend::guarded::require_attachable(&target, selected)?;
+            }
+            Arc::new(backend::DeferredBackend::for_kind(selected))
+        } else {
+            let active = backend::start_selected(
+                selected,
+                target.clone(),
+                config.fps,
+                config.quality,
+                None,
+                cancelled,
+            )?;
+            if session.is_owned() {
+                active
             } else {
-                let active = backend::start_selected(
-                    selected,
-                    target.clone(),
-                    config.fps,
-                    config.quality,
-                    None,
-                    cancelled,
-                )?;
-                if session.is_owned() {
-                    active
-                } else {
-                    backend::guarded::attach(active, target)?
-                }
-            };
+                backend::guarded::attach(active, target)?
+            }
+        };
         Ok(context(config, active, session))
     }
     fn attach_physical(

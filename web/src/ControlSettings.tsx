@@ -94,7 +94,7 @@ export function DockSettings({controls,view,status,mode,inputPickers,editShortcu
           {controls.choices.map(c=><option key={c.mode} value={c.mode} disabled={!c.available}>{translateClient(c.label)}</option>)}
         </select></label>}
       {controls.desktopMode==="physical" && controls.outputs.length>0 && <label className="touch-option">{t("monitor")}
-        <select value={view.output} disabled={!controls.ready || controls.switchingDesktop} onChange={e=>choose("monitor-source",e.target.value)}>
+        <select value={view.output} disabled={controls.switchingDesktop} onChange={e=>choose("monitor-source",e.target.value)}>
           {controls.outputs.map(o=><option key={o.name} value={o.name}>{o.name} · {o.width} × {o.height}</option>)}
         </select></label>}
       <Switch label={t("sound")} disabled={!controls.ready || !controls.audioAvailable}

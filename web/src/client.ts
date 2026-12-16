@@ -950,7 +950,7 @@ export function createClient(options: ClientOptions = {}) {
     element("desktop-source").disabled = desktopChoices.length === 0;
     element("desktop-source").value = desktopMode;
     element("monitor-controls").hidden = desktopMode !== "physical" || desktopChoices.length === 0;
-    element("monitor-source").disabled = !ready || switchingDesktop || desktopOutputs.length === 0;
+    element("monitor-source").disabled = switchingDesktop || desktopOutputs.length === 0;
     element("audio").disabled = !ready || desktopPaused || lockScreenEpoch !== null || !audioAvailable;
     const audioLabel = audioContext && (!audioEnabled || audioContext.state === "running") ? "关闭声音" : "开启声音";
     for (const attribute of ["aria-label", "title", "data-tip"]) element("audio").setAttribute(attribute, translate(audioLabel));
@@ -1351,6 +1351,18 @@ export function createClient(options: ClientOptions = {}) {
     if (!value || typeof value !== "object") return;
     if (typeof value.type === "string" && value.type.startsWith("rtc_")) {
       peer?.receive(value);
+      return;
+    }
+    if (value.type === "output_removed" && desktopMode === "physical" && !switchingDesktop) {
+      peer?.input?.stop(false);
+      preview.invalidate(false);
+      uploads.reset();
+      disconnect();
+      selectedOutput = null;
+      connectionFailure = "Monitor disconnected. Select an available display.";
+      populateDesktops({desktops: desktopChoices, outputs: value.outputs});
+      message(connectionFailure);
+      desktopStatus(connectionFailure);
       return;
     }
     if (clipboard.receive(value)) return;

@@ -190,6 +190,7 @@ const clientPairs: [string, string][] = [
   ["Resize virtual desktop", "调整虚拟桌面分辨率"], ["Physical monitor resolution cannot be changed here", "物理桌面不支持更改显示器分辨率"],
   ["Desktop locked or temporarily unavailable.", "桌面已锁定或暂时不可用。"],
   ["Enter your password on the system lock screen to unlock.", "在系统锁屏界面输入密码以解锁。"],
+  ["Monitor disconnected. Select an available display.", "显示器已断开，请选择可用的显示器。"],
   ["Choose a physical monitor", "选择一块物理显示器"],
 ];
 

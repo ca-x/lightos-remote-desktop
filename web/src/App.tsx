@@ -444,7 +444,7 @@ function Workspace() {
                 {sharedPrimary && <Menubar.Label className="session-menu-label primary-display-hint">{sharedPrimary.available
                   ? t("sharedDesktopHint") : translateClient(sharedPrimary.reason ?? "")}</Menubar.Label>}
               </Submenu></>}
-              {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={!controls.ready || controls.switchingDesktop}>
+              {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={controls.switchingDesktop}>
                 <Menubar.RadioGroup value={view.output} onValueChange={(value) => choose("monitor-source", value)}>{controls.outputs.map((output) => <Choice key={output.name} value={output.name}>{output.name} · {output.width} × {output.height}</Choice>)}</Menubar.RadioGroup>
               </Submenu>}
               <Menubar.Separator className="session-menu-separator" /><Menubar.Item className="session-menu-item" onSelect={() => showSettings(0)}>{t("moreDisplaySettings")}<SlidersHorizontal className="menu-trailing" size={15} aria-hidden="true" /></Menubar.Item>

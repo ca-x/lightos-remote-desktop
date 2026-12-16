@@ -1144,6 +1144,8 @@ async fn stream_connection(
     let mut capture_encode_samples = LatencySamples::default();
     let mut send_samples = LatencySamples::default();
     let transmit = async {
+        let removed = wait_for_output_removal(&state);
+        tokio::pin!(removed);
         let mut capture_paused = false;
         let mut observed_epoch = state.backend.privacy_epoch();
         // An old H264 encoder can retain raw pixels even when a lock and
@@ -1214,6 +1216,13 @@ async fn stream_connection(
                 };
             let mut outgoing_epoch = None;
             let outgoing = tokio::select! {
+                outputs = &mut removed => {
+                    rtc_events.input.activate(0);
+                    rtc.take();
+                    let message = Message::Text(json!({"type":"output_removed","outputs":outputs}).to_string().into());
+                    let _ = timeout(STREAM_WRITE_TIMEOUT,writer.send(message)).await;
+                    break;
+                }
                 changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline), if state.codec_capabilities.initialized() && (can_encode || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A frame can win this select before the capability update.
@@ -1687,6 +1696,38 @@ async fn stream_connection(
     )
     .await;
     Some(release_requested)
+}
+
+// Some compositors retain a disabled output and the last successful
+// screenshot. A fresh, nonempty topology must confirm the disappearance
+// twice. A transient probe failure or lock transition is not an unplug.
+async fn wait_for_output_removal(state: &AppState) -> Vec<DisplayOutput> {
+    let Some(name) = state
+        .output
+        .as_ref()
+        .filter(|_| state.desktop == DesktopMode::Physical && state.outputs.len() > 1)
+    else {
+        return std::future::pending().await;
+    };
+    let mut missing = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(if missing { 300 } else { 1200 })).await;
+        if state.backend.paused() || state.backend.lock_screen_epoch().is_some() {
+            missing = false;
+            continue;
+        }
+        let displays = state.displays.clone();
+        let current = tokio::task::spawn_blocking(move || displays.outputs()).await;
+        match current {
+            Ok(Ok(outputs)) if !outputs.is_empty() && !outputs.iter().any(|o| &o.name == name) => {
+                if missing {
+                    return outputs;
+                }
+                missing = true;
+            }
+            _ => missing = false,
+        }
+    }
 }
 
 // A transient slow link must not tear down an otherwise live desktop. Input
