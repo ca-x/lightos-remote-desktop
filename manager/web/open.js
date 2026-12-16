@@ -3,6 +3,7 @@ import { animateConnection } from "./connecting.js";
 const zh = navigator.language.toLowerCase().startsWith("zh");
 const query = new URLSearchParams(location.search);
 const id = query.get("id");
+const direct = location.pathname.startsWith("/remote-desktop/");
 const fromLightOS = query.get("from") === "lightos";
 const destination = "/desktop/" + id + "/" + (fromLightOS ? "?from=lightos" : "");
 const loader = document.querySelector("canvas");
@@ -13,7 +14,7 @@ const status = card.querySelector("[role=status]");
 document.documentElement.lang = zh ? "zh-CN" : "en";
 loader.setAttribute("aria-label", zh ? "正在连接远程桌面" : "Connecting to remote desktop");
 const stop = animateConnection(loader);
-back.href = fromLightOS ? "/return/lightos" : "/";
+back.href = !direct && fromLightOS ? "/return/lightos" : "/";
 back.textContent = zh ? "返回主页" : "Back home";
 button.textContent = zh ? "立即重试" : "Retry now";
 card.querySelector("h1").textContent = zh ? "暂时无法连接桌面" : "Desktop unavailable";
@@ -26,7 +27,7 @@ function recover(reason,auto=true) {
   firstFailure ||= Date.now();
   // The initial failure isn't a retry. Short outages never open the panel.
   const failedRetries = attempts++;
-  const delay = Math.min(15, 2 ** Math.min(failedRetries,4));
+  const delay = [1,2,5,8][failedRetries] ?? 15;
   if (auto) {
     retry = setTimeout(connect,delay*1000);
     if (card.hidden && (failedRetries < 3 || Date.now()-firstFailure < 8000)) return;
@@ -54,7 +55,7 @@ async function connect() {
   if (busy) return;
   clearTimeout(retry);
   clearInterval(countdown);
-  if (!/^[0-9a-f]{32}$/.test(id)) {
+  if (!direct && !/^[0-9a-f]{32}$/.test(id)) {
     recover(zh?"桌面地址无效，请返回主页重新选择设备。":"Invalid desktop link. Select a device on the home page.",false);
     button.hidden=true;
     return;
@@ -64,6 +65,14 @@ async function connect() {
   status.hidden = false;
   status.textContent = zh ? "正在重新连接…" : "Reconnecting…";
   try {
+    if (direct) {
+      // LightOS can still serve this page while its instance is booting.
+      // A probe uses the authenticated URL but never follows a login redirect.
+      const page = await fetch(location.href, {cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});
+      if (!page.ok || !page.headers.get("content-type")?.includes("text/html")) throw Error();
+      location.reload();
+      return;
+    }
     const response = await fetch(query.has("recover") ? "/api/targets" : "/api/targets?kind=device",{cache:"no-store",signal:AbortSignal.timeout(8000)});
     if (response.redirected || response.status===401) {
       recover(zh?"登录已过期，请返回主页重新登录。":"Sign in again from the home page.",false);
@@ -72,7 +81,7 @@ async function connect() {
     if (!response.ok) throw Error();
     const item = (await response.json()).targets.find(target=>target.id===id);
     if (!item?.online) {
-      recover(zh?"设备暂时离线。若正在重启，开机后将自动恢复连接。":"The device is offline. We’ll reconnect when it comes online.");
+      recover(zh?"设备暂时离线，开机后将自动恢复连接。":"The device is offline. We’ll reconnect when it comes online.");
       return;
     }
     if (item.current_device || item.status==="permission_required" || item.kind==="device" && (!item.access_enabled || !item.installed)) {
@@ -99,7 +108,7 @@ async function connect() {
     }
     recover(zh?"设备已在线，正在等待桌面服务就绪。":"The device is online. Waiting for the desktop service.");
   } catch {
-    recover(zh?"暂时无法访问设备，请检查网络连接。":"Can’t reach the device. Check your network connection.");
+    recover(zh?"请检查网络连接，或等待设备重新上线。":"Can’t reach the device. Check your network connection.");
   } finally { busy=false; }
 }
 

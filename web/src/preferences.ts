@@ -79,9 +79,10 @@ let reading = false;
 let revision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let failed = false;
+let account = !!meta;
 
 export function preferenceValue(key: string) {
-  if (meta) return current.get(key) ?? null;
+  if (account) return current.get(key) ?? null;
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -96,6 +97,18 @@ function accept(values: Record<string,unknown> | null, notify: boolean) {
   }
 }
 if (meta) accept(JSON.parse(meta.content),false);
+
+// A direct link from LightOS uses its own authenticated gateway instead of
+// the remote manager's decorated HTML. An independent viewer stays local.
+export async function loadLightOSPreferences() {
+  try {
+    const response = await fetch(endpoint, {cache:"no-store",signal:AbortSignal.timeout(1800)});
+    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
+    const values = await response.json();
+    account = true;
+    accept(values,false);
+  } catch { /* LightOS can also run without the optional remote application. */ }
+}
 
 function failure(value: boolean) {
   if (failed === value) return;
@@ -129,7 +142,7 @@ async function flush() {
 }
 
 export function savePreference(key: string,value: string) {
-  if (!meta) {
+  if (!account) {
     try { localStorage.setItem(key,value); } catch {}
     return;
   }
@@ -143,7 +156,7 @@ export function savePreference(key: string,value: string) {
 }
 
 export function watchControlPreferences() {
-  if (!meta) return;
+  if (!account) return;
   const poll = async () => {
     if (pending.size) { void flush(); return; }
     if (document.hidden || reading || writing) return;

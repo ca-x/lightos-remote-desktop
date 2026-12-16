@@ -145,13 +145,14 @@ func main() {
 	mux.HandleFunc("/api/hosts/{id}/{action}", s.hosts.control)
 	mux.HandleFunc("/api/previews/{id}", s.preview)
 	mux.HandleFunc("/desktop/", s.desktop)
+	mux.Handle("GET /viewer/", http.StripPrefix("/viewer/", http.FileServer(http.Dir("/lzcapp/pkg/content/viewer"))))
 	mux.HandleFunc("GET /return/lightos", returnToLightOS)
 	mux.Handle("/", http.FileServer(http.FS(web)))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !strings.HasPrefix(r.URL.Path, "/desktop/") {
-			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
 		}
 		if owner(r) == "" {
 			writeFailure(w, http.StatusUnauthorized, "login_required")

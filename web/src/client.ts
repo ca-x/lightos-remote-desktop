@@ -264,7 +264,8 @@ export function createClient(options: ClientOptions = {}) {
   let discoveryController: AbortController | null = null;
   let mobile: ReturnType<typeof createMobileControls> | null = null;
   let lightBook: ReturnType<typeof createLightBookInput> = null;
-  let lightBookEnabled = false;
+  let lightBookEnabled = options.lightBook === true;
+  viewport.classList.toggle("lightbook-mode",lightBookEnabled);
   let discoveryReason = "";
   let publishedView: SessionView | undefined;
   let keyChords = false;
@@ -786,16 +787,15 @@ export function createClient(options: ClientOptions = {}) {
     const view = viewerSize();
     const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
     const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
-    // Windows drivers often only offer fixed aspect ratios. On PC, fit the
-    // whole desktop to the input rectangle so both window controls and the
-    // taskbar stay in view. Touch viewers can pan a larger mismatch instead.
+    // A fixed Windows mode can be taller or wider than a phone's keyboard
+    // viewport. Use the entire frame. Never crop the taskbar or window edge.
     const fitWindowsPC = remoteWindows && (!view.bounds || mobileLandscape);
     const difference = Math.abs(sourceWidth * view.height / (sourceHeight * view.width) - 1);
     const matched = follow && view.width > 0 && view.height > 0 &&
       (fitWindowsPC || difference <= (mobileFollow ? 0.10 : 0.01));
     viewport.classList.toggle("match-viewport", matched);
-    const cover = (mobileFollow && !matched) ||
-      (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport);
+    const cover = !remoteWindows && ((mobileFollow && !matched) ||
+      (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport));
     viewport.classList.toggle("cover-viewport", cover);
     pictureZoom.setCover(cover);
     viewport.classList.toggle("native-pixel-fit", !view.bounds && !nativeViewport && desktopMode !== "physical" && matchedDensity);
@@ -1146,7 +1146,8 @@ export function createClient(options: ClientOptions = {}) {
     updateControls();
     // A managed host may have rebooted and registered its agent without
     // starting the desktop service. Try the warm socket once before launch.
-    if (managedID && failures >= 2 && navigator.onLine !== false) {
+    const startHost = !failures && document.querySelector?.('meta[name="lazycat-managed-desktop"]')?.getAttribute("content") === "launch";
+    if (managedID && (failures >= 2 || startHost) && navigator.onLine !== false) {
       const request = new AbortController();
       relaunch = request;
       const deadline = setTimeout(() => request.abort(), 15000);
@@ -2421,7 +2422,7 @@ export function createClient(options: ClientOptions = {}) {
       reflectSize(sourceWidth, sourceHeight);
       updateCanvasDensity();
       scheduleAutoResize();
-      const fallback = touch ? "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"
+      const fallback = touch && !remoteWindows ? "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"
         : "系统未接受目标尺寸，已将原桌面缩放至整个窗口";
       message([reason, translate(fallback)].filter(Boolean).join(" · "));
     } else {
@@ -2789,7 +2790,8 @@ export function createClient(options: ClientOptions = {}) {
   setToolsOpen(false);
   updateDisplayMode();
   updateControls();
-  if (drawing) connect();
+  if (drawing && managedID) void retryConnection();
+  else if (drawing) connect();
   else { disconnect(); message("Canvas rendering is unavailable in this browser."); }
   return {
     destroy, setLightBook, toggleLandscape, refreshDesktops,

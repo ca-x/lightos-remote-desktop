@@ -68,8 +68,8 @@ export function ShortcutSettings({items,change,close,syncFailed}:Props) {
     <header>
       <button type="button" onClick={back} aria-label={t("back")}><ChevronLeft size={20}/></button>
       <strong>{t(!draft?"shortcutSettings":editingExisting?"editShortcut":"addShortcut")}</strong>
-      {draft ? <button type="submit" form="shortcut-edit" disabled={duplicate}>{t("save")}</button> :
-        <button type="button" disabled={items.length>=64} onClick={()=>edit(-1)} aria-label={t("addShortcut")}><Plus size={20}/></button>}
+      {draft ? <button key="save" type="submit" form="shortcut-edit" disabled={duplicate}>{t("save")}</button> :
+        <button key="add" type="button" disabled={items.length>=64} onClick={()=>edit(-1)} aria-label={t("addShortcut")}><Plus size={20}/></button>}
     </header>
     {syncFailed && <p role="status">{t("syncRetry")}</p>}
     {draft && <form id="shortcut-edit" onSubmit={event=>{

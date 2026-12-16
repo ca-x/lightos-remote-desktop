@@ -110,7 +110,8 @@ export function createMobileControls(options: MobileOptions) {
   let frame: number | null = null;
   let closingTimer: ReturnType<typeof setTimeout> | null = null;
   let keyboardReference = 0;
-  let fullFrame = { width: 0, height: 0 };
+  let fullFrame = { width: Number(input.dataset?.frameWidth) || window.innerWidth,
+    height: Number(input.dataset?.frameHeight) || window.innerHeight };
   let keyboardWasVisible = false;
   // Learn the settled keyboard size for this exact window. The OS can report
   // many intermediate visual viewports while presenting its input view.
@@ -203,7 +204,7 @@ export function createMobileControls(options: MobileOptions) {
       const action = button.dataset.mobileAction;
       button.disabled = !["menu", "fullscreen"].includes(action ?? "") && (!options.ready() || (action === "audio" && !options.audioAvailable?.()));
     }
-    input.disabled = !options.ready() && !(focused() && docked());
+    input.disabled = !options.ready() && !(focused() && systemPanel());
     toggle.disabled = !options.ready();
     toggle.setAttribute("aria-pressed", String(focused()));
     for (const attribute of ["title", "aria-label"]) toggle.setAttribute(attribute, options.translate(focused() ? "Hide keyboard" : "Show keyboard"));
@@ -286,7 +287,11 @@ export function createMobileControls(options: MobileOptions) {
     const keyboardVisible = docked() ? systemPanel() && focused() && inset > 80 :
       inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
-    viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
+    const reserved = barHeight();
+    // Candidate rows or a new keyboard can make the visible strip taller
+    // than the saved panel height. Fit locally without resizing the host.
+    const strip = keyboardVisible && docked() ? bar.querySelector(".dock-strip")?.getBoundingClientRect().height ?? 0 : 0;
+    viewport.style.setProperty("--mobile-bar-height", `${strip ? Math.max(reserved, inset + strip) : reserved}px`);
     options.layout();
   }
 
@@ -351,8 +356,14 @@ export function createMobileControls(options: MobileOptions) {
     if (options.lightBook?.()) options.composition?.();
     resetField();
     input.focus({ preventScroll: true });
+    requestSoftwareKeyboard();
     update();
     requestLayout();
+  }
+
+  function requestSoftwareKeyboard() {
+    const keyboard = (navigator as Navigator & {virtualKeyboard?: {show():void}}).virtualKeyboard;
+    try { keyboard?.show(); } catch { /* Some browsers require a tap in this document. */ }
   }
 
   function toggleKeyboard() {
@@ -691,6 +702,11 @@ export function createMobileControls(options: MobileOptions) {
   observer?.observe(viewport);
   observer?.observe(canvas);
   hideFullscreenExit();
+  if (systemPanel() && focused()) {
+    keyboardReference = fullFrame.height;
+    resetField();
+    requestSoftwareKeyboard();
+  }
   update();
   requestLayout();
   return {

@@ -409,9 +409,14 @@
       }
     });
     connect.addEventListener("click", event => {
-      if (!canAskMac(card.target)) return;
-      event.preventDefault();
-      showPermissionDetails(card.target, true, true);
+      if (canAskMac(card.target)) {
+        event.preventDefault();
+        showPermissionDetails(card.target, true, true);
+      } else if (mobile && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+                 /^[a-f0-9]{32}$/.test(card.target.id) && card.target.url === "/desktop/"+card.target.id+"/") {
+        event.preventDefault();
+        void enterMobileDesktop(card.target).catch(() => location.replace(connect.href));
+      }
     });
     power.addEventListener("click", () => void changePower(card));
     uninstall.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "uninstall"); });
@@ -640,11 +645,13 @@
     }
   }
   async function load(force = false) {
-    if (document.hidden) return;
+    if (entering || document.hidden) return;
     if (busy) { reloadRequested ||= force; return; }
     busy = true;
     refreshedAt = Date.now();
     const revision = controlRevision, scope = permissionRefresh;
+    const initialControls = mobile && !cards.size ? loadControls() : null;
+    if (mobile && !initialControls) void loadControls();
     if (!cards.size) status.textContent = copy.loading;
     const controller = new AbortController(); pending = controller;
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -655,6 +662,7 @@
       const data = await response.json();
       if (!Array.isArray(data.targets)) throw Error("failed");
       if (revision !== controlRevision) { reloadRequested = true; return; }
+      if (initialControls) await initialControls;
       const targets = data.targets.filter(item => {
         if (!item || typeof item.id !== "string" || typeof item.url !== "string" || typeof item.name !== "string") return false;
         try { const url = new URL(item.url, location.href); return url.protocol === "https:" && !url.username && !url.password || url.origin === location.origin && url.pathname.startsWith("/desktop/"); } catch { return false; }
@@ -678,9 +686,71 @@
     const requesting = [...cards.values()].some(card => card.target.permissions?.requesting);
     if (Date.now() - refreshedAt >= (transitioning ? 250 : active || requesting ? 1000 : 4000)) void load();
   }
-  let timer;
+  let timer, entering = false, controls = {};
+  async function loadControls() {
+    try {
+      const response = await fetch("/api/control-preferences", {cache:"no-store", signal:AbortSignal.timeout(1800)});
+      if (response.ok) controls = await response.json();
+    } catch { /* The live viewer also synchronizes on focus. */ }
+  }
+
+  // WKWebView permits the software keyboard to open during the tap on the
+  // device. Keep this exact field and document alive across authorization,
+  // host startup and the first decoded picture.
+  async function enterMobileDesktop(target) {
+    if (entering) return;
+    entering = true;
+    stopRefresh();
+    const root = element("div");
+    root.id = "root";
+    const loader = element("canvas");
+    loader.setAttribute("aria-label",zh ? "正在连接远程桌面" : "Connecting to remote desktop");
+    root.append(loader);
+    const input = element("textarea", "mobile-input");
+    input.id = "mobile-input";
+    input.dataset.sessionInput = "true";
+    input.dataset.frameWidth = innerWidth;
+    input.dataset.frameHeight = innerHeight;
+    input.tabIndex = -1;
+    input.setAttribute("autocorrect","off");
+    input.setAttribute("autocapitalize","off");
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.inputMode = "text";
+    input.enterKeyHint = "enter";
+    input.setAttribute("aria-label",zh ? "远程桌面键盘输入" : "Remote desktop keyboard input");
+    const previous = document.querySelector('link[rel="stylesheet"]');
+    document.documentElement.classList.add("entering-desktop");
+    document.body.replaceChildren(root, input);
+    document.querySelector('meta[name=viewport]').content = "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual";
+    window.scrollTo(0,0);
+    if (controls.lightbook !== "on") input.focus({preventScroll:true});
+    const meta = (name,content) => {
+      const node = document.createElement("meta");
+      node.name = name;
+      node.content = content;
+      document.head.append(node);
+    };
+    meta("lazycat-controls",JSON.stringify(controls));
+    meta("lightos-desktop-name",target.name);
+    if (target.runtime_version) meta("lightos-version",target.runtime_version);
+    if (target.managed) meta("lazycat-managed-desktop",target.ready ? "true" : "launch");
+    history.pushState(null,"",target.url);
+    window.addEventListener("popstate",()=>location.reload(),{once:true});
+    const style = document.createElement("link");
+    style.rel = "stylesheet";
+    style.href = "/viewer/style.css";
+    const loaded = new Promise((resolve,reject) => {style.onload=resolve;style.onerror=reject;});
+    document.head.append(style);
+    const {animateConnection} = await import("/connecting.js");
+    const stop = animateConnection(loader);
+    await loaded;
+    previous?.remove();
+    try { await import("/viewer/app.js"); }
+    finally { stop(); document.documentElement.classList.remove("entering-desktop"); }
+  }
   function startRefresh() {
-    if (document.hidden || timer !== undefined) return;
+    if (entering || document.hidden || timer !== undefined) return;
     permissionRefresh = { controller: new AbortController(), pending: new Set(), nextCheck: 0 };
     timer = setInterval(refresh, 250);
     void load(true);
