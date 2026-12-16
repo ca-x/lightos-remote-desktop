@@ -1282,6 +1282,7 @@ async fn stream_connection(
     // change on a liveness update or grow while the network is blocked.
     let mut refine_deadline: Option<(Instant, u32)> = None;
     let mut refinements = 0;
+    let mut recovery_pass = false;
     let mut encode_samples = LatencySamples::default();
     let mut capture_age_samples = LatencySamples::default();
     let mut capture_encode_samples = LatencySamples::default();
@@ -1470,6 +1471,7 @@ async fn stream_connection(
                     if matches!(changed,Ok(true)) || last_sample.is_none() {
                         let moving = last_sample.is_some_and(|t| captured_at.saturating_duration_since(t)<Duration::from_millis(200));
                         last_sample = Some(captured_at);
+                        recovery_pass = false;
                         counts.1 = counts.1.saturating_add(1);
                         if let Some(elapsed) = frame.capture_duration {
                             capture_samples.record(elapsed);
@@ -1592,9 +1594,23 @@ async fn stream_connection(
                                     if !encoded.data.is_empty() { counts.2=counts.2.saturating_add(1); }
                                     let (limit, strategy) = { let flow = pacing.borrow(); (encoder_fps.min(flow.viewer_hz()), flow.strategy()) };
                                     let timing = rtc::FrameTiming { captured: captured_at, started: encode_started, refinement };
+                                    // A late loss repair can replace both settled passes with a
+                                    // low-budget IDR. A constrained final pass can also run out of
+                                    // bits before the link recovers. Allow one last, paced update
+                                    // per changed capture, never a timer that feeds itself.
+                                    let settle = !recovery_pass && refinements == 0 && !encoded.data.is_empty()
+                                        && selected_backend == Some(EncoderBackend::Nvenc) && encoder_fps >= 30
+                                        && link.budget >= 400_000
+                                        && ((refresh_requested && encoded.key && link.repair_pending())
+                                            || (idle_ms == Some(rtc::RECOVERY_MS) && link.budget < 1_800_000));
                                     if link.submit(timing,encoded.data,limit,(width,height),strategy,activity.scene).is_err() {
                                         // An encoded reference frame was lost before transmission.
                                         encoder.take();
+                                    } else if settle {
+                                        recovery_pass = true;
+                                        refinements = 1;
+                                        let delay = rtc::RECOVERY_MS;
+                                        refine_deadline = Some((encode_started + Duration::from_millis(u64::from(delay)),delay));
                                     }
                                     continue;
                                 }

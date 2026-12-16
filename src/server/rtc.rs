@@ -129,6 +129,9 @@ impl Link {
         self.refresh = true;
         true
     }
+    pub fn repair_pending(&self) -> bool {
+        self.refresh && self.last_repair.is_some()
+    }
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
     }
@@ -141,7 +144,7 @@ impl Link {
     ) -> EncoderRate {
         let base = media_codec::default_bitrate_for_fps(width, height, cap);
         let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
-        // Only the two scheduled refinements can spend the preceding idle
+        // Only scheduled refinements can spend the preceding idle
         // interval on detail. The hardware codec clock stays fixed.
         // Keep the live frame budget and RTP pacer independent of this hint.
         let bitrate_bps = match refinement {
