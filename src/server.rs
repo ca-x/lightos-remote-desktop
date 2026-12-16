@@ -1541,7 +1541,18 @@ async fn stream_connection(
                             let rate = if let Some(link) = rtc.as_ref().filter(|link|link.live) {
                                 link.rate(width, height, encoder_fps, selected_backend.zip(idle_ms))
                             } else {
-                                encoder_rate(width, height, encoder_fps, target)
+                                // A slow ACK window reduces WebSocket quality even
+                                // after scrolling stops. Charge at most three reduced
+                                // frame slots or two normal ones to a scheduled pass.
+                                // Keep the ACK window and the live rate target intact.
+                                let mut rate = encoder_rate(width, height, encoder_fps, target);
+                                if refinement && target.quality_percent < 100
+                                    && selected_backend == Some(EncoderBackend::Nvenc)
+                                {
+                                    let base = media_codec::default_bitrate_for_fps(width, height, encoder_fps);
+                                    rate.bitrate_bps = (rate.bitrate_bps * 3).min(base * 2);
+                                }
+                                rate
                             };
                             if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
                             #[cfg(any(windows,target_os = "macos",target_os = "linux"))]
