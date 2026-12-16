@@ -54,6 +54,7 @@ async function transmit(job:Batch,pressure:Options["pressure"]) {
       finished=true;
       job.progress.value=1;
       job.title.textContent="上传完成";
+      job.title.removeAttribute("title");
       job.status.textContent=(ack.opened?"已保存到 ":"请打开 ")+"Downloads/"+ack.folder;
     } else error="无法保存，请检查重名、文件名和剩余空间";
   };
@@ -72,6 +73,7 @@ async function transmit(job:Batch,pressure:Options["pressure"]) {
       await room();
       index++;
       job.title.textContent="正在上传 "+path;
+      job.title.title=path;
       socket.send(JSON.stringify(file?{type:"file",path,size:file.size}:{type:"folder",path}));
       queued++;
       if(!file)continue;
@@ -148,6 +150,7 @@ export function createUploads(options:Options) {
     if(!jobs.has(job) || job.running || pending.includes(job))return;
     if (options.token()!==job.token) {remove(job);return;}
     job.title.textContent="等待上传 · "+job.items[0].path;
+    job.title.title=job.items[0].path;
     job.status.textContent=job.items.length+" 项";
     job.retry.hidden=true;
     job.progress.value=0;
