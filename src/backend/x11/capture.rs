@@ -51,6 +51,7 @@ impl<'a> SharedImage<'a> {
         rect: Rect,
         format: xproto::Format,
         visual: &xproto::Visualtype,
+        spare: Option<Arc<[u8]>>,
     ) -> Result<Arc<[u8]>> {
         let reply = connection
             .shm_get_image(
@@ -81,6 +82,7 @@ impl<'a> SharedImage<'a> {
             connection.setup().image_byte_order,
             format,
             visual,
+            spare,
         )
     }
 }
@@ -117,6 +119,7 @@ pub(super) struct Capture<'a> {
     shm_available: bool,
     shared: Option<SharedImage<'a>>,
     previous: Option<(Rect, Arc<[u8]>)>,
+    spare: Option<Arc<[u8]>>,
     resize_until: Option<Instant>,
 }
 fn create_damage(connection: &XConnection, root: u32) -> Option<DamageWrapper<&XConnection>> {
@@ -154,6 +157,7 @@ impl<'a> Capture<'a> {
             shm_available,
             shared: None,
             previous: None,
+            spare: None,
             resize_until: None,
         }
     }
@@ -234,6 +238,7 @@ impl<'a> Capture<'a> {
                 rect,
                 format,
                 &visual,
+                self.spare.take(),
             )
         });
         let (rect, pixels) = match pixels {
@@ -250,7 +255,12 @@ impl<'a> Capture<'a> {
                 capture_image(self.connection, self.target, self.output)?
             }
         };
-        self.previous = Some((rect, pixels.clone()));
+        // Retain at most one back buffer on the shared-memory path.
+        self.spare = self
+            .previous
+            .replace((rect, pixels.clone()))
+            .filter(|(old, _)| *old == rect && self.shared.is_some())
+            .map(|(_, pixels)| pixels);
         Ok((rect, pixels, true))
     }
 }

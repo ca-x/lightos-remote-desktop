@@ -391,7 +391,7 @@ fn image_rgba(
         reply.depth == format.depth && reply.visual == visual.visual_id,
         "X11 image format changed unexpectedly"
     );
-    image_rgba_data(&reply.data, width, height, order, format, visual)
+    image_rgba_data(&reply.data, width, height, order, format, visual, None)
 }
 
 fn image_rgba_data(
@@ -401,6 +401,7 @@ fn image_rgba_data(
     order: ImageOrder,
     format: xproto::Format,
     visual: &xproto::Visualtype,
+    spare: Option<Arc<[u8]>>,
 ) -> Result<Arc<[u8]>> {
     let bits = usize::from(width)
         .checked_mul(usize::from(format.bits_per_pixel))
@@ -421,7 +422,14 @@ fn image_rgba_data(
         .context("X11 image overflow")?;
     ensure!(len <= MAX_IMAGE_BYTES, "X11 image exceeds capture limit");
     let bytes_per_pixel = usize::from(format.bits_per_pixel / 8);
-    let mut rgba = vec![0; len];
+    // A buffer is writable only after every viewer and encoder has
+    // released it. Never clone a busy frame just to overwrite all its bytes.
+    let mut storage = spare
+        .filter(|bytes| {
+            bytes.len() == len && Arc::strong_count(bytes) == 1 && Arc::weak_count(bytes) == 0
+        })
+        .unwrap_or_else(|| std::iter::repeat_n(0u8, len).collect());
+    let rgba = Arc::get_mut(&mut storage).context("X11 scratch pixels still in use")?;
     let byte_channel = |mask: u32| {
         let shift = mask.trailing_zeros();
         if mask.checked_shr(shift) != Some(255) || !shift.is_multiple_of(8) {
@@ -440,20 +448,29 @@ fn image_rgba_data(
             byte_channel(visual.blue_mask),
         )
     {
-        for (source, destination) in data[..expected]
-            .chunks_exact(row)
-            .zip(rgba.chunks_exact_mut(usize::from(width) * 4))
-        {
-            for (pixel, rgba) in source[..usize::from(width) * 4]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(destination.as_chunks_mut::<4>().0)
+        // Keep channel indices constant on common XRGB/XBGR paths so
+        // LLVM can swizzle several pixels per instruction.
+        let mut swizzle = |r: usize, g: usize, b: usize| {
+            for (source, destination) in data[..expected]
+                .chunks_exact(row)
+                .zip(rgba.chunks_exact_mut(usize::from(width) * 4))
             {
-                rgba.copy_from_slice(&[pixel[red], pixel[green], pixel[blue], 255]);
+                for (pixel, out) in source
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(destination.as_chunks_mut::<4>().0)
+                {
+                    *out = [pixel[r], pixel[g], pixel[b], 255];
+                }
             }
+        };
+        match (red, green, blue) {
+            (2, 1, 0) => swizzle(2, 1, 0),
+            (0, 1, 2) => swizzle(0, 1, 2),
+            (r, g, b) => swizzle(r, g, b),
         }
-        return Ok(rgba.into());
+        return Ok(storage);
     }
     for (y, line) in data[..expected].chunks_exact(row).enumerate() {
         for (x, bytes) in line[..usize::from(width) * bytes_per_pixel]
@@ -477,7 +494,7 @@ fn image_rgba_data(
             rgba[index + 3] = 255;
         }
     }
-    Ok(rgba.into())
+    Ok(storage)
 }
 
 fn capture_image(
