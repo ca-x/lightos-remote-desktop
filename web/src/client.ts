@@ -1077,6 +1077,8 @@ export function createClient(options: ClientOptions = {}) {
     discoveryController?.abort(); discoveryController = null;
     refreshingDesktops = false;
     canvas.hidden = !retainedFrame;
+    // Hiding the element alone leaves pixels readable until the next draw.
+    if (!retainedFrame) drawing?.clearRect(0, 0, canvas.width, canvas.height);
     canvas.style.setProperty("cursor", "default");
     unlockKeyboard();
     stopMetrics();
