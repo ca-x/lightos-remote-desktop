@@ -676,7 +676,7 @@ export function createClient(options: ClientOptions = {}) {
   const frameCursorModes = new Map<number, boolean>();
   const rttSamples: number[] = [];
   const renderSamples: number[] = [];
-  let hostMetrics = "", sampledEncoder = "";
+  let hostMetrics = "", sampledStream = "", displayedStream = "";
   let connectionDetails = "";
   let rtcFailure = "";
   let pipelineMetrics: Record<string, { count: number; p50_ms: number | null; p95_ms: number | null }> = {};
@@ -732,6 +732,15 @@ export function createClient(options: ClientOptions = {}) {
       for (const key of frameCursorModes.keys()) if (key <= id) frameCursorModes.delete(key);
       for (const key of frameSourceSizes.keys()) if (key <= id) frameSourceSizes.delete(key);
     }
+    // A ready connection may still be showing the last socket frame. Switch
+    // the telemetry together with the pixels, never on negotiation alone.
+    const stream = (rtc ? "webrtc/" : "websocket/") +
+      (codec === "JPEG" || codec === "PNG" ? "turbojpeg" : activeBackend ?? "");
+    if (displayedStream !== stream) {
+      displayedStream = stream;
+      connectionDetails = "";
+      renderSamples.length = 0;
+    }
     if (!firstFit && !document.hidden) renderedFrames += 1;
     if (started !== undefined) {
       renderSamples.push(Math.max(0, performance.now() - started));
@@ -766,7 +775,7 @@ export function createClient(options: ClientOptions = {}) {
     rttSamples.length = 0;
     renderSamples.length = 0;
     pipelineMetrics = {};
-    hostMetrics = connectionDetails = rtcFailure = "";
+    displayedStream = sampledStream = hostMetrics = connectionDetails = rtcFailure = "";
     renderedFrames = 0;
     setText("performance", "-- FPS · RTT -- ms");
     setText("video-details", "等待画面");
@@ -792,20 +801,23 @@ export function createClient(options: ClientOptions = {}) {
     const rtt = latestRtt === null ? "--" : Math.round(latestRtt);
     const sortedRender = [...renderSamples].sort((first, second) => first - second);
     const renderP95 = sortedRender.length ? sortedRender[Math.ceil(sortedRender.length * 0.95) - 1].toFixed(1) : "--";
+    const matches = displayedStream !== "" && sampledStream === displayedStream;
+    const playingRTC = displayedStream.startsWith("webrtc/") && peer?.playing;
     const serverP95 = (stage: string) => {
+      if (!matches) return "--";
       const value = pipelineMetrics[stage]?.p95_ms;
       return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "--";
     };
     const details = [
-      sampledEncoder===(activeBackend??"turbojpeg") ? hostMetrics : "",
+      matches ? hostMetrics : "",
       `采集到编码前 P95 ${serverP95("capture_age")} ms · ${translate("Encode")} P95 ${serverP95("encode")} ms`,
-      peer?.playing ? "绘制 P95 "+renderP95+" ms" :
+      playingRTC ? "绘制 P95 "+renderP95+" ms" :
         `${translate("Socket send")} P95 ${serverP95("send")} ms · ACK P95 ${serverP95("ack")} ms · ${translate("Decode / draw")} P95 ${renderP95} ms`,
     ];
-    if (peer?.playing && peer.metrics) details.push(peer.metrics,peer.receiverStats.details);
-    if (rtcFailure || (!peer?.playing && socketFallback)) details.push(rtcFailure || socketFallback);
+    if (playingRTC && peer?.metrics) details.push(peer.metrics, peer.receiverStats.details);
+    if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
     if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
-    connectionDetails = pipelineMetrics.encode || peer?.playing ? "\n"+details.filter(Boolean).join("\n") : "";
+    connectionDetails = (matches && pipelineMetrics.encode) || playingRTC ? "\n"+details.filter(Boolean).join("\n") : "";
     const description=element("video-details").textContent?.split("\n")[0];
     if (description) setText("video-details",description+connectionDetails);
     element("performance").setAttribute("title", details.join("\n"));
@@ -1551,7 +1563,7 @@ export function createClient(options: ClientOptions = {}) {
       if (value.video_metrics && typeof value.video_metrics === "object") {
         pipelineMetrics = value.video_metrics;
         const m=value.video_metrics;
-        sampledEncoder=m.encoder_backend??"";
+        sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
         hostMetrics=typeof m.encode_fps==="number" && typeof m.source_fps==="number" ? "采样 "+m.source_fps.toFixed(1)+" · 编码 "+m.encode_fps.toFixed(1)+" FPS"+
           (m.hardware===true?" · 硬编":" · 软编")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
       }
