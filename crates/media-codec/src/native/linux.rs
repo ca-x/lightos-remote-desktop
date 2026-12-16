@@ -82,6 +82,13 @@ fn nvidia(
             cfg.encodeCodecConfig.hevcConfig.set_repeatSPSPPS(1);
         } else {
             cfg.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
+            // Signal zero frame reordering even if an idle desktop produces
+            // only the initial IDR. Keep this in sync with Windows NVENC.
+            cfg.rcParams.set_zeroReorderDelay(1);
+            cfg.encodeCodecConfig
+                .h264Config
+                .h264VUIParameters
+                .bitstreamRestrictionFlag = 1;
             cfg.encodeCodecConfig.h264Config.set_repeatSPSPPS(1);
         }
     }

@@ -87,6 +87,10 @@ struct Nvidia {
       config.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
       config.encodeCodecConfig.hevcConfig.idrPeriod = config.gopLength;
     } else {
+      // One IDR can be the entire stream on a static desktop. Signal the
+      // actual zero reorder depth so a decoder need not buffer more frames.
+      config.rcParams.zeroReorderDelay = 1;
+      config.encodeCodecConfig.h264Config.h264VUIParameters.bitstreamRestrictionFlag = 1;
       config.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
       config.encodeCodecConfig.h264Config.idrPeriod = config.gopLength;
       config.encodeCodecConfig.h264Config.entropyCodingMode =
