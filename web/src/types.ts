@@ -21,6 +21,9 @@ export interface DesktopOutput {
 export interface ControlState {
   ready: boolean;
   authorizationPending?: boolean;
+  waitingForFrame?: boolean;
+  retainedFrame?: boolean;
+  recovery?: { showAfter: number; retryAt: number; retry: () => void };
   wanted: boolean;
   audioAvailable: boolean;
   audioEnabled: boolean;

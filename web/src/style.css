@@ -302,14 +302,29 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 @media (pointer: coarse) { .scrollbar-track { pointer-events: none; } }
 @media (prefers-reduced-motion: reduce) { .scrollbar-track, .scrollbar-thumb::before, .custom-select-trigger > svg, .custom-select-options { transition: none; } }
 
-/* The viewport and the three panels share one stable keyboard-sized reservation. */
+.session-interruption { position: absolute; inset: 0; display: grid; place-items: center; z-index: 16; background: var(--overlay); }
+.session-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; background: #000; }
+.session-loading canvas { width: 84px; height: 84px; }
+#settings-section :is(p, #restore-display) { margin: 0 0 12px; }
+#settings-section #restore-display { width: 100%; }
+.settings-heading-compact h2 { margin: 0; font-size: 18px; }
+.settings-tabs { padding: 4px; border-radius: 13px; background: var(--control); margin-bottom: 0; }
+.settings-tabs button { border-radius: 9px; }
+.settings-tabs button[data-selected] { background: var(--surface); box-shadow: 0 1px 3px #1111; }
+
+/* Reserve the same space on all three tabs. A full keyboard is sized by its
+   columns. An IME is measured separately for each window size. */
 .touch-desktop .mobile-shortcuts {
   --strip: 54px; --edge: 48px; --gap: clamp(3px, .85vw, 6px);
   --inset: clamp(4px, 1.25vw, 12px);
   --left: max(var(--inset), var(--lzc-safe-area-inset-left));
   --right: max(var(--inset), var(--lzc-safe-area-inset-right));
   --safe: max(8px, var(--lzc-safe-area-inset-bottom));
-  --deck-height: min(calc((var(--mobile-height, 100dvh) - var(--lzc-safe-area-inset-top) + var(--safe)) / 2), calc(446px + var(--safe)));
+  --room: calc(var(--mobile-height, 100dvh) - var(--lzc-safe-area-inset-top));
+  --key-area: min(calc(var(--mobile-width, 100vw) - var(--left) - var(--right)), 1060px);
+  --unit: calc((var(--key-area) - 14 * var(--gap)) / 15);
+  --row-limit: min(56px, calc(var(--unit) * 1.34));
+  --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .61));
   --key: #fff; --special-key: #ced2dc; --keybed: #e3e6ec;
   position: fixed; z-index: 12; left: var(--dock-left, 0px); bottom: var(--keyboard-inset, 0px);
   width: var(--dock-width, 100vw); background: var(--page); color: var(--text);
@@ -321,6 +336,10 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .touch-desktop .mobile-shortcuts[data-deck=true] {
   top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--deck-height)); bottom: auto;
   height: var(--deck-height);
+}
+.touch-desktop .mobile-shortcuts[data-deck=true][data-system=true] {
+  --estimate: min(380px, calc(var(--mobile-width, 100vw) * .75 + var(--safe)), calc(var(--room) * .48));
+  --deck-height: min(calc(var(--strip) + var(--measured-ime, var(--estimate))), calc(var(--room) - 64px));
 }
 .mobile-landscape .mobile-shortcuts { --strip: 46px; --safe: var(--lzc-safe-area-inset-bottom); }
 .mobile-landscape.software-keyboard-visible .mobile-shortcuts { --safe: 0px; }
@@ -340,9 +359,9 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 .dock-tabs, .choice-control { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: stretch; isolation: isolate; }
 .dock-tabs::before, .choice-control::before {
-  content: ""; position: absolute; z-index: -1; inset: 4px auto 4px 0; width: calc(100% / 3);
+  content: ""; position: absolute; z-index: -1; inset: 4px auto 4px 4px; width: calc(100% / 3 - 8px);
   background: var(--surface); border-radius: 11px; box-shadow: 0 1px 3px #10152114, inset 0 0 0 1px #8881;
-  transform: translateX(calc(100% * var(--tab-index))); transition: transform 190ms var(--ease-out);
+  transform: translateX(calc((100% + 8px) * var(--tab-index))); transition: transform 190ms var(--ease-out);
 }
 .dock-tabs button { min-height: 0; gap: 6px; font-size: 14px; font-weight: 500; color: var(--muted); }
 .dock-tabs button[aria-selected=true], .choice-control button[aria-pressed=true] { color: var(--text); font-weight: 600; }
@@ -358,14 +377,17 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .dock-content { position: relative; min-width: 0; min-height: 0; overflow: hidden; margin: 0 calc(-1 * var(--right)) calc(-1 * var(--safe)) calc(-1 * var(--left)); }
 .dock-panel { padding: 2px var(--right) var(--safe) var(--left); }
 #panel-keyboard { background: var(--keybed); padding-top: var(--gap); }
-/* If an IME is taller than our reservation keep navigation above it without resizing the desktop. */
-.software-keyboard-visible [data-deck=true][data-panel=keyboard] .dock-strip {
-  transform: translateY(min(0px, calc(var(--deck-height) - var(--strip) - var(--keyboard-inset))));
+.full-keyboard { height: 100%; max-width: min(1060px, calc((var(--deck-height) - var(--strip) - var(--safe)) * 3.2)); margin: 0 auto; }
+[data-system=true] #panel-keyboard { background: var(--page); padding: 0 var(--right) var(--safe) var(--left); }
+.ime-prompt { height: 100%; width: 100%; color: var(--muted); background: var(--surface); flex-direction: column; font-size: 14px; gap: 10px; border-radius: 14px; }
+.ime-prompt:active:not(:disabled) { background: var(--control); }
+.software-keyboard-visible [data-system=true][data-panel=keyboard] .dock-strip {
+  transform: translateY(calc(var(--deck-height) - var(--strip) - var(--keyboard-inset)));
 }
-.software-keyboard-visible [data-panel=keyboard] #panel-keyboard { opacity: 0; pointer-events: none; }
+.software-keyboard-visible [data-system=true][data-panel=keyboard] .ime-prompt { visibility: hidden; }
 .lightbook-deck {
   --lightbook-gap: var(--gap);
-  --lightbook-key-width: calc((var(--mobile-width, 100vw) - var(--left) - var(--right) - 14 * var(--gap)) / 15);
+  --lightbook-key-width: var(--unit);
   --lightbook-key-height: calc((var(--deck-height) - var(--strip) - var(--safe) - 6 * var(--gap)) / 6);
   --lightbook-key-padding: min(2px, calc(var(--lightbook-key-height) * .16));
   --lightbook-primary-size: min(18px, calc(var(--lightbook-key-width) * .61), calc(var(--lightbook-key-height) * .46));
@@ -425,13 +447,11 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 10px;
   margin: 0; padding: 0; font-size: 14px; font-weight: 400; color: var(--text);
 }
-.choice-row + .choice-row, .touch-option + .touch-option, .touch-option + .choice-row, .dock-action + .dock-action, .dock-settings .preference-field + .preference-field { border-top: 1px solid var(--border); }
+.choice-row + .choice-row, .choice-row + .dock-action, .touch-option + .touch-option, .touch-option + .choice-row, .dock-action + .dock-action, .dock-settings .preference-field + .preference-field { border-top: 1px solid var(--border); }
 .choice-control { position: relative; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--control); padding: 3px; border-radius: 11px; width: min(66%,250px); }
 .choice-control::before { inset: 3px auto 3px 3px; width: calc(50% - 3px); border-radius: 8px; transform: none; }
 .choice-control[data-first=false]::before { transform: translateX(100%); }
 .choice-control button { font-size: 13px; line-height: 1.2; min-height: 30px; gap: 5px; color: var(--muted); }
-.settings-heading-compact .choice-row { flex: 1; font-weight: 600; }
-.settings-heading-compact .choice-control { margin: auto; }
 .dock-settings .preference-field > label:not(.lightbook-setting-label) { margin: 0; font-size: inherit; color: inherit; }
 .dock-settings .preference-field > .custom-select, .touch-option select { width: 58%; min-width: 0; }
 .touch-option select { font-size: 14px; text-align: right; background: transparent; border: 0; color: var(--muted); padding: 0; text-overflow: ellipsis; }
@@ -451,13 +471,15 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 @media (max-height: 500px) {
   .touch-desktop .mobile-shortcuts { --strip: 44px; --gap: 2px; }
+  .touch-desktop .mobile-shortcuts[data-system=false] {
+    --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .64));
+  }
   .lightbook-legend small { display: none; }
 }
 @media (max-width: 460px) {
   .dock-tabs:lang(en) button { font-size: 12px; flex-direction: column; gap: 2px; }
-  .dock-tabs:lang(en)::before { inset-block: 1px; }
+  .dock-tabs:lang(en)::before { inset-block: 3px; }
   .settings-heading-compact { gap: 6px; }
-  .settings-heading-compact .choice-control { margin: 0; }
 }
 @media (max-width: 360px) {
   .touch-desktop .mobile-shortcuts { --edge: 44px; }
@@ -544,4 +566,40 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 #viewport.touch-desktop.mobile-landscape.picture-rotated.fit.match-viewport #desktop,
 #viewport.touch-desktop.mobile-landscape.mobile-fullscreen.picture-rotated.fit:not(.physical-desktop) #desktop {
   width: var(--desktop-area-height); height: var(--desktop-area-width); max-height: none;
+}
+
+.configure-shortcuts { margin-top: 12px; border-top: 1px solid var(--border); }
+.dock-editor { overflow: hidden; padding: 0 12px var(--safe); }
+.dock-settings[data-covered=true] { visibility: hidden; }
+.shortcut-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; max-width: 720px; margin: 0 auto; font-size: 14px; }
+.settings-dialog > .shortcut-editor { padding: 0 24px 20px; }
+.shortcut-editor header { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; flex-shrink: 0; text-align: center; }
+.shortcut-editor header button, .shortcut-row button { min-height: 44px; background: transparent; padding: 0; font-weight: 500; }
+.shortcut-editor header button:first-child { justify-self: start; min-width: 40px; }
+.shortcut-editor header button:last-child { justify-self: end; min-width: 44px; color: var(--accent); }
+.shortcut-editor p { font-size: 13px; color: var(--muted); margin: 4px 0; }
+.shortcut-editor form, .shortcut-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; min-height: 0; }
+.shortcut-editor .settings-section { margin: 0 0 12px; padding: 6px 14px; }
+.shortcut-row { display: flex; background: var(--surface); padding: 0 4px 0 14px; }
+.shortcut-row:first-child { border-radius: 12px 12px 0 0; }
+.shortcut-row:has(+ footer) { border-radius: 0 0 12px 12px; }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--border); }
+.shortcut-row button { min-width: 44px; color: var(--muted); }
+.shortcut-row button:first-child { flex: 1; justify-content: flex-start; gap: 12px; color: var(--text); overflow-wrap: anywhere; }
+.shortcut-row small { color: var(--muted); font-size: 12px; }
+.shortcut-editor .touch-option input { width: 58%; text-align: right; }
+.shortcut-editor .touch-option select { max-width: 58%; font-size: 16px; }
+.shortcut-modifiers { display: grid; grid-template-columns: repeat(4,1fr); gap: 6px; margin: 6px 0 10px; }
+.shortcut-modifiers button { padding-inline: 2px; font-size: 13px; min-height: 38px; }
+.shortcut-modifiers button[aria-pressed=true] { background: var(--text); color: var(--page); }
+.shortcut-list footer { justify-content: center; padding: 12px 0; gap: 10px; }
+.shortcut-list footer button, .shortcut-remove { font-size: 14px; }
+.shortcut-editor .shortcut-remove { color: #e54842; width: 100%; background: var(--surface); }
+.shortcut-row button:active:not(:disabled), .shortcut-editor header button:active:not(:disabled) { background: var(--pressed); }
+@media (hover: hover) {
+  .shortcut-row button:hover:not(:disabled), .shortcut-editor header button:hover:not(:disabled) { background: var(--subtle); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shortcut-editor { animation: show-editor 155ms var(--ease-out); }
+  @keyframes show-editor { from { opacity: 0; transform: translateX(8px); } }
 }

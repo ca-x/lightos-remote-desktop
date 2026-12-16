@@ -1,0 +1,20 @@
+.reconnect-card {
+  box-sizing: border-box; width: min(368px, 100% - 32px); max-height: calc(100% - 24px);
+  overflow: auto; overscroll-behavior: contain; text-align: left;
+  border: 1px solid var(--border); border-radius: 18px; padding: 22px;
+  background: var(--surface); color: var(--text, var(--ink)); box-shadow: 0 12px 44px #0003;
+}
+.reconnect-card h1 { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.45; }
+.reconnect-card p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; color: var(--secondary, var(--muted)); }
+.reconnect-card [role=status] { margin: 12px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.reconnect-card nav { display: flex; gap: 10px; margin-top: 20px; }
+.reconnect-card :is(button,a) { flex: 1; text-decoration: none; border: none; padding: 0 8px; min-height: 42px; display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 500; line-height: 1.25; font-size: 14px; border-radius: 10px; cursor: pointer; }
+.reconnect-card a { color: inherit; background: var(--control, var(--hover)); }
+.reconnect-card button { color: var(--surface); background: var(--text, var(--ink)); }
+.reconnect-card button:disabled { opacity: .56; cursor: default; }
+.reconnect-card :is(button,a):active { opacity:.75; }
+.reconnect-card [hidden], .opening-desktop [hidden] {display:none !important;}
+@media (max-height:440px) {
+  .reconnect-card { padding: 14px 18px; }
+  .reconnect-card nav { margin-top: 12px; }
+}

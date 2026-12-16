@@ -69,6 +69,8 @@ type DockSettingsProps = {
   view: SessionView;
   status: Record<string,string>;
   mode: ReactNode;
+  editShortcuts:()=>void;
+  syncFailed:boolean;
   keyboard: ReactNode;
   display: ReactNode;
   preferences: ReactNode;
@@ -79,10 +81,13 @@ type DockSettingsProps = {
   invoke: (name:string)=>void;
 };
 
-export function DockSettings({controls,view,status,mode,keyboard,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
+export function DockSettings({controls,view,status,mode,keyboard,editShortcuts,syncFailed,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
   const { t } = useTranslation();
   return <>
-    <section className="settings-section dock-choices">{mode}{keyboard}</section>
+    <section className="settings-section dock-choices">{mode}{keyboard}
+      <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutSettings")}<ChevronRight size={16}/></button>
+      {syncFailed && <p role="status">{t("syncRetry")}</p>}
+    </section>
     <section className="settings-section"><h3>{t("deviceAndAudio")}</h3>
       {!!controls.choices.length && <label className="touch-option">{t("source")}
         <select value={controls.desktopMode} disabled={controls.switchingDesktop} onChange={e=>choose("desktop-source",e.target.value)}>

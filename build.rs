@@ -5,10 +5,13 @@ fn main() {
             cc::Build::new()
                 .file("native/viewport.m")
                 .file("native/permissions.m")
+                .file("native/input-source.m")
                 .flag("-fobjc-arc")
                 .compile("lrd_viewport");
             println!("cargo:rerun-if-changed=native/viewport.m");
             println!("cargo:rerun-if-changed=native/permissions.m");
+            println!("cargo:rerun-if-changed=native/input-source.m");
+            println!("cargo:rustc-link-lib=framework=Carbon");
         }
         Ok("windows") => {
             cc::Build::new()

@@ -103,6 +103,13 @@ fn os_release(name: &CStr) -> Option<String> {
     )
 }
 
+pub(super) fn switch_input_source() -> bool {
+    unsafe extern "C" {
+        fn lrd_switch_input_source() -> bool;
+    }
+    unsafe { lrd_switch_input_source() }
+}
+
 pub(super) fn open_input(settings: &enigo::Settings) -> Result<enigo::Enigo> {
     Ok(match input_permission() {
         InputPermission::PostEvent => enigo::Enigo::new_with_post_event_permission(settings)?,

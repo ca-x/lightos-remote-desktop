@@ -3,6 +3,12 @@ import { initReactI18next } from "react-i18next";
 import { languageKey, languages, readPreference, resolveLanguage } from "./preferences";
 
 const en = {
+  activateIME: "Tap to open the system keyboard", shortcutSettings:"Customize shortcuts", addShortcut:"Add shortcut", editShortcut:"Edit shortcut",
+  save:"Save", back:"Back", modifiers:"Modifiers", keyLabel:"Button label", deleteShortcut:"Delete shortcut", duplicateShortcut:"This shortcut or label is already in use.",
+  resetShortcuts:"Restore defaults", confirmReset:"Confirm reset", moveUp:"Move {{name}} up", moveDown:"Move {{name}} down",
+  connectionLost:"Connection interrupted", connectionLostHint:"The device or desktop service may be offline. We’ll reconnect when it’s available.",
+  returnHome:"Back home", retryNow:"Retry now", nextRetry:"Retrying in {{seconds}}s", retrying:"Reconnecting…",
+  syncRetry:"Changes pending. Retrying sync…", connectingDesktop:"Connecting to remote desktop",
   productName: "LightOS Remote Desktop", activeEncoder: "Active encoder",
   sessionDetails: "Session details", displayPresets: "Presets",
   controlLayout: "Controls", mobileLayout: "Mobile", pcLayout: "PC", keyboardType: "Keyboard type",
@@ -41,7 +47,7 @@ const en = {
   title: "Remote desktop", viewport: "Remote desktop viewport", canvas: "Remote desktop. Focus here to send keyboard and pointer input.",
   open: "Open desktop tools", close: "Close desktop tools", fit: "Fit window", actual: "Actual size", fullscreen: "Fullscreen", audioOn: "Enable audio", audioOff: "Mute audio",
   clipboard: "Text & clipboard", settings: "Settings", source: "Desktop source", monitor: "Display",
-  restoreDisplay: "Restore original resolution", fitHint: "Fit window temporarily adjusts the shared display. Choose Actual size or disconnect to restore it. On mobile, pinch to see the full desktop.",
+  restoreDisplay: "Restore original resolution", fitHint: "Fit window temporarily adjusts the shared display. Choose Actual size or disconnect to restore it.",
   keyboard: "Keyboard & shortcuts", capture: "Capture keyboard in fullscreen", chord: "Send a shortcut to the remote desktop", mainKey: "Main key", sendChord: "Send shortcut",
   remoteInput: "Use remote input method", keyboardHelp: "PC keyboards use the remote input method by default. Uncheck this option for local composition. Phones and tablets use local input with the system keyboard. The full keyboard sends remote keys. Ctrl+Alt+Shift+Esc releases capture.",
   resolution: "Display & resolution", width: "Width", height: "Height", resize: "Apply resolution",
@@ -56,6 +62,12 @@ const en = {
   touchHelp: "Tap to click, drag with one finger, hold to right-click, and scroll with two fingers. Use the leftmost keyboard button to show or hide the keyboard. Highlighted modifiers apply to the next key.",
 };
 const zh: Record<keyof typeof en, string> = {
+  activateIME:"轻点唤起系统键盘", shortcutSettings:"快捷键设置", addShortcut:"添加快捷键", editShortcut:"编辑快捷键",
+  save:"保存", back:"返回", modifiers:"修饰键", keyLabel:"按键名称", deleteShortcut:"删除快捷键", duplicateShortcut:"快捷键或名称已存在",
+  resetShortcuts:"恢复默认快捷键", confirmReset:"确认恢复", moveUp:"上移 {{name}}", moveDown:"下移 {{name}}",
+  connectionLost:"连接已中断", connectionLostHint:"设备或远程桌面服务暂时不可用，恢复后将自动重连。",
+  returnHome:"返回主页", retryNow:"立即重试", nextRetry:"{{seconds}} 秒后自动重连", retrying:"正在重新连接…",
+  syncRetry:"更改尚未同步，正在重试…", connectingDesktop:"正在连接远程桌面",
   productName: "懒猫远程", activeEncoder: "当前编码器",
   sessionDetails: "会话详情", displayPresets: "预设尺寸",
   controlLayout: "控件模式", mobileLayout: "移动端", pcLayout: "PC 端", keyboardType: "键盘类型",
@@ -94,7 +106,7 @@ const zh: Record<keyof typeof en, string> = {
   title: "远程桌面", viewport: "远程桌面视口", canvas: "远程桌面，聚焦此处发送键盘和鼠标输入。",
   open: "打开桌面工具栏", close: "收起桌面工具栏", fit: "适应窗口", actual: "原始大小", fullscreen: "全屏", audioOn: "开启声音", audioOff: "关闭声音",
   clipboard: "文字与剪贴板", settings: "设置", source: "桌面来源", monitor: "显示器",
-  restoreDisplay: "恢复本机原分辨率", fitHint: "“适应窗口”会临时调整被控机屏幕。选择“原始大小”或断开连接可恢复原分辨率。手机上可双指缩小查看完整桌面。",
+  restoreDisplay: "恢复本机原分辨率", fitHint: "“适应窗口”会临时调整被控机屏幕。选择“原始大小”或断开连接可恢复原分辨率。",
   keyboard: "键盘与组合键", capture: "全屏捕获键盘", chord: "发送任意组合键到远程", mainKey: "主键", sendChord: "发送组合键",
   remoteInput: "使用远端输入法", keyboardHelp: "PC 默认使用远端输入法，取消勾选后可在本地选词。手机和平板的系统键盘默认使用本地输入法，屏幕全键盘直接发送按键。Ctrl+Alt+Shift+Esc 释放键盘捕获。",
   resolution: "画面与分辨率", width: "宽", height: "高", resize: "调整分辨率",

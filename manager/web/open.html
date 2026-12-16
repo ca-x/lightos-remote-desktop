@@ -5,8 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>懒猫远程</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/connection.css">
   <script src="/shell.js"></script>
-  <script src="/open.js" defer></script>
+  <script src="/open.js" type="module"></script>
 </head>
-<body><main class="opening-desktop"><p role="status"></p><a href="/" hidden></a></main></body>
+<body><main class="opening-desktop">
+  <canvas width="84" height="84" role="status"></canvas>
+  <section class="reconnect-card" hidden>
+    <h1></h1><p></p><div role="status" aria-live="polite"></div>
+    <nav><a href="/"></a><button type="button"></button></nav>
+  </section>
+</main></body>
 </html>

@@ -1131,6 +1131,8 @@ fn run_input(
 #[derive(Default)]
 pub(super) struct Held {
     keys: BTreeSet<u16>,
+    #[cfg(target_os = "macos")]
+    source_key_down: bool,
     buttons: BTreeSet<u32>,
     scroll_x: f64,
     scroll_y: f64,
@@ -1173,7 +1175,10 @@ fn button(code: u32) -> Result<Button> {
 impl Held {
     pub(super) fn release(&mut self, enigo: &mut Enigo) -> Result<()> {
         #[cfg(target_os = "macos")]
-        enigo.reset_pointer_target();
+        {
+            enigo.reset_pointer_target();
+            self.source_key_down = false;
+        }
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         let mut result = Ok(());
@@ -1212,6 +1217,24 @@ impl Held {
                     + (y * (f64::from(output.height) / scale - 1.0).max(0.0)).round() as i32;
                 platform.move_pointer(enigo, x, y)?;
             }
+            #[cfg(target_os = "macos")]
+            InputCommand::Key { code: 58, pressed } if self.source_key_down => {
+                // Consume repeats and the matching key-up without toggling
+                // Enigo's persistent alpha-shift flag.
+                self.source_key_down = *pressed;
+            }
+            #[cfg(target_os = "macos")]
+            InputCommand::Key {
+                code: 58,
+                pressed: true,
+            } if self.keys.is_empty() && super::macos::switch_input_source() => {
+                self.source_key_down = true;
+            }
+            #[cfg(target_os = "macos")]
+            InputCommand::Chord { codes }
+                if codes.as_slice() == [58]
+                    && self.keys.is_empty()
+                    && super::macos::switch_input_source() => {}
             InputCommand::Key { code, pressed } => {
                 let raw = keycode(*code)?;
                 enigo.raw(

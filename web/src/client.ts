@@ -4,7 +4,7 @@ import { pictureNormalizedPoint, pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
+import { preferenceValue, remoteInputKey, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
@@ -94,6 +94,14 @@ export function createClient(options: ClientOptions = {}) {
   let connectionTimer: Timer | null = null;
   let closeTimer: Timer | null = null;
   let retries = 0;
+  let waitingForFrame = true;
+  let retainedFrame = false;
+  let interruption = 0;
+  let failures = 0;
+  let retryAt = 0;
+  let relaunch: AbortController | null = null;
+  const managedID = document.querySelector?.('meta[name="lazycat-managed-desktop"]')
+    && location.pathname.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1];
   let lastServerActivity = 0;
   let connectedAt: number | null = null;
   let connectionFailure = "";
@@ -265,7 +273,7 @@ export function createClient(options: ClientOptions = {}) {
   let clipboardTextInput = false;
   let clipboardSession:string|null=null;
   let clipboardSync=false;
-  let remoteInput = !isMobilePlatform();
+  let remoteInput = !isMobilePlatform() && readPreference(remoteInputKey,["on","off"] as const,"on") === "on";
   let localPasteShift = false;
   const keyboardInput = element("mobile-input");
   const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput;
@@ -372,7 +380,8 @@ export function createClient(options: ClientOptions = {}) {
     retryTimer = null;
     cancelTimer(connectionTimer);
     connectionTimer = null;
-    retries = 0;
+    clearInterruption();
+    retainedFrame = false;
     resetSession();
     desktopStatus(`${wanted ? "正在连接" : "已选择"}${desktopLabel()}，${wanted ? "尚未确认" : "尚未连接"}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
     setText("state", wanted ? "Connecting" : "Disconnected");
@@ -451,12 +460,15 @@ export function createClient(options: ClientOptions = {}) {
   let toolPosition = { edge: "right", ratio: 0.5 };
   let toolDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number; x: number; y: number; moved: boolean } | null = null;
   let suppressToolClick = false;
-  try {
-    const saved = JSON.parse(localStorage.getItem(toolPositionKey) ?? "null");
-    if (["left", "right", "top", "bottom"].includes(saved?.edge) && Number.isFinite(saved.ratio)) {
-      toolPosition = { edge: saved.edge, ratio: Math.max(0, Math.min(1, saved.ratio)) };
-    }
-  } catch {}
+  function restoreToolPosition() {
+    try {
+      const saved = JSON.parse(preferenceValue(toolPositionKey) ?? "null");
+      if (["left", "right", "top", "bottom"].includes(saved?.edge) && Number.isFinite(saved.ratio)) {
+        toolPosition = { edge: saved.edge, ratio: Math.max(0, Math.min(1, saved.ratio)) };
+      }
+    } catch {}
+  }
+  restoreToolPosition();
 
   function nearestToolEdge(centerX: number, centerY: number, width: number, height: number): ToolbarEdge {
     const distances = { left: centerX, right: width - centerX, top: centerY, bottom: height - centerY };
@@ -511,7 +523,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function saveToolPosition() {
-    try { localStorage.setItem(toolPositionKey, JSON.stringify(toolPosition)); } catch {}
+    savePreference(toolPositionKey, JSON.stringify(toolPosition));
     layoutTools();
   }
   let metricsTimer: Timer | null = null;
@@ -537,6 +549,19 @@ export function createClient(options: ClientOptions = {}) {
     if (orientation && mobile?.keyboardActive()) return orientation.startsWith("landscape");
     return window.innerWidth > window.innerHeight;
   };
+  // Fullscreen and an OS rotation often complete on different frames.
+  // Re-read the visual viewport even when the rotation flag did not change.
+  let modeLayoutFrame: number | null = null;
+  function settleModeLayout() {
+    if (destroyed || modeLayoutFrame !== null || !mobile?.isTouch()) return;
+    modeLayoutFrame = requestAnimationFrame(() => {
+      modeLayoutFrame = null;
+      if (destroyed) return;
+      syncLandscape();
+      mobile?.refreshLayout();
+      publishSessionView();
+    });
+  }
   function syncLandscape() {
     const rotated = mobileLandscape && !landscapeViewport();
     if (pictureRotated === rotated) return;
@@ -552,7 +577,7 @@ export function createClient(options: ClientOptions = {}) {
     active: () => !!mobile?.isTouch() && !destroyed,
     landscape: landscapeViewport,
     orientation: () => mobileOrientationControl(window),
-    pending: () => {},
+    pending: value => { if (!value) settleModeLayout(); },
     release,
     rotated: syncLandscape,
   });
@@ -561,6 +586,8 @@ export function createClient(options: ClientOptions = {}) {
     release();
     mobile.reset();
     mobileLandscape = !mobileLandscape;
+    lastAutoResolution = lastRequestedSize = null;
+    setLightBook(!mobileLandscape);
     mobile.landscapeChanged();
     if (!mobileLandscape) screenRotation.reset();
     syncLandscape();
@@ -572,14 +599,17 @@ export function createClient(options: ClientOptions = {}) {
       const entered = isDesktopFullscreen() ? Promise.resolve() : displayMode("fullscreen");
       void entered.then(() => {
         if (mobileLandscape && !landscapeViewport()) screenRotation.toggle();
+        settleModeLayout();
       });
     }
     if (!mobileLandscape && isDesktopFullscreen()) void displayMode(windowMode);
     mobile.refreshLayout();
+    settleModeLayout();
   }
-  listen(window, "resize", syncLandscape);
-  listen(window, "orientationchange", syncLandscape);
-  if (window.screen?.orientation) listen(window.screen.orientation, "change", syncLandscape);
+  listen(window, "resize", settleModeLayout);
+  listen(window, "orientationchange", settleModeLayout);
+  if (window.screen?.orientation) listen(window.screen.orientation, "change", settleModeLayout);
+  if (window.visualViewport) listen(window.visualViewport,"resize",settleModeLayout);
   const frameCursorModes = new Map<number, boolean>();
   const rttSamples: number[] = [];
   const renderSamples: number[] = [];
@@ -592,6 +622,13 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function recordFrame(codec: string, started?: number, id?: number | null) {
+    retainedFrame = lockScreenEpoch === null;
+    if (waitingForFrame) {
+      waitingForFrame = false;
+      canvas.inert = false;
+      clearInterruption();
+      updateControls();
+    }
     if (lockScreenEpoch === null) preview.frame();
     if (typeof id === "number") {
       const embedded = frameCursorModes.get(id);
@@ -633,7 +670,8 @@ export function createClient(options: ClientOptions = {}) {
     metricsTimer = null;
     if (!ready || destroyed) return;
     const now = performance.now();
-    if (!document.hidden && now - lastServerActivity >= 30_000 && socket) {
+    if (!document.hidden && socket && (now - lastServerActivity >= 30_000 ||
+        (waitingForFrame && !desktopPaused && connectedAt !== null && now - connectedAt >= 45_000))) {
       connectionFailure = "Connection stopped responding; reconnecting.";
       message(connectionFailure);
       closeSocket(socket, 4000, "Liveness timeout");
@@ -751,7 +789,7 @@ export function createClient(options: ClientOptions = {}) {
     // Windows drivers often only offer fixed aspect ratios. On PC, fit the
     // whole desktop to the input rectangle so both window controls and the
     // taskbar stay in view. Touch viewers can pan a larger mismatch instead.
-    const fitWindowsPC = remoteWindows && !view.bounds;
+    const fitWindowsPC = remoteWindows && (!view.bounds || mobileLandscape);
     const difference = Math.abs(sourceWidth * view.height / (sourceHeight * view.width) - 1);
     const matched = follow && view.width > 0 && view.height > 0 &&
       (fitWindowsPC || difference <= (mobileFollow ? 0.10 : 0.01));
@@ -768,7 +806,10 @@ export function createClient(options: ClientOptions = {}) {
     viewport.classList.toggle("physical-desktop", nativeViewport || desktopMode === "physical");
     mobile?.update();
     updateCanvasDensity();
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
+    const recovery = wanted && failures >= 4 && !authorizationPending
+      ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
+    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
+      retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
     for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
@@ -866,6 +907,11 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    // Keep the last presented image on transient loss only. Clear it on
+    // sign-out, ownership changes, switching desktops or a locked screen.
+    retainedFrame = retainedFrame && wanted && !switchingDesktop && lockScreenEpoch === null && !desktopPaused;
+    waitingForFrame = true;
+    canvas.inert = retainedFrame;
     setText("encoder-status", "");
     rtcAvailable = false;
     releasePeer();
@@ -889,11 +935,11 @@ export function createClient(options: ClientOptions = {}) {
     lightBook?.reset();
     screenTrackpad?.reset();
     clearTrackpadMove();
-    mobile?.reset();
+    mobile?.reset(retainedFrame);
     discoveryRequest += 1;
     discoveryController?.abort(); discoveryController = null;
     refreshingDesktops = false;
-    canvas.hidden = true;
+    canvas.hidden = !retainedFrame;
     canvas.style.setProperty("cursor", "default");
     unlockKeyboard();
     stopMetrics();
@@ -975,7 +1021,7 @@ export function createClient(options: ClientOptions = {}) {
     connectionTimer = setTimeout(() => {
       connectionTimer = null;
       if (socket !== current || ready) return;
-      if (desktopInitializing) wanted = false;
+      if (desktopInitializing && !interruption) wanted = false;
       connectionFailure = desktopInitializing
         ? "Desktop initialization timed out. Reconnect to try again."
         : "Desktop readiness timed out; reconnecting.";
@@ -1065,7 +1111,7 @@ export function createClient(options: ClientOptions = {}) {
       releasingSocket = null;
       if (connectedAt !== null && performance.now() - connectedAt >= 10_000) retries = 0;
       connectedAt = null;
-      if (desktopInitializing && !ready && !switchingDesktop) {
+      if (desktopInitializing && !ready && !switchingDesktop && !interruption) {
         wanted = false;
         connectionFailure ||= "Desktop initialization stopped. Reconnect to try again.";
         message(connectionFailure);
@@ -1086,20 +1132,62 @@ export function createClient(options: ClientOptions = {}) {
     };
   }
 
+  function clearInterruption() {
+    relaunch?.abort();
+    relaunch = null;
+    retries = failures = interruption = retryAt = 0;
+  }
+
+  async function retryConnection() {
+    if (!wanted || destroyed || socket || relaunch) return;
+    cancelTimer(retryTimer);
+    retryTimer = null;
+    retryAt = 0;
+    updateControls();
+    // A managed host may have rebooted and registered its agent without
+    // starting the desktop service. Try the warm socket once before launch.
+    if (managedID && failures >= 2 && navigator.onLine !== false) {
+      const request = new AbortController();
+      relaunch = request;
+      const deadline = setTimeout(() => request.abort(), 15000);
+      try {
+        const response = await fetch("/api/hosts/"+managedID+"/connect", {
+          method: "POST", headers: {"Content-Type":"application/json"}, body:"{}", signal:request.signal,
+        });
+        if (request !== relaunch) return;
+        if (response.redirected || response.status === 401 || response.status === 403) {
+          wanted = false;
+          message("Remote access is unavailable. Check your sign-in and device permissions.");
+          resetSession();
+          return;
+        }
+        if (!response.ok) { scheduleRetry(); return; }
+      } catch {
+        if (request === relaunch) scheduleRetry();
+        return;
+      } finally {
+        cancelTimer(deadline);
+        if (request === relaunch) relaunch = null;
+      }
+    }
+    connect();
+  }
+
   function scheduleRetry() {
     if (!wanted || destroyed || retryTimer !== null) return;
     if (navigator.onLine === false) { setText("state", "Waiting for network"); return; }
-    if (connectionFailure) desktopStatus(connectionFailure);
+    interruption ||= Date.now();
+    failures++;
     const base = Math.min(30_000, 500 * 2 ** Math.min(retries++, 6));
     const delay = Math.round(Math.min(30_000, base * (0.8 + Math.random() * 0.4)));
     setText("state", `Reconnecting in ${delay / 1000}s`);
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      connect();
-    }, delay);
+    retryAt = Date.now() + delay;
+    retryTimer = setTimeout(retryConnection, delay);
+    updateControls();
   }
 
   function disconnect() {
+    clearInterruption();
     wanted = false;
     takeoverRequested = false;
     switchingDesktop = false;
@@ -1150,6 +1238,8 @@ export function createClient(options: ClientOptions = {}) {
     } else if (value.type === "desktop_initializing" && !ready && socket) {
       desktopInitializing = true;
       authorizationPending = value.requires_consent === true;
+      // Never automatically reissue a system permission prompt.
+      if (value.requires_consent !== false) clearInterruption();
       updateControls();
       // Portal consent and first-frame capture have a bounded server deadline.
       // A broken initialization must not automatically reopen consent.
@@ -1161,7 +1251,21 @@ export function createClient(options: ClientOptions = {}) {
         return;
       }
       sourceWidth = width; sourceHeight = height;
-      resizeCanvas(width, height);
+      if (lockEpoch(value.lock_screen_epoch) !== null) {
+        retainedFrame = false;
+        canvas.hidden = true;
+      }
+      // Preparing the new backing store normally blanks the old picture.
+      // Preserve it also when the desktop comes back at a different size.
+      if (retainedFrame && (canvas.width !== width || canvas.height !== height)) {
+        const snapshot = document.createElement("canvas");
+        snapshot.width = canvas.width;
+        snapshot.height = canvas.height;
+        const context = snapshot.getContext?.("2d");
+        context?.drawImage(canvas, 0, 0);
+        resizeCanvas(width, height);
+        if (context) drawing?.drawImage(snapshot, 0, 0, width, height);
+      } else resizeCanvas(width, height);
       cursorEmbedded = value.cursor === "embedded";
       cursor.present(cursorEmbedded);
       if (document.activeElement !== element("width") && document.activeElement !== element("height")) {
@@ -1279,6 +1383,7 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        retainedFrame = false;
         releasePeer();
         stopAudio(false);
         lightBook?.reset();
@@ -1452,7 +1557,7 @@ export function createClient(options: ClientOptions = {}) {
     if (known && backendPreference !== "auto" && !capabilities.some(capability => capability?.backend === backendPreference && capability.available === true)) {
       backendPreference = "auto";
       select.value = "auto";
-      savePreference(encoderBackendKey, "auto");
+      // An unavailable encoder on this particular host must not reset the account preference.
       return true;
     }
     return false;
@@ -1500,6 +1605,26 @@ export function createClient(options: ClientOptions = {}) {
     configureStreamStrategy();
     configureVideoScale();
     publishSessionView();
+  });
+
+  listen(window,"storage",({key,newValue}) => {
+    if (key === toolPositionKey && !toolDrag) {
+      restoreToolPosition();
+      layoutTools();
+    } else if (key === remoteInputKey && !mobile?.isTouch() && !!newValue && remoteInput !== (newValue === "on")) {
+      release();
+      remoteInput = newValue === "on";
+      unlockKeyboard();
+      updateKeyboardCapture();
+    }
+    const field = key === videoCodecKey ? "video-codec" : key === encoderBackendKey ? "encoder-backend" :
+      key === streamStrategyKey ? "stream-strategy" : null;
+    if (!field || !newValue) return;
+    const select = element(field);
+    if (select.value !== newValue && Array.from(select.options).some(o => !o.disabled && o.value === newValue)) {
+      select.value = newValue;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
   });
 
   function fallbackVideo(reason = "H264 decoding failed") {
@@ -2051,7 +2176,7 @@ export function createClient(options: ClientOptions = {}) {
       toolHandle.focus();
       return false;
     }
-    if (remoteInput && !mobile?.isTouch()) {
+    if ((remoteInput && !mobile?.isTouch()) || (mobileLandscape && !editable && !event.isComposing && event.keyCode !== 229)) {
       const code = Object.hasOwn(KEY_CODES, event.code) ? KEY_CODES[event.code] : undefined;
       if (code === undefined) return false;
       event.preventDefault();syncModifiers(event);
@@ -2177,7 +2302,8 @@ export function createClient(options: ClientOptions = {}) {
     if (destroyed || ready) return;
     options.onOwnership?.(null);
     takeoverRequested = takeover;
-    wanted = true; retries = 0; connectionFailure = "";
+    clearInterruption();
+    wanted = true; connectionFailure = "";
     cancelTimer(retryTimer); retryTimer = null;
     updateControls();
     if (socket) closeSocket(socket, 1000, "Reconnect");
@@ -2370,6 +2496,7 @@ export function createClient(options: ClientOptions = {}) {
     desktopFullscreen = fullscreen;
     if (entering && mobile?.isTouch()) release();
     mobile?.setFullscreen(fullscreen);
+    settleModeLayout();
     // Virtual desktops can temporarily match fullscreen while preserving
     // the selected window mode for Escape. Never override a physical opt-out.
     if (entering || !fullscreen) fullscreenFit = fullscreen && !nativeViewport;
@@ -2487,6 +2614,7 @@ export function createClient(options: ClientOptions = {}) {
     discoveryController?.abort();
     lightBook?.dispose();
     screenTrackpad.dispose();
+    if (modeLayoutFrame !== null) cancelAnimationFrame(modeLayoutFrame);
     mobile?.dispose();
     pictureZoom.dispose();
     cursor.dispose(); nativeInput.destroy();
@@ -2500,11 +2628,13 @@ export function createClient(options: ClientOptions = {}) {
 
   listen(window, "online", () => {
     if (!wanted || destroyed || socket) return;
-    cancelTimer(retryTimer); retryTimer = null;
-    connect();
+    void retryConnection();
   });
   listen(document, "visibilitychange", () => {
-    if (!document.hidden) lastServerActivity = performance.now();
+    if (!document.hidden) {
+      lastServerActivity = performance.now();
+      if (waitingForFrame && connectedAt !== null) connectedAt = lastServerActivity;
+    }
   });
 
   listen(window, "pagehide", (event) => {
@@ -2667,6 +2797,7 @@ export function createClient(options: ClientOptions = {}) {
       if (mobile?.isTouch() || enabled === remoteInput) return;
       release();
       remoteInput = enabled;
+      savePreference(remoteInputKey,enabled ? "on" : "off");
       unlockKeyboard();
       keyboardCaptureWanted = true;
       setToolsOpen(false, true);
@@ -2674,7 +2805,10 @@ export function createClient(options: ClientOptions = {}) {
       void captureKeyboard();
     },
     switchLightBookPanel() { release(); mobile?.reset(); },
-    showSystemKeyboard() { if (lightBookEnabled && mobile?.isTouch()) mobile.showKeyboard(); },
+    showSystemKeyboard(visible=true) {
+      if (!lightBookEnabled || !mobile?.isTouch()) return;
+      if (visible) mobile.showKeyboard(); else mobile.hideKeyboard();
+    },
     setScreenControl(value: ScreenControlMode) {
       if (screenControl === value) return;
       release();

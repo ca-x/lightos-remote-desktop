@@ -451,7 +451,7 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if path == "" || path == "index.html" {
-				return decorateDesktopPage(response, host.Name, false, host.ControlService != "")
+				return decorateDesktopPage(response, record.owner, host.Name, false, host.ControlService != "")
 			}
 			return nil
 		},

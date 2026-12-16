@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"html"
 	"io"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 var desktopHeadEnd = regexp.MustCompile(`(?i)</head\s*>`)
 var desktopTitle = regexp.MustCompile(`(?is)<title(?:\s[^>]*)?>(.*?)</title\s*>`)
 
-func decorateDesktopPage(response *http.Response, name string, preview, managed bool) error {
+func decorateDesktopPage(response *http.Response, user, name string, preview, managed bool) error {
 	if response.StatusCode != http.StatusOK || !strings.Contains(response.Header.Get("Content-Type"), "text/html") || response.Header.Get("Content-Encoding") != "" {
 		return nil
 	}
@@ -28,7 +29,11 @@ func decorateDesktopPage(response *http.Response, name string, preview, managed 
 	text := string(body)
 	if head := desktopHeadEnd.FindStringIndex(text); head != nil {
 		index := head[0]
-		var extra string
+		// Seed the first layout with the account's current choice. The raw ID
+		// and unrelated session data must never enter the page.
+		prefs, _ := readPreferences(user)
+		initial, _ := json.Marshal(prefs)
+		extra := `<meta name="lazycat-controls" content="` + html.EscapeString(string(initial)) + `">`
 		if name = strings.TrimSpace(name); name != "" && !strings.Contains(text, "data-lightos-remote-desktop-title") {
 			title := html.EscapeString(name)
 			if current := desktopTitle.FindStringSubmatchIndex(text[:index]); current != nil {

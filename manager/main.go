@@ -138,6 +138,7 @@ func main() {
 	s := &server{hosts: newHostRegistry(), sources: sources, runtimes: runtimes}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/targets", s.targets)
+	mux.HandleFunc("/api/control-preferences", preferences)
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)
 	mux.HandleFunc("POST /api/power-worker/{registration}/{phase}", s.hosts.powerWorker)

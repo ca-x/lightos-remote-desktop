@@ -1,16 +1,16 @@
+export const shortcutKey = "lightos-desktop-shortcuts";
+export const shortcutBarKey = "lightos-desktop-shortcut-bar";
+export const remoteInputKey = "lightos-desktop-remote-input";
 export type LanguagePreference = "system" | "zh" | "en";
 export type ThemePreference = "system" | "light" | "dark";
 
 export function readPreference<Value extends string>(key: string, choices: readonly Value[], fallback: Value): Value {
   try {
-    const value = localStorage.getItem(key);
+    const value = preferenceValue(key);
     return choices.includes(value as Value) ? value as Value : fallback;
   } catch { return fallback; }
 }
 
-export function savePreference(key: string, value: string) {
-  try { localStorage.setItem(key, value); } catch {}
-}
 
 export function resolveLanguage(preference: LanguagePreference, languages: readonly string[]): "zh" | "en" {
   if (preference !== "system") return preference;
@@ -57,7 +57,7 @@ export const touchKey = "lightos-desktop-touch";
 export function readTouchPreferences(): TouchPreferences {
   const defaults = { pointer: 1, scroll: 1, natural: true, inertia: true, tap: true, haptics: true };
   try {
-    const raw = JSON.parse(localStorage.getItem(touchKey) ?? "{}");
+    const raw = JSON.parse(preferenceValue(touchKey) ?? "{}");
     for (const key of ["pointer", "scroll"] as const) {
       if (Number.isFinite(raw[key])) defaults[key] = Math.max(.4, Math.min(2, raw[key]));
     }
@@ -66,4 +66,107 @@ export function readTouchPreferences(): TouchPreferences {
     }
   } catch { /* storage can be unavailable in private sessions */ }
   return defaults;
+}
+// Only gateway-served sessions have an account. Standalone viewers retain
+// their local preferences without sending anything to the controlled host.
+const meta = typeof document === "undefined" ? null : document.querySelector?.<HTMLMetaElement>('meta[name="lazycat-controls"]');
+const prefix = "lightos-desktop-";
+const endpoint = "/api/control-preferences";
+const pending = new Map<string,string>();
+const current = new Map<string,string>();
+let writing = false;
+let reading = false;
+let revision = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let failed = false;
+
+export function preferenceValue(key: string) {
+  if (meta) return current.get(key) ?? null;
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function accept(values: Record<string,unknown> | null, notify: boolean) {
+  if (!values) return;
+  for (const [name, value] of Object.entries(values)) {
+    const key = prefix + name;
+    const next = typeof value === "string" ? value : JSON.stringify(value);
+    if (pending.has(key) || current.get(key) === next) continue;
+    current.set(key,next);
+    if (notify) window.dispatchEvent(new StorageEvent("storage",{key,newValue:next}));
+  }
+}
+if (meta) accept(JSON.parse(meta.content),false);
+
+function failure(value: boolean) {
+  if (failed === value) return;
+  failed = value;
+  window.dispatchEvent(new CustomEvent("control-sync",{detail:value}));
+}
+
+async function flush() {
+  if (writing || !pending.size) return;
+  clearTimeout(timer);
+  writing = true;
+  const sent = new Map(pending);
+  const body = Object.fromEntries([...sent].map(([key,v]) => [
+    key.slice(prefix.length), v.startsWith("[") || v.startsWith("{") ? JSON.parse(v) : v,
+  ]));
+  try {
+    const response = await fetch(endpoint,{
+      method:"PATCH", credentials:"same-origin", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(body), keepalive:true, signal:AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw Error();
+    const values = await response.json();
+    for (const [key,value] of sent) if (value === pending.get(key)) pending.delete(key);
+    accept(values,true);
+    failure(false);
+  } catch { failure(true); }
+  finally {
+    writing = false;
+    if (pending.size) timer = setTimeout(flush,failed ? 3500 : 0);
+  }
+}
+
+export function savePreference(key: string,value: string) {
+  if (!meta) {
+    try { localStorage.setItem(key,value); } catch {}
+    return;
+  }
+  if (current.get(key) === value) return;
+  revision++;
+  current.set(key,value);
+  pending.set(key,value);
+  clearTimeout(timer);
+  if (key.endsWith("-touch")) timer = setTimeout(flush,140);
+  else void flush();
+}
+
+export function watchControlPreferences() {
+  if (!meta) return;
+  const poll = async () => {
+    if (pending.size) { void flush(); return; }
+    if (document.hidden || reading || writing) return;
+    reading = true;
+    const start = revision;
+    try {
+      const response = await fetch(endpoint,{cache:"no-store",signal:AbortSignal.timeout(6000)});
+      if (!response.ok) return;
+      const values = await response.json();
+      if (start === revision) accept(values,true);
+    } catch { /* Keep the last confirmed values when offline. */ }
+    finally { reading = false; }
+  };
+  const interval = setInterval(poll,5000);
+  window.addEventListener("online",poll);
+  window.addEventListener("focus",poll);
+  window.addEventListener("pagehide",flush);
+  document.addEventListener("visibilitychange",poll);
+  return () => {
+    clearInterval(interval);
+    window.removeEventListener("online",poll);
+    window.removeEventListener("focus",poll);
+    window.removeEventListener("pagehide",flush);
+    document.removeEventListener("visibilitychange",poll);
+  };
 }

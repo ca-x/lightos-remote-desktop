@@ -1,19 +1,13 @@
-import { memo, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, type CSSProperties, type ReactNode } from "react";
 import { House, Keyboard, KeyboardMusic, PanelsTopLeft, Settings2, Touchpad } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LightBook } from "./LightBook";
-import { MOBILE_ROWS, type MobileShortcut } from "./mobile";
+import { type MobileShortcut } from "./mobile";
 import { trackpadClickFeedback } from "./platform";
 
 const panels = ["keyboard", "trackpad", "settings"] as const;
 export type Panel = typeof panels[number];
 const icons = [Keyboard, Touchpad, Settings2];
-const shortcuts = [
-  ...MOBILE_ROWS.flat(),
-  {label: "Ctrl+Space", key: "Space", modifiers: ["ControlLeft"]},
-  {label: "Super+Space", key: "Space", modifiers: ["MetaLeft"]},
-  ...Array.from({length: 12}, (_, i) => ({ label: "F" + (i+1), key: "F" + (i+1) })),
-];
 
 const Shortcut = memo(function Shortcut({ item, ready }: { item: MobileShortcut; ready: boolean }) {
   const { t } = useTranslation();
@@ -28,6 +22,11 @@ interface DockProps {
   active: boolean;
   ready: boolean;
   panel: Panel;
+  systemKeyboard: boolean;
+  shortcuts: MobileShortcut[];
+  keys: boolean;
+  setKeys: (value:boolean)=>void;
+  editor: ReactNode;
   select: (panel: Panel) => void;
   haptics: boolean;
   landscapeShortcuts: boolean;
@@ -36,17 +35,16 @@ interface DockProps {
   children: ReactNode;
 }
 
-export function ControlDock({ active, ready, panel, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
+export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
   const { t } = useTranslation();
-  const [keys, setKeys] = useState(false);
   const expanded = active ? keys : landscapeShortcuts;
   const index = panels.indexOf(panel);
   const labels = [t("keyboardTab"), t("lightbookTrackpad"), t("settings")];
   const toggleLabel = keys ? t("showTabs") : t("showKeys");
   const feedback = () => { if (haptics) trackpadClickFeedback("selection"); };
   return <nav id="mobile-shortcuts" className="mobile-shortcuts" aria-label={t("controlsHome")} data-panels={active || landscapeShortcuts}
-    data-deck={active} data-panel={panel} data-keys={expanded}>
-    <div className="dock-strip" onPointerDown={event => event.preventDefault()}>
+    data-deck={active} data-system={systemKeyboard} data-panel={panel} data-keys={expanded}>
+    <div className="dock-strip" onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()}>
       <button className="dock-edge dock-toggle" type="button" hidden={!active} aria-label={toggleLabel} title={toggleLabel}
         aria-pressed={keys} onClick={() => { setKeys(!keys); feedback(); }}>
         <KeyboardMusic aria-hidden="true"/><PanelsTopLeft aria-hidden="true"/>
@@ -78,7 +76,9 @@ export function ControlDock({ active, ready, panel, select, haptics, landscapeSh
     </div>
     <div className="dock-content" hidden={!active}>
       <div className="dock-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard" inert={panel!=="keyboard"}>
-        <LightBook active={active} ready={ready}/>
+        <button type="button" className="ime-prompt" hidden={!systemKeyboard || !ready} onPointerDown={event=>event.preventDefault()}
+          onClick={()=>select("keyboard")}><Keyboard size={27} strokeWidth={1.5}/>{t("activateIME")}</button>
+        <div className="full-keyboard" hidden={systemKeyboard}><LightBook active={active && !systemKeyboard} ready={ready}/></div>
       </div>
       <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" inert={panel!=="trackpad"}>
         <div id="lightbook-trackpad" className="lightbook-trackpad" role="application" aria-label={t("lightbookTrackpad")}
@@ -86,9 +86,10 @@ export function ControlDock({ active, ready, panel, select, haptics, landscapeSh
           <Touchpad size={32} strokeWidth={1.35} aria-hidden="true"/>
         </div>
       </div>
-      <div className="dock-panel dock-settings" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" inert={panel!=="settings"}>
+      <div className="dock-panel dock-settings" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" inert={panel!=="settings" || !!editor} data-covered={!!editor}>
         {children}
       </div>
+      {editor && <div className="dock-panel dock-editor" inert={panel!=="settings"}>{editor}</div>}
     </div>
   </nav>;
 }

@@ -5,6 +5,9 @@ import logo from "./assets/logo.webp?inline";
 import * as Menubar from "@radix-ui/react-menubar";
 import { useTranslation } from "react-i18next";
 import { createClient } from "./client";
+import "../../manager/web/connection.css";
+import { animateConnection } from "../../manager/web/connecting.js";
+import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
 import { ControlDock, type Panel } from "./ControlDock";
 import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
 import { isMobilePlatform } from "./platform";
@@ -13,7 +16,7 @@ import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
 import type { ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { readTouchPreferences, touchKey, lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
@@ -66,6 +69,26 @@ function ToolbarChevron({ edge, direction, expanded }: { edge: ToolbarEdge; dire
   return <span className="tool-chevron" style={{ transform: `rotate(${angle}deg)` }}><ChevronRight size={20} strokeWidth={2} aria-hidden="true" /></span>;
 }
 
+function ReconnectPanel({ deadline, home, retry }: { deadline:number; home:string; retry:()=>void }) {
+  const { t } = useTranslation();
+  const [now,setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!deadline) return;
+    setNow(Date.now());
+    const id = window.setInterval(()=>setNow(Date.now()), 500);
+    return ()=>window.clearInterval(id);
+  }, [deadline]);
+  const seconds = Math.max(0, Math.ceil((deadline-now)/1000));
+  return <div className="session-interruption">
+    <section className="reconnect-card" aria-labelledby="reconnect-title" role="dialog">
+      <h1 id="reconnect-title">{t("connectionLost")}</h1>
+      <p>{t("connectionLostHint")}</p>
+      <div role="status" aria-live="off">{seconds ? t("nextRetry",{seconds}) : t("retrying")}</div>
+      <nav><a href={home}>{t("returnHome")}</a><button type="button" disabled={!seconds} onClick={retry}>{t("retryNow")}</button></nav>
+    </section>
+  </div>;
+}
+
 function Workspace() {
   const viewport = useRef<HTMLElement>(null);
   const settingsScroll = useRef<HTMLDivElement>(null);
@@ -94,10 +117,39 @@ function Workspace() {
   const [panel, setPanel] = useState<Panel>("keyboard");
   const lastPanel = useRef<Panel>("keyboard");
   const [touch, setTouch] = useState(readTouchPreferences);
-  const [defaultKeyboard] = useState(() => window.innerWidth >= 680 ? "on" : "off");
+  const defaultKeyboard = "off";
+  const [shortcuts,setShortcuts] = useState(readShortcuts);
+  const [keys,setKeys] = useState(()=>readPreference(shortcutBarKey,["tabs","keys"] as const,"tabs")==="keys");
+  const [editingShortcuts,setEditingShortcuts] = useState(false);
+  const [syncFailed,setSyncFailed] = useState(false);
+  const loader = useRef<HTMLCanvasElement>(null);
+  const showAfter = controls.recovery?.showAfter;
+  const [elapsed,setElapsed] = useState<number>();
+  useEffect(()=>{
+    if (!showAfter) return;
+    const id = setTimeout(()=>setElapsed(showAfter), Math.max(0,showAfter-Date.now()));
+    return ()=>clearTimeout(id);
+  },[showAfter]);
+  const recovery = elapsed === showAfter ? controls.recovery : undefined;
+  const connecting = (controls.waitingForFrame ?? !controls.ready) && controls.wanted && !controls.retainedFrame
+    && !recovery && !controls.authorizationPending && !ownership;
+  useEffect(()=>{
+    if (connecting && loader.current) return animateConnection(loader.current);
+  },[connecting]);
+  useEffect(watchControlPreferences,[]);
+  useEffect(()=>{
+    const report = (event:Event) => setSyncFailed((event as CustomEvent).detail);
+    window.addEventListener("control-sync",report);
+    return ()=>window.removeEventListener("control-sync",report);
+  },[]);
+  const editor = editingShortcuts && <ShortcutSettings items={shortcuts} close={()=>setEditingShortcuts(false)}
+    syncFailed={syncFailed} change={items=>{
+      setShortcuts(items);
+      savePreference(shortcutKey,JSON.stringify(items));
+    }}/>;
   const [lightBookPreference, setLightBookPreference] = useState(() => readPreference(lightBookKey, lightBookModes, defaultKeyboard));
   const [screenControl, setScreenControl] = useState(() => readPreference(screenControlKey, screenControlModes, "trackpad"));
-  const systemKeyboard = lightBookPreference === "off";
+  const systemKeyboard = mobile && lightBookPreference === "off";
   const inputState = useRef({ showDeck, screenControl, touch });
   const displayFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
@@ -159,10 +211,11 @@ function Workspace() {
   useLayoutEffect(() => {
     lifecycle.current?.layoutMobile();
     lifecycle.current?.layoutTools();
-  }, [landscape, showDeck, landscapeShortcuts]);
+  }, [landscape, showDeck, landscapeShortcuts, systemKeyboard, shortcuts]);
 
   useEffect(() => {
-    if (!showDeck || panel !== "keyboard" || !systemKeyboard || !controls.ready) return;
+    if (!showDeck || panel !== "keyboard" || !controls.ready) return;
+    if (!systemKeyboard) { lifecycle.current?.showSystemKeyboard(false); return; }
     const resume = () => {
       if (!document.hidden && document.activeElement?.id !== "mobile-input") lifecycle.current?.showSystemKeyboard();
     };
@@ -202,6 +255,8 @@ function Workspace() {
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === languageKey || event.key === null) setLanguage(readPreference(languageKey, languages, "system"));
+      if (event.key === shortcutKey || event.key === null) setShortcuts(readShortcuts());
+      if (event.key === shortcutBarKey || event.key === null) setKeys(readPreference(shortcutBarKey,["tabs","keys"] as const,"tabs")==="keys");
       if (event.key === themeKey || event.key === null) setTheme(readPreference(themeKey, themes, "system"));
       if (event.key === screenControlKey || event.key === null) setScreenControl(readPreference(screenControlKey, screenControlModes, "trackpad"));
       if (event.key === touchKey || event.key === null) setTouch(readTouchPreferences());
@@ -215,7 +270,10 @@ function Workspace() {
   useEffect(() => { if (!open) setMenu(""); }, [open]);
   useEffect(() => { if (open) void lifecycle.current?.refreshDesktops(); }, [open, menu]);
   const selectPanel = (next: Panel) => {
-    if (next !== panel) lifecycle.current?.switchLightBookPanel();
+    if (next !== panel) {
+      setEditingShortcuts(false);
+      lifecycle.current?.switchLightBookPanel();
+    }
     if (next === "keyboard" && systemKeyboard) lifecycle.current?.showSystemKeyboard();
     if (next === "settings") void lifecycle.current?.refreshDesktops();
     else lastPanel.current = next;
@@ -223,6 +281,7 @@ function Workspace() {
   };
   const changeMode = (docked: boolean) => {
     setMenu(""); setOpen(false); setSettingsOpen(false); setUtility(null);
+    setEditingShortcuts(false);
     setPanel(lastPanel.current);
     const incoming = document.getElementById(docked ? "mobile-shortcuts" : "tools");
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -247,7 +306,7 @@ function Workspace() {
     node.value = value;
     node.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const showSettings = (tab = settingsTab) => { setMenu(""); setSettingsTab(tab); setSettingsOpen(true); };
+  const showSettings = (tab = settingsTab) => { setEditingShortcuts(false); setMenu(""); setSettingsTab(tab); setSettingsOpen(true); };
   const showUtility = (mode: "clipboard" | "keyboard") => { setMenu(""); setUtility(mode); };
   const noResize = !controls.ready || !controls.resizeAvailable;
   const sharedPrimary = controls.choices.find(choice => choice.mode === "virtual" && choice.shared_session);
@@ -278,6 +337,10 @@ function Workspace() {
     onKeyDownCapture={(event) => { event.currentTarget.dataset.input = "keyboard"; document.documentElement.dataset.input = "keyboard"; }}>
     <canvas id="desktop" width="1280" height="720" tabIndex={0} aria-label={t("canvas")} />
     <img id="remote-cursor" className="remote-cursor" alt="" aria-hidden="true" hidden />
+    {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
+      <canvas ref={loader} width={84} height={84} aria-hidden="true"/>
+    </div>}
+    {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} retry={recovery.retry}/>}
     <div id="desktop-recovery" className="desktop-recovery" hidden={controls.ready || controls.wanted}>
       <div role="status">
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
@@ -303,8 +366,11 @@ function Workspace() {
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <p id="mobile-rotation-hint" className="mobile-rotation-hint" role="status" hidden>{t("rotateForSystemKeyboard")}</p>
     <ControlDock active={showDeck} ready={controls.ready} panel={panel} select={selectPanel}
+      shortcuts={shortcuts} systemKeyboard={systemKeyboard} editor={showDeck && editor} keys={keys}
+      setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
       haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
-      <DockSettings controls={controls} view={view} status={status} mode={modePicker} keyboard={keyboardPicker}
+      <DockSettings controls={controls} view={view} status={status} mode={modePicker} keyboard={mobile && keyboardPicker}
+        editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
         display={displayFields.dock} preferences={preferences.dock} about={about.dock}
         setRemoteInput={mobile ? undefined : enabled => lifecycle.current?.setRemoteInput(enabled)}
         utility={showUtility} choose={choose} invoke={invoke}/>
@@ -364,6 +430,7 @@ function Workspace() {
               {!mobile && <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("keyboard-capture")}>{t(view.keyboardCaptured ? "releaseCapture" : "capture")}</Menubar.Item>}
               <Menubar.Separator className="session-menu-separator" />
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => showUtility("keyboard")}>{t("sendChord")}<span className="menu-trailing">…</span></Menubar.Item>
+              <Menubar.Item className="session-menu-item" onSelect={() => {showSettings(1);setEditingShortcuts(true);}}>{t("shortcutSettings")}</Menubar.Item>
               {!mobile && <Menubar.Item className="session-menu-item" onSelect={() => showUtility("keyboard")}>{t("keyboardHelpTitle")}</Menubar.Item>}
             </ToolMenu>
             <ToolMenu edge={edge} id="clipboard-toggle" label={t("clipboardMenu")} icon={<Clipboard size={18} aria-hidden="true" />}>
@@ -434,12 +501,13 @@ function Workspace() {
         </div><Scrollbars target={utilityScroll} axis="y" /></div>
       </DialogPanel></div>
     </Dialog>
-    <Dialog static open={settingsOpen} onClose={() => setSettingsOpen(false)} className={`settings-shell ${settingsOpen ? "is-open" : ""}`} inert={!settingsOpen} aria-hidden={!settingsOpen}>
+    <Dialog static open={settingsOpen} onClose={() => {setSettingsOpen(false);setEditingShortcuts(false);}} className={`settings-shell ${settingsOpen ? "is-open" : ""}`} inert={!settingsOpen} aria-hidden={!settingsOpen}>
       <DialogBackdrop className="settings-backdrop" />
       <div className="settings-positioner">
         <DialogPanel className="settings-dialog">
-          <header className="settings-heading settings-heading-compact">{!showDeck && modePicker}<DialogTitle className="visually-hidden">{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setSettingsOpen(false)} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
-          <TabGroup className="settings-body" selectedIndex={settingsTab} onChange={setSettingsTab}>
+          <header className="settings-heading settings-heading-compact"><DialogTitle>{t("settings")}</DialogTitle><Button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => {setSettingsOpen(false);setEditingShortcuts(false);}} data-autofocus><X size={20} aria-hidden="true" /></Button></header>
+          {!showDeck && editor}
+          <TabGroup hidden={editingShortcuts && !showDeck} className="settings-body" selectedIndex={settingsTab} onChange={setSettingsTab}>
             <TabList className="settings-tabs"><Tab><SlidersHorizontal size={16} aria-hidden="true" />{t("displayMenu")}</Tab><Tab><Palette size={16} aria-hidden="true" />{t("preferences")}</Tab><Tab><Info size={16} aria-hidden="true" />{t("about")}</Tab></TabList>
             <div className="scroll-area settings-scroll-area"><TabPanels ref={settingsScroll} className="settings-content scroll-viewport" tabIndex={0}>
               <TabPanel unmount={false}>{displayFields.dialog}</TabPanel>
@@ -479,7 +547,8 @@ function Workspace() {
         <section id="preferences-section" className="settings-section"><h3>{t("preferences")}</h3>
           <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
           <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
-          {!showDeck && keyboardPicker}
+          {!showDeck && <button className="dock-action configure-shortcuts" type="button" onClick={()=>setEditingShortcuts(true)}>{t("shortcutSettings")}<ChevronRight size={16}/></button>}
+          {!showDeck && syncFailed && <p role="status">{t("syncRetry")}</p>}
         </section>
         {(mobile || showDeck) && <TouchOptions value={touch} change={next => {
           savePreference(touchKey, JSON.stringify(next));

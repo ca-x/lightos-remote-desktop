@@ -92,8 +92,10 @@ button:not(:disabled):active { background: var(--hover); }
 .device-menu { position: absolute; z-index: 4; right: 0; bottom: 100%; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 3px 14px rgb(0 0 0 / .14); }
 .device-menu button { display: block; width: 100%; min-height: 32px; padding: 6px 10px; border-radius: 5px; background: transparent; text-align: start; white-space: nowrap; }
 .device-menu button:not(:disabled):hover { background: var(--hover); }
-.opening-desktop { min-height: 100dvh; display: grid; align-content: center; justify-items: center; }
-.opening-desktop a { color: var(--accent); }
+.opening-desktop { height: 100dvh; background: #101115; display: grid; align-content: center; justify-items: center; }
+.opening-desktop:has(canvas) { background: #000; }
+.opening-desktop canvas { width: 84px; height: 84px; }
+
 .platform, .runtime-version { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); font-size: 12px; line-height: 20px; }
 .platform-info { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .permission-summary { flex-shrink: 0; color: var(--secondary); font-size: 11px; line-height: 20px; white-space: nowrap; }

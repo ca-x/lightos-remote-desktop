@@ -56,11 +56,47 @@ func (s *server) sourceSession(r *http.Request, id string) (hostRecord, error) {
 	return hostRecord{}, errors.New("desktop source is unavailable or no longer authorized")
 }
 
+// Keep machine-readable errors and WebSocket handshakes unchanged. A browser
+// opening an unavailable desktop can wait here for the host to register again.
+type desktopNavigation struct {
+	http.ResponseWriter
+	request    *http.Request
+	id         string
+	redirected bool
+}
+
+func (n *desktopNavigation) WriteHeader(status int) {
+	if status == http.StatusConflict || status == http.StatusForbidden || status >= 500 {
+		n.redirected = true
+		destination := "/open.html?id=" + n.id + "&recover=1"
+		if n.request.URL.Query().Get("from") == "lightos" {
+			destination += "&from=lightos"
+		}
+		header := n.Header()
+		header.Del("Content-Length")
+		header.Del("Content-Encoding")
+		header.Del("Content-Type")
+		http.Redirect(n.ResponseWriter, n.request, destination, http.StatusSeeOther)
+		return
+	}
+	n.ResponseWriter.WriteHeader(status)
+}
+
+func (n *desktopNavigation) Write(body []byte) (int, error) {
+	if n.redirected {
+		return len(body), nil
+	}
+	return n.ResponseWriter.Write(body)
+}
+
 func (s *server) desktop(w http.ResponseWriter, r *http.Request) {
 	id, suffix, found := strings.Cut(strings.TrimPrefix(r.URL.Path, "/desktop/"), "/")
 	if !found || !validHostID(id) {
 		http.NotFound(w, r)
 		return
+	}
+	if r.Method == http.MethodGet && (suffix == "" || suffix == "index.html") && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		w = &desktopNavigation{ResponseWriter: w, request: r, id: id}
 	}
 	if suffix == "viewer-input" {
 		s.viewerInput(w, r, id)
@@ -130,7 +166,7 @@ func (s *server) desktop(w http.ResponseWriter, r *http.Request) {
 					response.Header.Set("Location", "/desktop/"+id+"/"+strings.TrimPrefix(resolved.Path, basePath))
 				}
 			}
-			return decorateDesktopPage(response, record.registration.Name, true, false)
+			return decorateDesktopPage(response, record.owner, record.registration.Name, true, false)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { writeFailure(w, 502, "desktop_unavailable") },
 	}
