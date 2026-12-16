@@ -14,6 +14,13 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
   let url: string | null = null, inside = false, touch = false, corrected = false, predicting = false;
   let macDesktop = false, alwaysVisible = true;
   let cursorStyle: { requested: string; applied: string } | null = null;
+  let cursorCheck: { value: string; supported: boolean } | null = null;
+  function supportsCursor(value: string) {
+    if (cursorCheck?.value !== value) {
+      cursorCheck = { value, supported: !!window.CSS?.supports("cursor", value) };
+    }
+    return cursorCheck.supported;
+  }
   let point: { x: number; y: number } | null = null, localAt = -Infinity;
   let bounds = canvas.getBoundingClientRect();
   const listeners = new AbortController();
@@ -33,7 +40,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     // Visibility is a viewer preference. Never revive an off-display
     // cursor, or carry a desktop pointer into a lock-screen session.
     const held = macDesktop && alwaysVisible && latest && latest.x >= 0 && latest.x <= 1 && latest.y >= 0 && latest.y <= 1;
-    if (!latest || (!latest.visible && !held) || !shape || !url) {
+    if (!latest || (!latest.visible && !held) || !shape || !url || !bounds.width || !bounds.height) {
       overlay.hidden = true;
       setCursor(latest?.visible === false ? "none" : "default"); return;
     }
@@ -52,26 +59,33 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     // Keep Mac pointers on the same layer across input and IME transitions.
     const native = !macDesktop && !isDesktopClient() && !rotation && !touch && !corrected && width > 0 && height > 0 && width <= 128 && height <= 128
       && shape.width <= 128 && shape.height <= 128 && hx >= 0 && hy >= 0 && hx < width && hy < height
-      && Math.abs(density - shape.height / height) < 0.01 && window.CSS?.supports("cursor", cursor);
+      && Math.abs(density - shape.height / height) < 0.01 && supportsCursor(cursor);
+    // Read layout before writing any cursor styles. The clipping callback can
+    // measure the viewport, including the visible area above a touch keyboard.
+    const clip = native && inside ? undefined : clipBounds?.();
     setCursor(native ? cursor : "none");
-    if (native && inside) { overlay.hidden = true; return; }
+    if (native && inside) { if (!overlay.hidden) overlay.hidden = true; return; }
     if (overlay.src !== url) overlay.src = url;
     if (overlay.style.width !== `${width}px`) overlay.style.width = `${width}px`;
     if (overlay.style.height !== `${height}px`) overlay.style.height = `${height}px`;
     const client = pictureClientPoint(bounds, position() ?? latest, rotation);
     const left = client.x + (rotation ? hy-height : -hx), top = client.y - (rotation ? hx : hy);
-    overlay.style.transform = rotation ? `translate3d(${client.x+hy}px, ${top}px, 0) rotate(90deg)` : `translate3d(${left}px, ${top}px, 0)`;
-    const clip = clipBounds?.();
-    overlay.style.clipPath = clip ? pictureClip(clip.top-top, left+(rotation ? height : width)-clip.right, top+(rotation ? width : height)-clip.bottom, clip.left-left, rotation) : "";
-    overlay.hidden = false;
+    const transform = rotation ? `translate3d(${client.x+hy}px, ${top}px, 0) rotate(90deg)` : `translate3d(${left}px, ${top}px, 0)`;
+    if (overlay.style.transform !== transform) overlay.style.transform = transform;
+    const clipPath = clip ? pictureClip(clip.top-top, left+(rotation ? height : width)-clip.right, top+(rotation ? width : height)-clip.bottom, clip.left-left, rotation) : "";
+    if (overlay.style.clipPath !== clipPath) overlay.style.clipPath = clipPath;
+    if (overlay.hidden) overlay.hidden = false;
   }
   function layout() { bounds = canvas.getBoundingClientRect(); render(); }
-  function move(x: number, y: number, pointerType = "mouse") {
+  function move(x: number, y: number, pointerType = "mouse", rect = bounds) {
+    bounds = rect;
+    if (!bounds.width || !bounds.height || !Number.isFinite(x) || !Number.isFinite(y)) return;
     localAt = performance.now(); touch = pointerType === "touch"; corrected = false; predicting = true;
     inside = x >= bounds.left && y >= bounds.top && x <= bounds.right && y <= bounds.bottom;
     const normalized = pictureNormalizedPoint(bounds, { x, y }, rotated());
     point = { x: Math.max(0, Math.min(1, normalized.x)), y: Math.max(0, Math.min(1, normalized.y)) };
     render();
+    return point;
   }
   function valid(value: CursorState) {
     return typeof value.id === "string" && value.id.length <= 32 && typeof value.visible === "boolean"
@@ -120,7 +134,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     if (socket) { socket.onmessage = socket.onclose = socket.onerror = null; socket.close(); socket = null; }
     if (url) URL.revokeObjectURL(url);
     url = null; shape = latest = null; inside = false; touch = false; corrected = predicting = false; point = null;
-    cursorStyle = null; macDesktop = false;
+    cursorCheck = cursorStyle = null; macDesktop = false;
     overlay.style.filter = "";
     overlay.hidden = true; overlay.removeAttribute("src"); setCursor("default");
   }
@@ -157,7 +171,10 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     }
     open();
   }
-  canvas.addEventListener("pointerenter", event => { layout(); if (event.pointerType !== "touch") move(event.clientX,event.clientY,event.pointerType); }, { signal: listeners.signal });
+  canvas.addEventListener("pointerenter", event => {
+    if (event.pointerType === "touch") layout();
+    else move(event.clientX, event.clientY, event.pointerType, canvas.getBoundingClientRect());
+  }, { signal: listeners.signal });
   canvas.addEventListener("pointerleave", () => { inside = false; render(); }, { signal: listeners.signal });
   window.addEventListener("resize", layout, { signal: listeners.signal });
   window.visualViewport?.addEventListener("resize", layout, { signal: listeners.signal });

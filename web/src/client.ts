@@ -1,6 +1,6 @@
 import { DesktopPeer } from "./rtc";
 import { createSessionPreview } from "./preview";
-import { pictureNormalizedPoint, pictureScrollDelta } from "./picture-geometry";
+import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
@@ -2427,11 +2427,11 @@ export function createClient(options: ClientOptions = {}) {
 
   function move(event: Pick<PointerEvent, "clientX" | "clientY">) {
     clearTrackpadMove();
-    cursor.move(event.clientX, event.clientY, mobile?.bounds() ? "touch" : "mouse");
+    // Zoom and scroll can shift the canvas without a resize notification.
+    // Paint and send the same clamped coordinates from one layout snapshot.
     const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const point = pictureNormalizedPoint(rect, { x: event.clientX, y: event.clientY }, pictureRotated);
-    send({ type: "move", x: Math.max(0, Math.min(1, point.x)), y: Math.max(0, Math.min(1, point.y)) });
+    const point = cursor.move(event.clientX, event.clientY, mobile?.bounds() ? "touch" : "mouse", rect);
+    if (point) send({ type: "move", ...point });
   }
 
   function flushMove() {
@@ -2568,6 +2568,11 @@ export function createClient(options: ClientOptions = {}) {
   listen(canvas, "wheel", (event) => {
     if (!ready || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
+    if (desktopPaused || adjustingDisplay()) return;
+    // A wheel may overtake the pointer's animation frame. Commit its target
+    // before a reliable scroll snapshots the last pointer position.
+    if (pendingMove) flushMove();
+    if (pendingTrackpadMove) flushTrackpadMove();
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
     const bounded = (value: number) => Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value * scale)) : 0;
     const delta = pictureScrollDelta(event.deltaX, event.deltaY, pictureRotated);
