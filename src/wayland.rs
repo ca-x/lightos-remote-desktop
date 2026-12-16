@@ -649,6 +649,28 @@ impl crate::backend::DesktopBackend for Backend {
         }
         open
     }
+    fn clipboard_html(&self) -> futures_util::future::BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            if let Some(c) = &self.native_clipboard {
+                c.html().await
+            } else {
+                Ok(None)
+            }
+        })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if let Some(c) = &self.native_clipboard {
+                c.write_html(text, html).await
+            } else {
+                self.clipboard_write(text).await
+            }
+        })
+    }
     fn clipboard_read(&self) -> futures_util::future::BoxFuture<'_, Result<String>> {
         Box::pin(async move {
             if let Some(clipboard) = &self.native_clipboard {

@@ -153,6 +153,16 @@ impl DesktopBackend for Backend {
     fn clipboard_revision(&self) -> BoxFuture<'_, Result<ClipboardRevision>> {
         Box::pin(self.clipboard.revision())
     }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(self.clipboard.html())
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.clipboard.write_html(text, html))
+    }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async {
             String::from_utf8(

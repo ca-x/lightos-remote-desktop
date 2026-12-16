@@ -12,7 +12,7 @@ const cursorSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/curso
 const updatesSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/desktop-updates.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const resolutionSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/resolution.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const mobileSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/mobile.ts", import.meta.url), "utf8")).replace(/^export /gm, "").replace(/^import .* from .*;$/gm, "");
-const clipboardSource = ["uploads","clipboard"].map(module =>
+const clipboardSource = ["uploads","clipboard-html","clipboard"].map(module =>
   stripTypeScriptTypes(readFileSync(new URL("../web/src/"+module+".ts", import.meta.url), "utf8"))
     .replace(/^export /gm,"").replace(/^import .*;$/gm,"")
 ).join("\n");

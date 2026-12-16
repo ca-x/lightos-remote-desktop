@@ -1,3 +1,9 @@
+import {formatting} from "./clipboard-html";
+type Rich={text:string; html:string};
+type Selection=Blob|string|Rich|null;
+function isRich(value:Selection):value is Rich {
+  return value!==null && typeof value==="object" && "html" in value;
+}
 const MAX_IMAGE = 8 * 1024 * 1024;
 const CHUNK = 48 * 1024;
 
@@ -6,8 +12,10 @@ interface ClipboardOptions {
   ready: () => boolean;
   session: () => number;
   images: () => boolean;
+  rich?:()=>boolean;
+  binary?:()=>boolean;
   release: () => void;
-  text: (value: string, shift?: boolean) => void;
+  text: (value: string, shift?: boolean, html?:string) => void;
   message: (value: string) => void;
   shift?: () => boolean;
   signal?: AbortSignal;
@@ -51,16 +59,26 @@ export function createClipboard(options: ClipboardOptions) {
     if(pending&&pending.id===id){const old=pending;pending=null;clearTimeout(old.timer);old.reject(new Error("Clipboard synchronization superseded."));}
     if(notify&&id!==null)send({type:"clipboard_cancel",id});
   }
-  async function readLocal():Promise<Blob|string|null> {
+  async function readLocal():Promise<Selection> {
     if(navigator.clipboard?.read) {
       const items=await navigator.clipboard.read();
       for(const item of items){const type=["image/png","image/jpeg","image/webp"].find(type=>item.types.includes(type));if(type)return item.getType(type);}
-      for(const item of items)if(item.types.includes("text/plain"))return (await item.getType("text/plain")).text();
+      for(const item of items)if(item.types.includes("text/plain")){
+        const text=await (await item.getType("text/plain")).text();
+        if(options.rich?.() && item.types.includes("text/html")){
+          try{
+            const html=formatting(await (await item.getType("text/html")).text(),text);
+            if(html)return {text,html};
+          }catch{ /* Plain text is still usable. */ }
+        }
+        return text;
+      }
       return null;
     }
     return navigator.clipboard.readText();
   }
-  async function localKey(value:Blob|string|null) {
+  async function localKey(value:Selection) {
+    if(isRich(value))return "rich:"+JSON.stringify(value);
     if(typeof value==="string"||value===null)return "text:"+(value??"");
     if(value.size>MAX_IMAGE)throw new Error("Clipboard image exceeds 8 MiB.");
     const hash=await crypto.subtle.digest("SHA-256",await value.arrayBuffer());
@@ -76,12 +94,12 @@ export function createClipboard(options: ClipboardOptions) {
       const value=await readLocal(),key=await localKey(value);
       if(epoch!==mirrorEpoch||session!==options.session()||!localActive||!options.ready()||copy||busy||key===mirroredKey)return;
       busy=mirrorBusy=true;current=++operation;const id=++sequence;mirrorId=id;
-      const showProgress=value instanceof Blob&&value.size>CHUNK;
+      const showProgress=value && typeof value==="object" && !isRich(value) && value.size>CHUNK;
       if(showProgress)options.message("Synchronizing local clipboard…");
       await request({type:"clipboard_mirror_start",mirror:true},id,0);
       if(epoch!==mirrorEpoch||current!==operation||session!==options.session()||!options.ready())return;
-      if(value instanceof Blob)await transfer(value,session,false,current,id);
-      else await request({type:"clipboard_set",text:value??"",mirror:true},id,1);
+      if(value && typeof value==="object" && !isRich(value))await transfer(value,session,false,current,id);
+      else await request({type:"clipboard_set",...(isRich(value)?value:{text:value??""}),mirror:true},id,1);
       if(epoch===mirrorEpoch&&current===operation){mirroredKey=key;if(showProgress)options.message("Local clipboard synchronized.");}
     } catch(error) {
       if(epoch===mirrorEpoch&&session===options.session()&&options.ready()&&current!==undefined)options.message(`Clipboard synchronization: ${error instanceof Error?error.message:String(error)}`);
@@ -156,7 +174,7 @@ export function createClipboard(options: ClipboardOptions) {
     if(!options.send({type:"clipboard_copy_key",id:current.id,code,...(chord?{chord}: {}),...(semantic?{semantic:true}:{})})){cancelCopy();return false;}
     return true;
   }
-  async function finishCopy(current:Copy,blob:Blob) {
+  async function finishCopy(current:Copy,blob:Blob,rich?:string) {
     if(copy!==current||current.session!==options.session()||!options.ready())return;
     cancelMirror();
     clearTimeout(current.timer);current.copied=true;current.complete(true);
@@ -164,7 +182,14 @@ export function createClipboard(options: ClipboardOptions) {
       if(current.kind==="text") {
         current.resolve(blob);
         if(current.write)await current.write;
-        else await navigator.clipboard.writeText(await blob.text());
+        else if(!rich) await navigator.clipboard.writeText(await blob.text());
+        if(rich && copy===current && options.ready()){
+          const html=formatting(rich,await blob.text());
+          try{
+            if(!html || !navigator.clipboard?.write)throw Error();
+            await navigator.clipboard.write([new ClipboardItem({"text/plain":blob,"text/html":new Blob([html],{type:"text/html"})})]);
+          }catch{if(!current.write && copy===current)await navigator.clipboard.writeText(await blob.text());}
+        }
       } else {
         current.reject(new Error("Image copy."));
         if(typeof ClipboardItem==="undefined"||!navigator.clipboard?.write)throw new Error("Image clipboard write is unavailable.");
@@ -211,7 +236,7 @@ export function createClipboard(options: ClipboardOptions) {
         current.kind="image";current.bytes=new Uint8Array(Number(value.size));current.copied=true;current.complete(true);current.reject(new Error("Image copy."));
       } else if(value.type==="clipboard_copy_end") {
         if(current.bytes&&current.received===current.bytes.length)void finishCopy(current,new Blob([current.bytes],{type:"image/png"}));else cancelCopy(new Error("Incomplete clipboard image."));
-      } else if(value.copied===true&&typeof value.text==="string")void finishCopy(current,new Blob([value.text],{type:"text/plain"}));
+      } else if(value.copied===true&&typeof value.text==="string")void finishCopy(current,new Blob([value.text],{type:"text/plain"}),typeof value.html==="string"?value.html:undefined);
       else {
         current.copied=value.copied===true;current.complete(current.copied);current.reject(new Error(typeof value.error==="string"?value.error:"No copied selection."));
         if(current.copied||value.error){copyError=new Error(String(value.error??"Clipboard synchronization failed."));current.localFailure(copyError);}else current.localComplete();
@@ -266,8 +291,27 @@ export function createClipboard(options: ClipboardOptions) {
     let step = 1;
     for (let offset = 0; offset < bytes.length; offset += CHUNK) {
       if (current!==operation || session !== options.session() || !options.ready()) return;
-      const data = btoa(String.fromCharCode(...bytes.subarray(offset, offset + CHUNK)));
-      await request({ type: "clipboard_image_chunk", data,...flags }, id, step++);
+      const slice=bytes.subarray(offset,offset+CHUNK);
+      if(token&&options.binary?.()) {
+        // The ordered socket only needs an acknowledgement for start and
+        // commit. Keep a small bounded pipeline without base64 conversion.
+        const link=socket;
+        const until=performance.now()+12000;
+        while(link && link.readyState===WebSocket.OPEN && link.bufferedAmount>192*1024){
+          if(current!==operation || session!==options.session() || !options.ready())return;
+          if(performance.now()>=until)throw Error("Clipboard transfer timed out.");
+          await new Promise(done=>setTimeout(done,6));
+        }
+        if(current!==operation || session!==options.session() || !options.ready())return;
+        if(!link || link!==socket || link.readyState!==WebSocket.OPEN)throw Error("Clipboard connection interrupted.");
+        const buffer=new Uint8Array(13+slice.length),view=new DataView(buffer.buffer);
+        buffer[0]=5;view.setBigUint64(1,BigInt(id),true);view.setUint32(9,step++,true);
+        buffer.set(slice,13);
+        link.send(buffer);
+      }else{
+        const data = btoa(String.fromCharCode(...slice));
+        await request({ type: "clipboard_image_chunk", data,...flags }, id, step++);
+      }
     }
     if (current===operation && session === options.session() && options.ready()) {
       await request({ type: mirroredId===undefined?"clipboard_image_paste":"clipboard_image_set", shift,...flags }, id, step);
@@ -275,7 +319,7 @@ export function createClipboard(options: ClipboardOptions) {
     }
   }
 
-  async function perform(read: () => Promise<Blob | string | null>, shift=options.shift?.()??false) {
+  async function perform(read: () => Promise<Selection>, shift=options.shift?.()??false) {
     if (busy || !options.ready()) return;
     busy = true;
     const current = ++operation;
@@ -284,7 +328,8 @@ export function createClipboard(options: ClipboardOptions) {
       const value = await read();
       if (session !== options.session() || !options.ready()) return;
       if (typeof value === "string") options.text(value,shift);
-      else if (value) await transfer(value, session, shift,current);
+      else if (isRich(value)) options.text(value.text,shift,shift?undefined:value.html);
+      else if(value) await transfer(value,session,shift,current);
       else options.message("No text or image is available in the clipboard.");
     } catch (error) {
       if (session === options.session() && options.ready()) options.message(`Clipboard: ${error instanceof Error ? error.message : String(error)}`);
@@ -303,6 +348,7 @@ export function createClipboard(options: ClipboardOptions) {
       const items = Array.from(event.clipboardData?.items ?? []);
       const image = items.find(item => item.kind === "file" && ["image/png", "image/jpeg", "image/webp"].includes(item.type))?.getAsFile();
       const text = event.clipboardData?.getData("text/plain") ?? "";
+      const html=options.rich?.()?formatting(event.clipboardData?.getData("text/html")??"",text):undefined;
       const current=copy,shift=options.shift?.()??false,session=options.session();
       const paste=async()=>{
         const copied=current?await current.outcome:false;
@@ -313,11 +359,11 @@ export function createClipboard(options: ClipboardOptions) {
         }
         if(copyError){options.message("Clipboard synchronization failed; stale content was not pasted.");return;}
         if(image)return perform(async()=>image);
-        options.text(text,shift);
+        html && !shift ? options.text(text,shift,html) : options.text(text,shift);
       };
       if(current||copyError)return paste();
       if (image) return perform(async () => image);
-      if (options.ready()) options.text(text,shift);
+      if (options.ready()) { if(html && !shift)options.text(text,shift,html);else options.text(text,shift); }
     },
     read(forceLocal=false,shift=options.shift?.()??false):Promise<void> {
       cancelMirror();

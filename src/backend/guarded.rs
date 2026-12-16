@@ -692,6 +692,41 @@ impl DesktopBackend for GuardedBackend {
     fn file_manager(&self) -> tokio::process::Command {
         self.inner.file_manager()
     }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async {
+            let generation = self.generation.load(Ordering::Acquire);
+            ensure!(!self.clipboard_blocked(), "desktop locked or unavailable");
+            let image = tokio::select! {
+                result=self.inner.clipboard_html()=>result?,
+                _=self.wait_for_lock(generation)=>bail!("desktop locked during clipboard read"),
+            };
+            ensure!(
+                self.generation.load(Ordering::Acquire) == generation && !self.clipboard_blocked(),
+                "desktop locked during clipboard read"
+            );
+            Ok(image)
+        })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let generation = self.generation.load(Ordering::Acquire);
+            ensure!(!self.clipboard_blocked(), "desktop locked or unavailable");
+            tokio::select! {
+                biased;
+                _ = self.wait_for_lock(generation) => bail!("desktop locked during clipboard write"),
+                result = self.inner.clipboard_write_html(text,html) => result?,
+            }
+            ensure!(
+                self.generation.load(Ordering::Acquire) == generation && !self.clipboard_blocked(),
+                "desktop locked during clipboard write"
+            );
+            Ok(())
+        })
+    }
     fn clipboard_read_png(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         Box::pin(async {
             let generation = self.generation.load(Ordering::Acquire);

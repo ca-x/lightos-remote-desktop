@@ -1,5 +1,12 @@
 #import <Carbon/Carbon.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/NSPasteboard.h>
+
+uint64_t lrd_pasteboard_revision(void) {
+    @autoreleasepool {
+        return (uint64_t)[[NSPasteboard generalPasteboard] changeCount];
+    }
+}
 #include <stdbool.h>
 
 // CGEvent's alpha-shift flag affects key translation, but does not select an

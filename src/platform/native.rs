@@ -541,6 +541,144 @@ impl DesktopBackend for NativeBackend {
         }
         Ok(())
     }
+    fn supports_image_clipboard(&self) -> bool {
+        true
+    }
+    fn supports_clipboard_sync(&self) -> bool {
+        true
+    }
+    fn clipboard_revision(&self) -> BoxFuture<'_, Result<crate::backend::ClipboardRevision>> {
+        Box::pin(async move {
+            ensure!(
+                !self.paused() && !self.is_stopped() && self.lock_screen_epoch().is_none(),
+                "desktop unavailable"
+            );
+            #[cfg(target_os = "macos")]
+            let serial = {
+                unsafe extern "C" {
+                    fn lrd_pasteboard_revision() -> u64;
+                }
+                unsafe { lrd_pasteboard_revision() }
+            };
+            #[cfg(windows)]
+            let serial = {
+                #[link(name = "user32")]
+                unsafe extern "system" {
+                    fn GetClipboardSequenceNumber() -> u32;
+                }
+                u64::from(unsafe { GetClipboardSequenceNumber() })
+            };
+            Ok(crate::backend::ClipboardRevision {
+                epoch: self.privacy_epoch(),
+                serial,
+            })
+        })
+    }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            self.clipboard_ready()?;
+            let html = tokio::task::spawn_blocking(|| -> Result<_> {
+                Ok(arboard::Clipboard::new()?
+                    .get()
+                    .html()
+                    .ok()
+                    .filter(|h| !h.is_empty() && h.len() <= MAX_CLIPBOARD_BYTES))
+            })
+            .await??;
+            self.clipboard_ready()?;
+            Ok(html)
+        })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.clipboard_ready()?;
+            ensure!(
+                text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
+                "clipboard too large"
+            );
+            let (text, html, platform) = (text.to_owned(), html.to_owned(), self.platform.clone());
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                ensure!(platform.session_active()?, "desktop locked");
+                platform.permissions()?.require_granted()?;
+                let mut board = arboard::Clipboard::new()?;
+                if board.set_html(&html[..], Some(&text[..])).is_err() {
+                    board.set_text(text)?;
+                }
+                Ok(())
+            })
+            .await?
+        })
+    }
+    fn clipboard_read_png(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
+        Box::pin(async move {
+            self.clipboard_ready()?;
+            let result = tokio::task::spawn_blocking(|| -> Result<_> {
+                use image::ImageEncoder;
+                let mut board = arboard::Clipboard::new()?;
+                let image = match board.get_image() {
+                    Ok(img) => img,
+                    Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                };
+                ensure!(
+                    image.width <= 8192
+                        && image.height <= 8192
+                        && image.width * image.height <= 33554432,
+                    "clipboard image too large"
+                );
+                let mut bytes = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+                    &image.bytes,
+                    image.width as u32,
+                    image.height as u32,
+                    image::ExtendedColorType::Rgba8,
+                )?;
+                ensure!(bytes.len() <= 8 * 1024 * 1024, "clipboard image too large");
+                Ok(Some(bytes))
+            })
+            .await??;
+            self.clipboard_ready()?;
+            Ok(result)
+        })
+    }
+    fn clipboard_write_png<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.clipboard_ready()?;
+            ensure!(bytes.len() <= 8 * 1024 * 1024, "clipboard image too large");
+            let bytes = bytes.to_vec();
+            let platform = self.platform.clone();
+            let pixels = tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut reader = image::ImageReader::with_format(
+                    std::io::Cursor::new(bytes),
+                    image::ImageFormat::Png,
+                );
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(128 * 1024 * 1024);
+                reader.limits(limits);
+                let img = reader.decode()?.into_rgba8();
+                Ok(arboard::ImageData {
+                    width: img.width() as usize,
+                    height: img.height() as usize,
+                    bytes: img.into_raw().into(),
+                })
+            })
+            .await??;
+            self.clipboard_ready()?;
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                ensure!(platform.session_active()?, "desktop locked");
+                platform.permissions()?.require_granted()?;
+                arboard::Clipboard::new()?.set_image(pixels)?;
+                Ok(())
+            })
+            .await?
+        })
+    }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async {
             self.clipboard_ready()?;

@@ -19,7 +19,7 @@ const REMOTE: &str = "org.gnome.Mutter.RemoteDesktop";
 const CAST: &str = "org.gnome.Mutter.ScreenCast";
 const CALL: Duration = Duration::from_secs(3);
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
-type Selection = Option<(bool, Arc<[u8]>)>;
+type Selection = Option<(bool, Arc<[u8]>, Option<Arc<[u8]>>)>;
 
 struct InputViewport {
     size: (i32, i32),
@@ -28,8 +28,8 @@ struct InputViewport {
 
 enum Control {
     PasteKeys(bool, oneshot::Sender<Vec<u32>>),
-    Read(bool, oneshot::Sender<Result<Option<Vec<u8>>>>),
-    Write(bool, Vec<u8>, oneshot::Sender<Result<()>>),
+    Read(bool, bool, oneshot::Sender<Result<Option<Vec<u8>>>>),
+    Write(bool, Vec<u8>, Option<Vec<u8>>, oneshot::Sender<Result<()>>),
 }
 struct Shared {
     stopped: Arc<AtomicBool>,
@@ -130,7 +130,7 @@ impl Backend {
     }
     async fn read(&self, image: bool) -> Result<Option<Vec<u8>>> {
         let (done, response) = oneshot::channel();
-        timeout(CALL, self.control.send(Control::Read(image, done))).await??;
+        timeout(CALL, self.control.send(Control::Read(image, false, done))).await??;
         timeout(CALL, response).await??
     }
     async fn write(&self, image: bool, bytes: &[u8]) -> Result<()> {
@@ -147,7 +147,7 @@ impl Backend {
         timeout(
             CALL,
             self.control
-                .send(Control::Write(image, bytes.to_vec(), done)),
+                .send(Control::Write(image, bytes.to_vec(), None, done)),
         )
         .await??;
         timeout(CALL, response).await??
@@ -211,6 +211,39 @@ impl DesktopBackend for Backend {
                 epoch: self.shared.epoch,
                 serial: self.shared.revision.load(Ordering::Acquire),
             })
+        })
+    }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            let (done, response) = oneshot::channel();
+            timeout(CALL, self.control.send(Control::Read(false, true, done))).await??;
+            Ok(timeout(CALL, response)
+                .await???
+                .and_then(|v| String::from_utf8(v).ok()))
+        })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            ensure!(
+                text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
+                "clipboard too large"
+            );
+            let (done, response) = oneshot::channel();
+            timeout(
+                CALL,
+                self.control.send(Control::Write(
+                    false,
+                    text.as_bytes().to_vec(),
+                    Some(html.as_bytes().to_vec()),
+                    done,
+                )),
+            )
+            .await??;
+            timeout(CALL, response).await??
         })
     }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
@@ -429,8 +462,10 @@ async fn run(
             let (mut props,): (HashMap<String, OwnedValue>,) = event.body().deserialize()?;
             mime_types = clipboard_types(props.remove("mime-types"));
         }
-        if let Some((image, _)) = selection.as_ref() {
-            let types = if *image {
+        if let Some((image, _, html)) = selection.as_ref() {
+            let types = if html.is_some() {
+                vec!["text/html", "text/plain;charset=utf-8", "text/plain"]
+            } else if *image {
                 vec!["image/png"]
             } else {
                 vec!["text/plain;charset=utf-8", "text/plain"]
@@ -466,7 +501,7 @@ async fn run(
                     if let Some((command,guard))=command.into_active(){
                         let command = if let InputCommand::Text { text } = command {
                             release(&session,&mut held_keys,&mut held_buttons).await?;
-                            *selection=Some((false,text.into_bytes().into()));
+                            *selection=Some((false,text.into_bytes().into(),None));
                             let props=HashMap::from([("mime-types",Value::from(vec!["text/plain;charset=utf-8","text/plain"]))]);
                             timeout(CALL,session.call::<_,_,()>("SetSelection",&(props,))).await??;
                             InputCommand::Chord { codes: paste_keys(&mut legacy_focus,pid,&target,capture_stopped.clone(),false).await }
@@ -496,14 +531,14 @@ async fn run(
                     Control::PasteKeys(shift,reply)=>{
                         if !reply.is_closed(){let keys=paste_keys(&mut legacy_focus,pid,&target,capture_stopped.clone(),shift).await;let _=reply.send(keys);}
                     },
-                    Control::Read(image,mut reply)=>{
+                    Control::Read(image,rich,mut reply)=>{
                         if reply.is_closed(){continue;}
-                        let wanted=if image {vec!["image/png"]} else {vec!["text/plain;charset=utf-8","text/plain","UTF8_STRING"]};
+                        let wanted=if rich {vec!["text/html"]}else if image {vec!["image/png"]} else {vec!["text/plain;charset=utf-8","text/plain","UTF8_STRING"]};
                         let mime=wanted.into_iter().find(|mime|mime_types.iter().any(|value|value==mime)).map(str::to_owned);
-                        let session=session.clone();let own=selection.clone().filter(|(kind,_)|*kind==image);
+                        let session=session.clone();let own=selection.clone().filter(|(kind,_,_)|*kind==image);
                         work.spawn(async move {
                             let result=async {
-                                if let Some((_,bytes))=own{return Ok(Some(bytes.to_vec()));}
+                                if let Some((_,bytes,html))=own{return Ok(if rich{html.map(|b|b.to_vec())}else{Some(bytes.to_vec())});}
                                 let Some(mime)=mime else{return Ok(None);};
                                 let fd:zbus::zvariant::OwnedFd=session.call("SelectionRead",&(mime,)).await?;
                                 let limit=if image{MAX_IMAGE}else{MAX_CLIPBOARD_BYTES};
@@ -513,11 +548,11 @@ async fn run(
                             let _=reply.send(result);
                         });
                     },
-                    Control::Write(image,bytes,reply)=>{
+                    Control::Write(image,bytes,html,reply)=>{
                         if reply.is_closed(){continue;}
-                        let types=if image{vec!["image/png"]}else{vec!["text/plain;charset=utf-8","text/plain"]};
+                        let types=if html.is_some(){vec!["text/html","text/plain;charset=utf-8","text/plain"]}else if image{vec!["image/png"]}else{vec!["text/plain;charset=utf-8","text/plain"]};
                         let props=HashMap::from([("mime-types",Value::from(types))]);
-                        *selection=Some((image,bytes.into()));
+                        *selection=Some((image,bytes.into(),html.map(Into::into)));
                         let result=timeout(CALL,session.call::<_,_,()>("SetSelection",&(props,))).await.context("GNOME clipboard write timed out").and_then(|r|r.map_err(Into::into));
                         if result.is_err()||reply.is_closed(){*selection=None;}
                         let _=reply.send(result);
@@ -534,7 +569,9 @@ async fn run(
                 event=transfers.next()=>{
                     let event=event.context("GNOME clipboard transfer channel closed")?;
                     let (mime,serial):(String,u32)=event.body().deserialize()?;
-                    let bytes=selection.as_ref().filter(|(image,_)|if *image{mime=="image/png"}else{matches!(mime.as_str(),"text/plain"|"text/plain;charset=utf-8")}).map(|(_,bytes)|bytes.clone());
+                    let bytes=selection.as_ref().and_then(|(image,bytes,html)|{
+                        if mime=="text/html"{html.clone()}else if *image && mime=="image/png" || !*image && matches!(mime.as_str(),"text/plain"|"text/plain;charset=utf-8"){Some(bytes.clone())}else{None}
+                    });
                     let session=session.clone();work.spawn(async move {
                         let result=timeout(CALL,async {
                             let bytes=bytes.context("clipboard offer expired")?;

@@ -110,6 +110,16 @@ pub trait DesktopBackend: Send + Sync {
     fn clipboard_revision(&self) -> BoxFuture<'_, Result<ClipboardRevision>> {
         Box::pin(async { bail!("clipboard change notifications unavailable") })
     }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        _html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.clipboard_write(text)
+    }
     fn clipboard_read_png(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         Box::pin(async { Ok(None) })
     }

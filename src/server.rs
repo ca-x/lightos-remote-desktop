@@ -1080,7 +1080,7 @@ async fn stream_connection(
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_binary":true,"rich_clipboard":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),
@@ -1787,16 +1787,15 @@ impl ClipboardInput {
                 tokio::task::spawn_blocking(move || backend.release_input()).await?,
                 "preceding input did not complete"
             );
-            let hash =
-                crate::clipboard::fingerprint(crate::clipboard::CopyData::Text(text.to_owned()))
-                    .await?
-                    .1;
+            let hash = crate::clipboard::fingerprint(crate::clipboard::text_data(text, value))
+                .await?
+                .1;
             *self
                 .gate
                 .last_selection
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(hash);
-            self.backend.clipboard_write(text).await?;
+            crate::clipboard::write_text(self.backend.as_ref(), text, value).await?;
             let revision = self.backend.clipboard_revision().await?;
             *self
                 .gate
@@ -2172,7 +2171,7 @@ pub(crate) async fn handle_command(
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| anyhow::anyhow!("missing clipboard text"))?;
             anyhow::ensure!(content.len() <= 64 * 1024, "clipboard text too large");
-            state.backend.clipboard_write(content).await?;
+            crate::clipboard::write_text(state.backend.as_ref(), content, &value).await?;
             send_clipboard_paste(state, &value, cancellation).await?;
         }
         "clipboard_image_start"
@@ -2261,7 +2260,8 @@ pub(crate) async fn handle_command(
                 content.len() <= backend::MAX_CLIPBOARD_BYTES,
                 "clipboard too large"
             );
-            let result = state.backend.clipboard_write(content).await;
+            let result =
+                crate::clipboard::write_text(state.backend.as_ref(), content, &value).await;
             if let Some(id) = value["id"].as_u64() {
                 let mut ack = json!({"type":"clipboard_ack","id":id,"step":value["step"]});
                 if let Err(error) = result {

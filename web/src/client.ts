@@ -313,6 +313,7 @@ export function createClient(options: ClientOptions = {}) {
     } else mobile?.focusDesktop();
   }
   let uploadAvailable=false;
+  let richClipboard=false,binaryClipboard=false;
   const uploads=createUploads({
     signal:listeners.signal, message,
     token:()=>uploadAvailable && ready && !switchingDesktop && !desktopPaused && !destroyed && lockScreenEpoch===null ? clipboardSession : null,
@@ -328,7 +329,7 @@ export function createClient(options: ClientOptions = {}) {
     }
   });
   const clipboard = createClipboard({ send, ready: () => ready && !desktopPaused && lockScreenEpoch === null && !destroyed, session: () => generation,
-    images: () => imageClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
+    images: () => imageClipboard, rich:()=>richClipboard, binary:()=>binaryClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
 
   function desktopLabel() {
     return desktopMode === "physical" ? "物理桌面" : "虚拟桌面";
@@ -1040,7 +1041,7 @@ export function createClient(options: ClientOptions = {}) {
     lastVideoBounds = null;
     cancelTimer(videoScaleTimer); videoScaleTimer = null;
     clipboard.reset();
-    uploads.reset();uploadAvailable=false;
+    uploads.reset();uploadAvailable=false;richClipboard=false;
     clipboardSession=null;clipboardSync=false;
     keyChords = false;
     imageClipboard = false; textClipboard = false; clipboardTextInput = false;
@@ -1401,6 +1402,8 @@ export function createClient(options: ClientOptions = {}) {
       textClipboard = value.text_clipboard === true;
       clipboardTextInput = value.clipboard_text_input === true;
       uploadAvailable=value.upload===true;
+      richClipboard=value.rich_clipboard===true;
+      binaryClipboard=value.clipboard_binary===true;
       clipboardSession=typeof value.clipboard_session==="string"&&/^[0-9a-f]{32}$/.test(value.clipboard_session)?value.clipboard_session:null;
       clipboardSync=value.clipboard_sync===true;
       resizeScaleAvailable = value.resize_scale === true;
@@ -2138,11 +2141,11 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  function pasteText(text: string, shift=localPasteShift) {
+  function pasteText(text: string, shift=localPasteShift,html?:string) {
     if (!textClipboard && !imageClipboard) { typeText(text); return; }
     if (!ready || !text || !validText(text)) return;
     release();
-    clipboard.send({ type: "clipboard_paste_text", text, shift });
+    clipboard.send({ type: "clipboard_paste_text", text, shift, ...(html?{html}:{}) });
   }
 
   const capturedPointers = new Set<number>();

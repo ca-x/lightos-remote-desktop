@@ -89,6 +89,16 @@ pub(crate) async fn connection(
     // Closing this channel cancels queued clipboard injection without closing
     // the desktop or its independent cursor channel.
     let stop = lease.cancellation().child_token();
+    let lease_epoch = state.backend.privacy_epoch();
+    let active = || {
+        !state.backend.paused()
+            && !state.backend.is_stopped()
+            && state.backend.lock_screen_epoch().is_none()
+            && state.backend.privacy_epoch() == lease_epoch
+    };
+    if !active() {
+        return;
+    }
     let gate = lease.gate();
     let (mut writer, mut reader) = socket.split();
     let (incoming_tx, mut incoming_rx) = tokio::sync::mpsc::channel(16);
@@ -96,7 +106,14 @@ pub(crate) async fn connection(
         while let Some(Ok(message)) = reader.next().await {
             match message {
                 Message::Text(text) if text.len() <= 96 * 1024 => {
-                    if incoming_tx.send(text).await.is_err() {
+                    if incoming_tx.send(Message::Text(text)).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Binary(bytes)
+                    if bytes.len() > 13 && bytes.len() <= MAX_CHUNK + 13 && bytes[0] == 5 =>
+                {
+                    if incoming_tx.send(Message::Binary(bytes)).await.is_err() {
                         break;
                     }
                 }
@@ -108,7 +125,7 @@ pub(crate) async fn connection(
     };
     let requests = lease.requests.as_mut().unwrap();
     let service = async {
-        let mut upload = None;
+        let mut upload: Option<ImageUpload> = None;
         let mut audio = None;
         let mut observed: Option<crate::backend::ClipboardRevision> = None;
         let mut mirror: Option<(u64, crate::backend::ClipboardRevision)> = None;
@@ -120,7 +137,17 @@ pub(crate) async fn connection(
                 biased;
                 copy = requests.recv() => copy,
                 incoming = incoming_rx.recv() => {
-                    let Some(text) = incoming else { break; };
+                    let Some(message)=incoming else {break;};
+                    if !active(){break;}
+                    if let Message::Binary(bytes)=message {
+                        let id=u64::from_le_bytes(bytes[1..9].try_into()?);
+                        let step=u32::from_le_bytes(bytes[9..13].try_into()?);
+                        if let Some(image)=upload.as_mut().filter(|img|img.id==id) {
+                            image.append_bytes(id,u64::from(step),&bytes[13..])?;
+                        }
+                        continue;
+                    }
+                    let Message::Text(text)=message else {break;};
                     let epoch = state.backend.privacy_epoch();
                     let command: serde_json::Value = serde_json::from_str(&text)?;
                     let kind=command["type"].as_str().unwrap_or_default();
@@ -159,7 +186,7 @@ pub(crate) async fn connection(
                     if mutating {gate.latest.fetch_max(order,std::sync::atomic::Ordering::AcqRel);}
 
                     let local_data = match command["type"].as_str() {
-                        Some("clipboard_set" | "clipboard_paste_text") => command["text"].as_str().map(|text| CopyData::Text(text.to_owned())),
+                        Some("clipboard_set" | "clipboard_paste_text") => command["text"].as_str().map(|text| text_data(text,&command)),
                         Some("clipboard_image_paste" | "clipboard_image_set") => upload.as_ref().map(|image: &ImageUpload| CopyData::Image(image.bytes.clone())),
                         _ => None,
                     };
@@ -249,6 +276,9 @@ pub(crate) async fn connection(
                 Ok(Some(CopyData::Text(text))) => {
                     serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":true,"text":text})
                 }
+                Ok(Some(CopyData::Rich(text, html))) => {
+                    serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":true,"text":text,"html":html})
+                }
                 Ok(Some(CopyData::Image(image))) => {
                     timeout(Duration::from_secs(15), writer.send(Message::Text(serde_json::json!({"type":"clipboard_copy_begin","id":copy.id,"size":image.len(),"mime":"image/png"}).to_string().into()))).await??;
                     for (index, chunk) in image.chunks(MAX_CHUNK).enumerate() {
@@ -283,14 +313,43 @@ pub(crate) async fn connection(
         }
         anyhow::Ok(())
     };
-    tokio::select! {biased; _ = stop.cancelled() => {}, _ = receive => {}, _ = service => {}}
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => {},
+        _ = async { while active(){tokio::time::sleep(Duration::from_millis(100)).await;} } => {},
+        _ = receive => {},
+        _ = service => {}
+    }
     stop.cancel();
     drop(lease);
     let _ = timeout(Duration::from_millis(500), writer.close()).await;
 }
 
+pub(crate) fn text_data(text: &str, value: &serde_json::Value) -> CopyData {
+    match value["html"]
+        .as_str()
+        .filter(|h| !h.is_empty() && h.len() <= crate::backend::MAX_CLIPBOARD_BYTES)
+    {
+        Some(html) => CopyData::Rich(text.to_owned(), html.to_owned()),
+        None => CopyData::Text(text.to_owned()),
+    }
+}
+pub(crate) async fn write_text(
+    backend: &dyn crate::backend::DesktopBackend,
+    text: &str,
+    value: &serde_json::Value,
+) -> Result<()> {
+    if let Some(html) = value["html"].as_str().filter(|h| {
+        !h.is_empty() && h.len() <= crate::backend::MAX_CLIPBOARD_BYTES && !h.contains('\0')
+    }) {
+        backend.clipboard_write_html(text, html).await
+    } else {
+        backend.clipboard_write(text).await
+    }
+}
 pub(crate) enum CopyData {
     Text(String),
+    Rich(String, String),
     Image(Vec<u8>),
 }
 // Clipboard managers can re-own the same content after serving it. That is
@@ -300,6 +359,11 @@ pub(crate) async fn fingerprint(data: CopyData) -> Result<(CopyData, u64)> {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         match &data {
+            CopyData::Rich(text, html) => {
+                2_u8.hash(&mut hash);
+                text.hash(&mut hash);
+                html.hash(&mut hash);
+            }
             CopyData::Text(text) => {
                 0_u8.hash(&mut hash);
                 text.hash(&mut hash);
@@ -377,7 +441,11 @@ async fn read_copy(
 }
 
 async fn read_selection(state: &crate::server::AppState) -> Result<CopyData> {
-    if let Some(image) = state.backend.clipboard_read_png().await? {
+    // Some X11 owners answer an unsupported PNG conversion with their
+    // actual target type. Recover the text of this same selection only.
+    // read_copy rechecks its revision and privacy epoch before delivery.
+    let image = state.backend.clipboard_read_png().await;
+    if let Ok(Some(image)) = image {
         ensure!(image.len() <= MAX_IMAGE, "clipboard image too large");
         let (width, height) =
             image::ImageReader::with_format(Cursor::new(&image), image::ImageFormat::Png)
@@ -388,11 +456,20 @@ async fn read_selection(state: &crate::server::AppState) -> Result<CopyData> {
         );
         return Ok(CopyData::Image(image));
     }
-    let text = state.backend.clipboard_read().await?;
+    let text = match state.backend.clipboard_read().await {
+        Ok(text) => text,
+        Err(error) => return Err(image.err().unwrap_or(error)),
+    };
     ensure!(
         text.len() <= crate::backend::MAX_CLIPBOARD_BYTES,
         "clipboard text too large"
     );
+    if let Ok(Some(html)) = state.backend.clipboard_html().await
+        && html.len() <= crate::backend::MAX_CLIPBOARD_BYTES
+        && !html.is_empty()
+    {
+        return Ok(CopyData::Rich(text, html));
+    }
     Ok(CopyData::Text(text))
 }
 
@@ -443,11 +520,16 @@ impl ImageUpload {
             "invalid clipboard chunk size"
         );
         let bytes = STANDARD.decode(data)?;
+        self.append_bytes(id, step, &bytes)
+    }
+
+    fn append_bytes(&mut self, id: u64, step: u64, bytes: &[u8]) -> Result<()> {
+        self.check(id, step)?;
         ensure!(
             self.bytes.len() + bytes.len() <= self.size,
             "clipboard image exceeds declared size"
         );
-        self.bytes.extend_from_slice(&bytes);
+        self.bytes.extend_from_slice(bytes);
         self.next += 1;
         self.updated = Instant::now();
         Ok(())

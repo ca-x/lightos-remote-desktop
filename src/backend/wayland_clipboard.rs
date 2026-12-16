@@ -34,8 +34,8 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
 type Reply<T> = oneshot::Sender<Result<T>>;
 enum Request {
-    Read(bool, Reply<Option<Vec<u8>>>),
-    Write(bool, Vec<u8>, Reply<()>),
+    Read(bool, bool, Reply<Option<Vec<u8>>>),
+    Write(bool, Vec<u8>, Option<Vec<u8>>, Reply<()>),
     Revision(Reply<ClipboardRevision>),
 }
 pub(crate) struct Clipboard {
@@ -85,7 +85,7 @@ impl Clipboard {
     }
     pub(crate) async fn read(&self, image: bool) -> Result<Option<Vec<u8>>> {
         let (done, response) = oneshot::channel();
-        self.requests.try_send(Request::Read(image, done))?;
+        self.requests.try_send(Request::Read(image, false, done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) async fn write(&self, image: bool, bytes: &[u8]) -> Result<()> {
@@ -100,7 +100,28 @@ impl Clipboard {
         );
         let (done, response) = oneshot::channel();
         self.requests
-            .try_send(Request::Write(image, bytes.to_vec(), done))?;
+            .try_send(Request::Write(image, bytes.to_vec(), None, done))?;
+        tokio::time::timeout(TIMEOUT, response).await??
+    }
+    pub(crate) async fn html(&self) -> Result<Option<String>> {
+        let (done, response) = oneshot::channel();
+        self.requests.try_send(Request::Read(false, true, done))?;
+        Ok(tokio::time::timeout(TIMEOUT, response)
+            .await???
+            .and_then(|v| String::from_utf8(v).ok()))
+    }
+    pub(crate) async fn write_html(&self, text: &str, html: &str) -> Result<()> {
+        ensure!(
+            text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
+            "clipboard too large"
+        );
+        let (done, response) = oneshot::channel();
+        self.requests.try_send(Request::Write(
+            false,
+            text.as_bytes().to_vec(),
+            Some(html.as_bytes().to_vec()),
+            done,
+        ))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) async fn revision(&self) -> Result<ClipboardRevision> {
@@ -152,6 +173,7 @@ enum Device {
 }
 struct Content {
     image: bool,
+    html: Option<Arc<[u8]>>,
     bytes: Arc<[u8]>,
 }
 struct State {
@@ -193,6 +215,15 @@ impl State {
         }
     }
     fn send(&self, fd: OwnedFd, mime: String, content: &Content) {
+        if mime == "text/html" {
+            if let Some(bytes) = content.html.clone() {
+                self.io.spawn(async move {
+                    let _ =
+                        tokio::time::timeout(TIMEOUT, crate::clipboard::write_fd(fd, &bytes)).await;
+                });
+            }
+            return;
+        }
         if (content.image && mime != "image/png")
             || (!content.image
                 && !matches!(
@@ -361,11 +392,13 @@ fn run(
                             serial: state.serial,
                         }));
                     }
-                    Request::Read(image, mut reply) => {
+                    Request::Read(image, html, mut reply) => {
                         if reply.is_closed() {
                             continue;
                         }
-                        let wanted = if image {
+                        let wanted = if html {
+                            vec!["text/html"]
+                        } else if image {
                             vec!["image/png"]
                         } else {
                             vec!["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"]
@@ -387,16 +420,20 @@ fn run(
                             let _ = reply.send(Ok(None));
                         }
                     }
-                    Request::Write(image, bytes, reply) => {
+                    Request::Write(image, bytes, html, reply) => {
                         if reply.is_closed() {
                             continue;
                         }
-                        let types = if image {
+                        let mut types = if image {
                             vec!["image/png"]
                         } else {
                             vec!["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"]
                         };
+                        if html.is_some() {
+                            types.push("text/html");
+                        }
                         let content = Content {
+                            html: html.map(Into::into),
                             image,
                             bytes: bytes.into(),
                         };

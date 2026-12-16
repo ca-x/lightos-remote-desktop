@@ -576,6 +576,8 @@ pub fn probe(target: &SessionTarget) -> Result<()> {
 enum WireRequest {
     Input { command: WireInput },
     ClipboardRead,
+    ReadHtml,
+    WriteHtml { text: String, html: String },
     ClipboardWrite { text: String },
     ActiveApp,
     ClipboardWritePng { path: PathBuf },
@@ -783,6 +785,8 @@ impl Drop for WorkerProcess {
 enum QueueItem {
     Stop,
     Input(InputCommand),
+    ReadHtml(oneshot::Sender<Result<Option<String>>>),
+    WriteHtml(String, String, oneshot::Sender<Result<()>>),
     ClipboardRead(oneshot::Sender<Result<String>>),
     ClipboardWrite(String, oneshot::Sender<Result<()>>),
     ActiveApp(oneshot::Sender<Result<String>>),
@@ -1217,6 +1221,34 @@ impl DesktopBackend for Backend {
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
         open
     }
+    fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            tokio::time::timeout(CLIPBOARD_TIMEOUT, self.queue.send(QueueItem::ReadHtml(tx)))
+                .await??;
+            tokio::time::timeout(CLIPBOARD_TIMEOUT, rx).await??
+        })
+    }
+    fn clipboard_write_html<'a>(
+        &'a self,
+        text: &'a str,
+        html: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            ensure!(
+                text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
+                "clipboard too large"
+            );
+            let (tx, rx) = oneshot::channel();
+            tokio::time::timeout(
+                CLIPBOARD_TIMEOUT,
+                self.queue
+                    .send(QueueItem::WriteHtml(text.to_owned(), html.to_owned(), tx)),
+            )
+            .await??;
+            tokio::time::timeout(CLIPBOARD_TIMEOUT, rx).await??
+        })
+    }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async move {
             ensure!(
@@ -1377,6 +1409,29 @@ fn run_ipc(
             match item {
                 QueueItem::Stop => unreachable!(),
                 QueueItem::Input(command) => process_input(&mut process, shared, command)?,
+                QueueItem::ReadHtml(reply) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result =
+                        match process.exchange(&WireRequest::ReadHtml, CLIPBOARD_TIMEOUT)? {
+                            WireReply::Ok { text } => Ok(text),
+                            _ => Err(anyhow::anyhow!("X11 clipboard HTML unavailable")),
+                        };
+                    let _ = reply.send(result);
+                }
+                QueueItem::WriteHtml(text, html, reply) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result = match process
+                        .exchange(&WireRequest::WriteHtml { text, html }, CLIPBOARD_TIMEOUT)?
+                    {
+                        WireReply::Ok { .. } => Ok(()),
+                        _ => Err(anyhow::anyhow!("X11 clipboard write failed")),
+                    };
+                    let _ = reply.send(result);
+                }
                 QueueItem::ClipboardRead(reply) => {
                     if reply.is_closed() {
                         continue;
@@ -1948,6 +2003,22 @@ impl WorkerState {
                 Ok(Some("image/png".into()))
             })(),
             WireRequest::Input { command } => self.input(command).map(|()| None),
+            WireRequest::ReadHtml => Ok(self
+                .clipboard
+                .get()
+                .html()
+                .ok()
+                .filter(|h| h.len() <= MAX_CLIPBOARD_BYTES)),
+            WireRequest::WriteHtml { text, html } => (|| -> Result<Option<String>> {
+                ensure!(
+                    text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
+                    "clipboard too large"
+                );
+                if self.clipboard.set_html(&html[..], Some(&text[..])).is_err() {
+                    self.clipboard.set_text(text)?;
+                }
+                Ok(None)
+            })(),
             WireRequest::ClipboardRead => self
                 .clipboard
                 .get_text()
