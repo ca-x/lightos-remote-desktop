@@ -1224,6 +1224,8 @@ async fn stream_connection(
     let mut video_bounds = VideoBounds::default();
     let mut scaler = None;
     let mut encoder: Option<Box<dyn VideoEncoder>> = None;
+    #[cfg(windows)]
+    let mut socket_timer = crate::platform::windows::VideoTimer::default();
     let mut rtc: Option<rtc::Link> = None;
     let (media, mut feedback) = mpsc::channel(16);
     let rtc_events = rtc::Events {
@@ -1307,6 +1309,8 @@ async fn stream_connection(
                 observed_epoch = current_epoch;
             }
             let live = rtc.as_ref().is_some_and(|link| link.live);
+            #[cfg(windows)]
+            socket_timer.release_if_idle();
             let can_encode = if live {
                 rtc.as_ref().is_some_and(|link| link.writable)
             } else {
@@ -1627,6 +1631,8 @@ async fn stream_connection(
                     }
                     encode_samples.record(encode_started.elapsed());
                     if !refinement { capture_encode_samples.record(captured_at.elapsed()); }
+                    #[cfg(windows)]
+                    socket_timer.on_frame(packet.len());
                     outgoing_epoch = Some(frame_epoch);
                     Some(Message::Binary(packet.into()))
                 }

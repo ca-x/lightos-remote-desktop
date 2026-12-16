@@ -155,7 +155,16 @@ impl FrameScheduler {
         self.refresh_requested
     }
     pub fn frame_started(&mut self, now: Instant) {
-        self.last_started = Some(now);
+        // A timer normally wakes a little late. Preserve phase at video
+        // rates so rounding a 16.7 ms wait up does not throttle every frame.
+        // Never catch up on missed frames after a stall or an idle desktop.
+        let period = self.period();
+        let start = self
+            .last_started
+            .map(|at| at + period)
+            .filter(|at| *at <= now && now.duration_since(*at) < period / 4)
+            .unwrap_or(now);
+        self.last_started = Some(start);
         self.refresh_requested = false;
     }
     /// A skipped raw input produced no access unit. Retry the latest capture
@@ -163,10 +172,13 @@ impl FrameScheduler {
     pub fn frame_skipped(&mut self) {
         self.refresh_requested = true;
     }
+    fn period(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / f64::from(self.target().fps))
+    }
     pub fn next_frame_at(&self) -> Option<Instant> {
         self.last_started
             .or(self.last_sent)
-            .map(|at| at + Duration::from_secs_f64(1.0 / f64::from(self.target().fps)))
+            .map(|at| at + self.period())
     }
     pub fn qos_summary(&self) -> serde_json::Value {
         let mut summary = self.qos.summary();
