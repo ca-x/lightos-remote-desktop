@@ -38,7 +38,7 @@ export class ReceiverStats {
   bps = 0;
   jitterMs = 0;
   loss=0;
-  async poll(pc: RTCPeerConnection, rtt: number, loss: number, audioEnabled: boolean, overload: () => void, repair?: () => void) {
+  async poll(pc: RTCPeerConnection, reportedRtt: number | undefined, loss: number, audioEnabled: boolean, overload: () => void, repair?: () => void) {
     this.loss=Number.isFinite(loss) && loss<1 ? loss : 0;
     if (this.running || document.hidden) return;
     this.running = true;
@@ -92,10 +92,19 @@ export class ReceiverStats {
         void this.inspect(pc,report,v,fps);
         const pressured = decode*fps>850 || dropped>Math.max(3,frames/5);
         if (Number.isFinite(this.jitterMs)) {
+          const rtt = reportedRtt ?? 0;
           const stable = rtt < 35 && this.loss < 0.01 && this.jitterMs < 8;
-          const target = pressured || stable ? 0 : Math.min(70,Math.round(this.jitterMs*1.5+Math.min(15,rtt/10)));
+          const adaptive = pressured || stable ? 0 : Math.min(70,Math.round(this.jitterMs*1.5+Math.min(15,rtt/10)));
+          // Encoder and packet pacing variation also shows up as RTP jitter.
+          // On a short, lossless video-only path avoid adding it a second
+          // time to the browser's own playout delay. Leave A/V sync alone.
+          const interactive = !audioEnabled && reportedRtt !== undefined && rtt < 25 && loss === 0 && this.jitterMs < 30 &&
+            dropped === 0 && Number.isFinite(v.packetsLost) && v.packetsLost === prev.packetsLost &&
+            Number.isFinite(v.nackCount) && v.nackCount === prev.nackCount &&
+            v.pliCount === prev.pliCount && v.firCount === prev.firCount;
           for (const track of pc.getReceivers()) {
             if (!("jitterBufferTarget" in track)) continue;
+            const target = interactive && track === receiver ? 0 : adaptive;
             const previous = this.targets.get(track);
             if (previous !== undefined && (target === previous || (target > 0 && Math.abs(target - previous) < 8))) continue;
             try { track.jitterBufferTarget = target; this.targets.set(track,target); } catch { /* browser managed */ }

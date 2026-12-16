@@ -217,7 +217,8 @@ export class DesktopPeer {
         const count = Number(value.packets)-this.packets;
         const ratio = count>0 ? ((retransmits-this.previousRtx)*100/count).toFixed(1)+"%" : "—";
         this.previousRtx = retransmits;
-        void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),this.hasAudio,()=>{
+        const rtt = typeof value.rtt_ms === "number" && value.rtt_ms >= 0 ? value.rtt_ms : undefined;
+        void this.receiverStats.poll(this.pc,rtt,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
         }, () => {
           if (this.canRefresh && !this.closed && this.playing && !document.hidden &&
