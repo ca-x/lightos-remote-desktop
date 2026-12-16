@@ -871,6 +871,8 @@ fn run_capture(
     let mut target = selected.clone();
     let mut pending: Option<tokio::sync::oneshot::Sender<Result<DisplayMode>>> = None;
     let mut last_check = None;
+    #[cfg(target_os = "macos")]
+    let mut missing_since: Option<Instant> = None;
     let mut capture_surface = None;
     let mut surface_started = Instant::now();
     #[cfg(windows)]
@@ -967,8 +969,21 @@ fn run_capture(
             // physical sink is detached. Reconnect through desktop selection.
             #[cfg(target_os = "macos")]
             if !lease.is_virtual() && !viewport::status().physical {
+                // While a sleeping display wakes, WindowServer can publish only
+                // its placeholder for several hundred milliseconds. Discard the
+                // old frames and suspend input immediately, but do not move the
+                // session to a virtual display on a single transient sample.
                 shared.pause();
-                bail!("物理显示器已断开");
+                capture.take();
+                if missing_since.get_or_insert_with(Instant::now).elapsed()
+                    >= Duration::from_millis(1500)
+                {
+                    bail!("物理显示器已断开");
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+                continue;
+            } else {
+                missing_since = None;
             }
             let old = shared
                 .output
