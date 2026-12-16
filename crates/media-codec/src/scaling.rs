@@ -17,18 +17,22 @@ pub fn fit_dimensions(source: (u32, u32), bounds: Option<(u32, u32)>) -> (u32, u
     if width < 320 || height < 200 || max_width == 0 || max_height == 0 {
         return source;
     }
-    let ratio = (f64::from(max_width) / f64::from(width))
-        .min(f64::from(max_height) / f64::from(height))
-        .max(320.0 / f64::from(width))
-        .max(200.0 / f64::from(height))
-        .min(1.0);
-    if ratio >= 1.0 {
+    // Compare rational scales exactly. Rounding a floating-point 0.7 down
+    // dropped a full pair of rows for a 1280x720 -> 896x504 desktop.
+    let (w, h) = (u64::from(width), u64::from(height));
+    let (mw, mh) = (u64::from(max_width), u64::from(max_height));
+    let (mut n, mut d) = if mw * h <= mh * w { (mw, w) } else { (mh, h) };
+    if n * w < 320 * d {
+        (n, d) = (320, w);
+    }
+    if n * h < 200 * d {
+        (n, d) = (200, h);
+    }
+    if n >= d {
         return source;
     }
-    (
-        (((f64::from(width) * ratio).floor() as u32 / 2) * 2).max(320),
-        (((f64::from(height) * ratio).floor() as u32 / 2) * 2).max(200),
-    )
+    let even = |side| ((side * n / d) as u32) & !1;
+    (even(w), even(h))
 }
 
 #[derive(Default)]

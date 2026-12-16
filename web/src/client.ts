@@ -13,7 +13,7 @@ import { createMobileControls, mobileResolution } from "./mobile";
 import { createCursorLayer } from "./cursor";
 import { createUploads } from "./uploads";
 import { createClipboard } from "./clipboard";
-import { captureResolution, sharedDesktopResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
+import { captureResolution, sharedDesktopResolution, unscaledResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
 import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
 import { androidDesktopWindow, isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
 import audioWorkerUrl from "./audio-worker.js?url";
@@ -256,7 +256,6 @@ export function createClient(options: ClientOptions = {}) {
   let resizeScaleAvailable = false;
   let resizeScales: readonly number[] = LEGACY_SCALES;
   let lastAutoResolution: string | null = null;
-  let lastDockFrame: string | null = null;
   let lastRequestedSize: string | null = null;
   let keyboardCaptured = false;
   let pointerInsideDesktop = false;
@@ -805,8 +804,22 @@ export function createClient(options: ClientOptions = {}) {
       const value = pipelineMetrics[stage]?.p95_ms;
       return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "--";
     };
+    const view = viewerSize();
+    const pixelTarget = encodingBounds(view.width, view.height, window.devicePixelRatio);
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.round(pictureRotated ? rect.height : rect.width);
+    const height = Math.round(pictureRotated ? rect.width : rect.height);
+    const margins = followsWindow() && (width + 2 < view.width || height + 2 < view.height);
+    const limited = pixelTarget && (sourceWidth + 2 < pixelTarget.width || sourceHeight + 2 < pixelTarget.height);
+    const scaled = canvas.width + 2 < sourceWidth || canvas.height + 2 < sourceHeight;
     const details = [
       matches ? hostMetrics : "",
+      translate("Desktop pixels") + " " + sourceWidth + " × " + sourceHeight + " · " +
+        translate("Display area") + " " + width + " × " + height + " · DPR " + (window.devicePixelRatio || 1).toFixed(2),
+      translate("Drawn") + " " + fps.toFixed(1) + " FPS",
+      margins ? translate("Display aspect mismatch, showing the full desktop") : "",
+      limited ? translate("Source below display pixel density") : "",
+      scaled ? translate("Video smaller than source") : "",
       `采集到编码前 P95 ${serverP95("capture_age")} ms · ${translate("Encode")} P95 ${serverP95("encode")} ms`,
       playingRTC ? "绘制 P95 "+renderP95+" ms" :
         `${translate("Socket send")} P95 ${serverP95("send")} ms · ACK P95 ${serverP95("ack")} ms · ${translate("Decode / draw")} P95 ${renderP95} ms`,
@@ -906,25 +919,8 @@ export function createClient(options: ClientOptions = {}) {
     canvas.style.setProperty("--desktop-native-width", `${sourceWidth / ratio}px`);
     const matchedDensity = followsWindow() && lastAutoResolution === `${sourceWidth}x${sourceHeight}@${ratio}`;
     const view = viewerSize();
-    const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
-    const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
-    // On unfolded phones the nearest Windows mode can be narrower or wider
-    // than the dock. Fit both axes without clipping icons or the taskbar.
-    const widthRatio = sourceWidth * view.height / (sourceHeight * view.width);
-    const wideDock = lightBookEnabled && view.bounds && view.bounds.width >= 540;
-    const fitWindows = remoteWindows && (!view.bounds || mobileLandscape ||
-      (mobileFollow && widthRatio >= (wideDock ? 0.75 : 0.8) && widthRatio <= (wideDock ? 1.25 : 1)));
-    // The first stable IME measurement is a local correction. The virtual
-    // desktop keeps its existing resolution across subsequent panel changes.
-    const virtualDock = lightBookEnabled && !nativeViewport && desktopMode === "virtual" &&
-      resizeAvailable && followsWindow() && widthRatio >= 0.8 && widthRatio <= 1.25;
-    const matched = view.width > 0 && view.height > 0 && (virtualDock ||
-      (follow && (fitWindows || Math.abs(widthRatio - 1) <= (mobileFollow ? 0.10 : 0.01))));
-    viewport.classList.toggle("match-viewport", matched);
-    const cover = !remoteWindows && ((mobileFollow && !matched) ||
-      (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport));
-    viewport.classList.toggle("cover-viewport", cover);
-    pictureZoom.setCover(cover);
+    // Geometry is determined by the actual captured mode. A driver that
+    // rejects the requested ratio must not stretch or crop the desktop.
     viewport.classList.toggle("native-pixel-fit", !view.bounds && !nativeViewport && desktopMode !== "physical" && matchedDensity);
   }
 
@@ -2728,8 +2724,7 @@ export function createClient(options: ClientOptions = {}) {
       reflectSize(sourceWidth, sourceHeight);
       updateCanvasDensity();
       scheduleAutoResize();
-      const fallback = touch && !remoteWindows ? "系统未接受目标尺寸，已在手机端铺满，可双指缩小查看完整桌面"
-        : "系统未接受目标尺寸，已将原桌面缩放至整个窗口";
+      const fallback = "系统未接受目标尺寸，已等比显示完整桌面，边缘可能留空";
       message([reason, translate(fallback)].filter(Boolean).join(" · "));
     } else {
       if (windowMode === "fit") windowMode = "manual";
@@ -2779,20 +2774,15 @@ export function createClient(options: ClientOptions = {}) {
     if (!canAutoResize()) return;
     const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
     if (viewWidth <= 0 || viewHeight <= 0) return;
-    // The first IME measurement can refine the estimated panel height.
-    // Keep that local adjustment from changing the host's display mode.
-    const dockFrame = lightBookEnabled && bounds && element("mobile-shortcuts").dataset.system === "true"
-      ? `${bounds.width}x${bounds.height}@${window.devicePixelRatio}` : null;
-    if (dockFrame && lastAutoResolution && dockFrame === lastDockFrame) return;
+    // The mobile layout has already debounced the measured keyboard inset.
+    // Include its settled height in the same deduplication as any window.
     const scaled = resizeScaleAvailable;
     const target = nativeViewport
       ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
       : scaled ? (bounds
       ? mobileResolution(viewWidth, viewHeight, window.devicePixelRatio || 1)
-      : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales)) : {
-      width: Math.max(320, Math.min(3840, Math.floor(viewWidth / 2) * 2)),
-      height: Math.max(200, Math.min(2160, Math.floor(viewHeight / 2) * 2)), scale: 1,
-    };
+      : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales))
+      : unscaledResolution(viewWidth, viewHeight, window.devicePixelRatio || 1);
     const { width, height, scale } = target;
     const size = `${width}x${height}`;
     const resolution = `${size}@${scale}`;
@@ -2802,7 +2792,6 @@ export function createClient(options: ClientOptions = {}) {
     if (initial && nativeViewport && sourceWidth === width && sourceHeight === height &&
         (!remoteMac || scale === initialDisplayScale)) {
       lastAutoResolution = resolution;
-      lastDockFrame = dockFrame;
       updateCanvasDensity();
       return;
     }
@@ -2812,7 +2801,6 @@ export function createClient(options: ClientOptions = {}) {
           Math.abs(sourceWidth * height / (sourceHeight * width) - 1) > 0.1) {
         firstFit = { width: sourceWidth, height: sourceHeight, timer: setTimeout(finishFirstFit, 250) };
       }
-      lastDockFrame = dockFrame;
       lastAutoResolution = resolution;
       lastRequestedSize = size;
       configureVideoScale();

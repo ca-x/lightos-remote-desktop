@@ -13,7 +13,15 @@ export function captureResolution(cssWidth: number, cssHeight: number, pixelRati
     const width = logicalWidth * scale, height = logicalHeight * scale;
     if (width <= 3840 && height <= 2160) return { width, height, scale };
   }
-  return { width: Math.min(3840, Math.max(320, Math.floor(cssWidth / 2) * 2)), height: Math.min(2160, Math.max(200, Math.floor(cssHeight / 2) * 2)), scale: 1 };
+  return unscaledResolution(cssWidth, cssHeight, 1);
+}
+
+// Hosts without fractional scaling still need a proportional pixel limit.
+// Clamp both axes together to avoid changing the viewport's aspect ratio.
+export function unscaledResolution(width: number, height: number, density: number) {
+  const factor = Math.min(Number.isFinite(density) ? Math.max(1,density) : 1, 3840 / width, 2160 / height);
+  return { width: Math.max(320, Math.floor(width * factor / 2) * 2),
+    height: Math.max(200, Math.floor(height * factor / 2) * 2), scale: 1 };
 }
 
 // Match the viewer's aspect first. A small window should show a scaled
@@ -23,14 +31,17 @@ export function sharedDesktopResolution(cssWidth: number, cssHeight: number, pix
   // A portrait phone with the trackpad open can be nearly square. Keep
   // at least a normal browser window's width, even in that layout.
   const workspace = Math.max(1, 1024 / cssWidth, Math.min(1440 / long, 900 / short), 720 / short);
-  // Windows changes display pixels and keeps its own DPI setting. macOS can
-  // choose a backing density independently of the logical workspace.
+  // Backing pixels and host DPI are independent requirements. Multiplying
+  // them would double-count scaling on two high-density displays.
+  const density = Number.isFinite(pixelRatio) ? Math.max(1, pixelRatio) : 1;
   const dpi = !macOS && Number.isFinite(outputScale) ? Math.max(1, outputScale) : 1;
-  const factor = Math.min(workspace * dpi, 3840 / cssWidth, 2160 / cssHeight);
+  const factor = Math.min(Math.max(density, workspace * dpi), 3840 / cssWidth, 2160 / cssHeight);
   const width = Math.max(320, Math.round(cssWidth * factor / 2) * 2);
   const height = Math.max(200, Math.round(cssHeight * factor / 2) * 2);
-  const scale = macOS && pixelRatio >= 1.5 && width <= 1920 && height <= 1080 ? 2 : 1;
-  return { width: width * scale, height: height * scale, scale };
+  // Only request 2x macOS backing when there is room for a usable logical
+  // window. The incoming pixel target already includes the viewer's DPR.
+  const scale = macOS && density >= 1.5 && width >= 1920 && height >= 1080 ? 2 : 1;
+  return { width, height, scale };
 }
 
 // A video limit only affects encoding. Capture resolution and compositor scale

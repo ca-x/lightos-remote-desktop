@@ -103,7 +103,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .mobile-fullscreen-rotate { margin-top: 48px; }
 .mobile-fullscreen:not(.mobile-landscape) .mobile-fullscreen-exit { display: inline-flex; }
 #viewport.touch-desktop.mobile-fullscreen { padding: 0; --desktop-area-width: var(--mobile-width, 100vw); --desktop-area-height: calc(var(--mobile-height, 100dvh) - var(--mobile-bar-height, 0px)); }
-#viewport.touch-desktop.mobile-fullscreen.fit:not(.physical-desktop) #desktop { width: var(--desktop-area-width); height: var(--desktop-area-height); max-width: none; max-height: none; object-fit: fill; }
 .touch-desktop input, .touch-desktop textarea, .touch-desktop select { font-size: 16px; }
 .touch-desktop .panel { max-height: max(0px, calc(var(--visible-height, 100dvh) - var(--mobile-bar-height, 77px) - var(--lzc-safe-area-inset-top) - 24px)); max-width: max(0px, calc(var(--dock-width, 100vw) - var(--lzc-safe-area-inset-left) - var(--lzc-safe-area-inset-right) - 24px)); }
 
@@ -591,18 +590,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   width: min(var(--desktop-area-height), calc(var(--desktop-area-width) * var(--desktop-aspect, 1.777778)));
   height: auto; max-width: none; max-height: var(--desktop-area-width); flex-shrink: 0;
 }
-/* The zoom layer uses the canvas rectangle for both panning and input.
-   Avoid any extra letterboxing inside that rectangle. */
-#viewport.touch-desktop.fit.cover-viewport #desktop {
-  aspect-ratio: var(--desktop-aspect); object-fit: fill;
-}
-#viewport.fit.match-viewport #desktop {
-  width: var(--desktop-area-width, 100%); height: var(--desktop-area-height, 100%); object-fit: fill;
-}
-#viewport.touch-desktop.mobile-landscape.picture-rotated.fit.match-viewport #desktop,
-#viewport.touch-desktop.mobile-landscape.mobile-fullscreen.picture-rotated.fit:not(.physical-desktop) #desktop {
-  width: var(--desktop-area-height); height: var(--desktop-area-width); max-height: none;
-}
+
 
 .configure-shortcuts { margin-top: 12px; border-top: 1px solid var(--border); }
 .dock-editor { overflow: hidden; padding: 0 12px var(--safe); }
