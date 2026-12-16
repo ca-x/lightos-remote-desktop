@@ -129,6 +129,69 @@ fn locked_console_session() -> bool {
     })
 }
 
+// Windows 11 can keep a locked console on the user's interactive desktop
+// while the system LockApp cover is in front. Never capture that desktop.
+// A viewer can request the sign-in UI only when the system package owns focus.
+fn lock_cover() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::{
+        Storage::Packaging::Appx::GetPackageFamilyName,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    let mut pid = 0;
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() || unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
+        return None;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut family = [0u16; 128];
+    let mut length = family.len() as u32;
+    let result =
+        unsafe { GetPackageFamilyName(process, &mut length, Some(PWSTR(family.as_mut_ptr()))) };
+    let _ = unsafe { CloseHandle(process) };
+    let name = family.get(..length.checked_sub(1)? as usize)?;
+    (result.is_ok()
+        && name
+            .iter()
+            .copied()
+            .eq("Microsoft.LockApp_cw5n1h2txyewy".encode_utf16()))
+    .then_some(window)
+}
+
+pub(super) fn request_sign_in_screen() -> bool {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_SPACE},
+        WindowsAndMessaging::GetForegroundWindow,
+    };
+    if !locked_console_session() || !lock_screen::authorized() {
+        return false;
+    }
+    let Some(cover) = lock_cover() else {
+        return false;
+    };
+    let space = |up| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: windows::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_SPACE,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            },
+        },
+    };
+    let keys = [space(false), space(true)];
+    // One ordinary Space gesture only. Never submit an account, PIN or
+    // password, never replay viewer input, never interact with consent UI.
+    locked_console_session()
+        && unsafe {
+            GetForegroundWindow() == cover && SendInput(&keys, size_of::<INPUT>() as i32) == 2
+        }
+}
+
 pub(super) fn permission_report(request: bool) -> Result<super::permissions::PermissionReport> {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     struct Apartment(bool);
@@ -194,7 +257,7 @@ fn desktop_permission_report(request: bool) -> Result<super::permissions::Permis
         ));
     }
     if locked_console_session() && lock_screen::authorized() {
-        if !lock_screen::endpoint_present() {
+        if !lock_screen::endpoint_present() && lock_cover().is_none() {
             return Ok(super::permissions::PermissionReport::unavailable(
                 "Windows 锁屏服务尚未就绪，请稍后重试或在本机解锁".into(),
                 "session_locked",
@@ -402,17 +465,37 @@ impl NativePlatform for WindowsPlatform {
     fn wake_lock_display(&self) -> Result<()> {
         // A connection racing the lock transition can precede worker startup.
         // Cover one supervisor retry. Never buffer credentials or desktop input.
-        let deadline = std::time::Instant::now() + Duration::from_millis(2600);
-        while !lock_screen::endpoint_present() {
+        let deadline = std::time::Instant::now() + Duration::from_millis(3600);
+        let mut requested = false;
+        loop {
             ensure!(
                 std::time::Instant::now() < deadline
                     && locked_console_session()
                     && lock_screen::authorized(),
                 "Windows 锁屏服务尚未就绪，请稍后重试或在本机解锁"
             );
+            if !requested {
+                requested = request_sign_in_screen();
+            }
+            if lock_screen::endpoint_present() {
+                // The normal viewer can wake the monitor in its own session.
+                // Leave the first pipe exchange for the first login frame.
+                if unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) }.0 != 0 {
+                    return Ok(());
+                }
+                match lock_screen::wake_display() {
+                    Ok(()) => return Ok(()),
+                    // A previous viewer can be closing its read. Only wake
+                    // operations are idempotent. Never retry a click or key.
+                    Err(error)
+                        if error.downcast_ref::<std::io::Error>().is_some_and(|err| {
+                            matches!(err.raw_os_error(), Some(109 | 232 | 233))
+                        }) => {}
+                    Err(error) => return Err(error).context("Windows 锁屏界面暂时不可用"),
+                }
+            }
             std::thread::sleep(Duration::from_millis(80));
         }
-        lock_screen::wake_display().context("Windows 锁屏界面暂时不可用")
     }
 
     fn displays(&self) -> Result<Vec<DisplayOutput>> {

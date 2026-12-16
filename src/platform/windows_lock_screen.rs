@@ -38,7 +38,7 @@ use windows::Win32::{
     },
     UI::{
         Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
-        WindowsAndMessaging::SW_SHOWNORMAL,
+        WindowsAndMessaging::SW_HIDE,
     },
 };
 use windows_capture::{
@@ -246,7 +246,9 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
         lpVerb: PCWSTR(operation.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(command.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        // Only the installer console. Consent and the system UAC dialog
+        // are owned by Windows and still require the user's decision.
+        nShow: SW_HIDE.0,
         ..Default::default()
     };
     if let Err(error) = unsafe { ShellExecuteExW(&mut launch) } {
@@ -561,6 +563,44 @@ fn service_main(_: Vec<OsString>) {
     }
 }
 
+// Service processes have no stderr console. Record only the failing step and
+// OS error number, never an account, input, image or pipe payload.
+fn startup_warning(step: &'static str, error: &anyhow::Error) {
+    use windows::Win32::System::EventLog::{
+        DeregisterEventSource, EVENTLOG_WARNING_TYPE, RegisterEventSourceW, ReportEventW,
+    };
+    let code = error
+        .downcast_ref::<windows::core::Error>()
+        .map(|e| e.code().0)
+        .or_else(|| {
+            error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::raw_os_error)
+        });
+    let message = wide(OsStr::new(&format!(
+        "{step} ({:#x})",
+        code.unwrap_or_default()
+    )));
+    unsafe {
+        if let Ok(source) = RegisterEventSourceW(
+            PCWSTR::null(),
+            windows::core::w!("LightOSRemoteDesktopLockScreen"),
+        ) {
+            let _ = ReportEventW(
+                source,
+                EVENTLOG_WARNING_TYPE,
+                0,
+                1001,
+                None,
+                0,
+                Some(&[PCWSTR(message.as_ptr())]),
+                None,
+            );
+            let _ = DeregisterEventSource(source);
+        }
+    }
+}
+
 fn supervise() -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel();
     let status = service_control_handler::register(NAME, move |control| match control {
@@ -597,6 +637,7 @@ fn supervise() -> Result<()> {
             ServiceExitCode::Win32(0),
         ))?;
         let mut child = None::<LockChild>;
+        let mut report_after = Instant::now();
         let mut retry_at = Instant::now();
         while matches!(
             stop_rx.recv_timeout(Duration::from_millis(250)),
@@ -620,11 +661,14 @@ fn supervise() -> Result<()> {
                 && Instant::now() >= retry_at
                 && let Some(scope) = locked
             {
-                match LockChild::launch(scope, &owner) {
+                let report = Instant::now() >= report_after;
+                if report {
+                    report_after = Instant::now() + Duration::from_secs(60);
+                }
+                match LockChild::launch(scope, &owner, report) {
                     Ok(worker) => child = Some(worker),
-                    Err(error) => {
-                        tracing::warn!(%error, "Windows lock-screen worker could not start")
-                    }
+                    Err(error) if report => startup_warning("Start lock screen helper", &error),
+                    Err(_) => {}
                 }
                 retry_at = Instant::now() + Duration::from_secs(2);
             }
@@ -685,17 +729,20 @@ struct LockChild {
 }
 
 impl LockChild {
-    fn launch(scope: (u32, i64), owner: &str) -> Result<Self> {
+    fn launch(scope: (u32, i64), owner: &str, report: bool) -> Result<Self> {
         let (session, logon) = scope;
         let token = system_token(session)?;
         let executable = std::env::current_exe()?;
-        let args = [
+        let mut args = vec![
             executable.as_os_str().to_os_string(),
             "lock-screen-worker".into(),
             session.to_string().into(),
             logon.to_string().into(),
             owner.into(),
         ];
+        if report {
+            args.push("--report-startup".into());
+        }
         let mut command = command_line(&args);
         let path = wide(executable.as_os_str());
         let desktop = wide(OsStr::new("winsta0\\winlogon"));
@@ -809,11 +856,14 @@ fn desktop_is_winlogon(handle: HANDLE) -> bool {
     result.is_ok() && String::from_utf16_lossy(&name[..end]).eq_ignore_ascii_case("winlogon")
 }
 
-fn locked_console(session: u32, logon: i64) -> bool {
-    if active_console_session_id() != Some(session)
-        || !session_details(session)
+fn same_locked_session(session: u32, logon: i64) -> bool {
+    active_console_session_id() == Some(session)
+        && session_details(session)
             .is_ok_and(|info| info.active && info.locked && info.logon_time == logon)
-    {
+}
+
+fn locked_console(session: u32, logon: i64) -> bool {
+    if !same_locked_session(session, logon) {
         return false;
     }
     let Ok(input) = (unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) })
@@ -825,7 +875,21 @@ fn locked_console(session: u32, logon: i64) -> bool {
     secure
 }
 
-pub fn run_worker(session: u32, logon: i64, owner: &str) -> Result<()> {
+pub async fn run_worker(session: u32, logon: i64, owner: &str, report: bool) -> Result<()> {
+    // Use the process main thread and its existing I/O runtime for the entire
+    // desktop lifetime. Never move the desktop, capture or input to a pool.
+    let mut step = "Verify console owner";
+    let result = open_worker(session, logon, owner, &mut step).await;
+    if report
+        && let Err(error) = &result
+        && current_user_sid().is_ok_and(|sid| sid == SYSTEM)
+    {
+        startup_warning(step, error);
+    }
+    result
+}
+
+async fn open_worker(session: u32, logon: i64, owner: &str, step: &mut &'static str) -> Result<()> {
     ensure!(
         current_user_sid()? == SYSTEM
             && current_session_id()? == session
@@ -837,36 +901,48 @@ pub fn run_worker(session: u32, logon: i64, owner: &str) -> Result<()> {
                 .all(|c| c.is_ascii_digit() || c == '-'),
         "Windows lock-screen worker identity is invalid"
     );
+    *step = "Check login desktop";
     let desk = unsafe { GetThreadDesktop(GetCurrentThreadId()) }?;
     ensure!(
-        desktop_is_winlogon(HANDLE(desk.0)) && locked_console(session, logon),
-        "Windows lock-screen worker must start on the locked console"
+        desktop_is_winlogon(HANDLE(desk.0)),
+        "Windows lock-screen worker must start on the login desktop"
     );
+    // A session lock notification can precede the secure desktop becoming
+    // active. Do not create the endpoint or accept any input during this gap.
+    *step = "Wait for the active login desktop";
+    // LockApp may stay on the cover indefinitely. Do not respawn a
+    // console helper every two seconds or repeatedly report an error.
+    while !locked_console(session, logon) {
+        if !same_locked_session(session, logon) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    *step = "Prepare local transport";
     // The only writing clients are SYSTEM and this console user. A client gets
     // write-data, never FILE_CREATE_PIPE_INSTANCE, so it cannot impersonate the server.
     let policy =
         SecurityDescriptor::from_sddl(&format!("O:SYG:SYD:P(A;;GA;;;SY)(A;;0x12008b;;;{owner})"))?;
+    let pipe = login_pipe(session, &policy, true)?;
+    *step = "Initialize login desktop";
+    let mut worker = LockWorker::new(session, logon, step)?;
+    *step = "Serve local transport";
+    worker.serve(pipe, &policy).await
+}
+
+fn login_pipe(session: u32, policy: &SecurityDescriptor, first: bool) -> Result<NamedPipeServer> {
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: policy.0.0,
         bInheritHandle: BOOL(0),
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let pipe = unsafe {
-            ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create_with_security_attributes_raw(
-                    pipe_name(session),
-                    (&raw mut attributes).cast(),
-                )?
-        };
-        let mut worker = LockWorker::new(session, logon)?;
-        worker.serve(pipe).await
-    })
+    let pipe = unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(pipe_name(session), (&raw mut attributes).cast())?
+    };
+    Ok(pipe)
 }
 
 fn connect() -> Result<fs::File> {
@@ -923,10 +999,11 @@ pub(in crate::platform) struct Capture;
 
 impl crate::platform::NativeCapture for Capture {
     fn next_frame(&mut self, _: Duration) -> Result<Option<Frame>> {
-        let mut pipe = connect()?;
-        pipe.write_all(&[1])?;
+        let mut pipe = connect().context("open lock-screen frame stream")?;
+        pipe.write_all(&[1]).context("request lock-screen frame")?;
         let mut header = [0u8; 9];
-        pipe.read_exact(&mut header)?;
+        pipe.read_exact(&mut header)
+            .context("receive lock-screen frame header")?;
         if header[0] == 0 {
             pipe.write_all(&[0])?;
             return Ok(None);
@@ -935,8 +1012,10 @@ impl crate::platform::NativeCapture for Capture {
         let width = u32::from_le_bytes(header[1..5].try_into()?);
         let height = u32::from_le_bytes(header[5..9].try_into()?);
         let mut rgba = vec![0; frame_size(width, height)?];
-        pipe.read_exact(&mut rgba)?;
-        pipe.write_all(&[0])?;
+        pipe.read_exact(&mut rgba)
+            .context("receive lock-screen frame")?;
+        pipe.write_all(&[0])
+            .context("acknowledge lock-screen frame")?;
         Ok(Some(Frame::new(width, height, Arc::from(rgba))))
     }
 }
@@ -991,8 +1070,10 @@ struct LockWorker {
 }
 
 impl LockWorker {
-    fn new(session: u32, logon: i64) -> Result<Self> {
+    fn new(session: u32, logon: i64, step: &mut &'static str) -> Result<Self> {
+        *step = "Initialize desktop DPI";
         super::super::process_dpi_ready()?;
+        *step = "Read primary monitor";
         let monitor = Monitor::primary()?;
         let mut rect = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -1002,12 +1083,14 @@ impl LockWorker {
         let output = DisplayOutput {
             name: monitor.device_name()?,
             description: "Windows lock screen".into(),
-            width: monitor.width()?,
-            height: monitor.height()?,
+            width: u32::try_from(rect.rcMonitor.right - rect.rcMonitor.left)?,
+            height: u32::try_from(rect.rcMonitor.bottom - rect.rcMonitor.top)?,
             x: rect.rcMonitor.left,
             y: rect.rcMonitor.top,
             scale: 1.0,
         };
+        ensure!(output.width > 0 && output.height > 0, "empty login monitor");
+        *step = "Initialize desktop input";
         let input = Enigo::new(&Settings {
             open_prompt_to_get_permissions: false,
             ..Default::default()
@@ -1025,7 +1108,11 @@ impl LockWorker {
         })
     }
 
-    async fn serve(&mut self, mut pipe: NamedPipeServer) -> Result<()> {
+    async fn serve(
+        &mut self,
+        mut pipe: NamedPipeServer,
+        policy: &SecurityDescriptor,
+    ) -> Result<()> {
         while locked_console(self.session, self.logon) {
             if self.last_input.elapsed() >= EXCHANGE_TIMEOUT {
                 self.held.release(&mut self.input)?;
@@ -1035,7 +1122,12 @@ impl LockWorker {
                 Ok(Err(error)) => return Err(error.into()),
                 Err(_) => continue,
             }
-            // A disappearing client or a partial message never carries over to the next connection.
+            // Every exchange needs a separate async reader. Disconnecting and
+            // reconnecting the same handle can deliver the previous client's
+            // pending read completion (EOF or stale bytes) to the next one.
+            // Keep the original instance open until the next is created with
+            // the same owner-only policy. Process clients strictly in order.
+            let next = login_pipe(self.session, policy, false)?;
             let mut client_session = u32::MAX;
             if unsafe {
                 GetNamedPipeClientSessionId(HANDLE(pipe.as_raw_handle()), &mut client_session)
@@ -1045,7 +1137,8 @@ impl LockWorker {
             {
                 let _ = timeout(EXCHANGE_TIMEOUT, self.exchange(&mut pipe)).await;
             }
-            pipe.disconnect()?;
+            let _ = pipe.disconnect();
+            pipe = next;
         }
         Ok(())
     }

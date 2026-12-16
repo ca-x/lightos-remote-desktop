@@ -58,6 +58,8 @@ enum Action {
         session: u32,
         logon: i64,
         owner: String,
+        #[arg(long)]
+        report_startup: bool,
     },
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[command(hide = true)]
@@ -186,13 +188,15 @@ async fn main() -> Result<()> {
             session,
             logon,
             owner,
+            report_startup,
         } => {
-            tokio::task::spawn_blocking(move || {
-                lightos_remote_desktop::platform::windows::run_lock_screen_worker(
-                    session, logon, &owner,
-                )
-            })
-            .await?
+            lightos_remote_desktop::platform::windows::run_lock_screen_worker(
+                session,
+                logon,
+                &owner,
+                report_startup,
+            )
+            .await
         }
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         Action::ServiceHost {

@@ -1053,11 +1053,25 @@ async fn stream_connection(
     let (pacing_tx, mut pacing) =
         watch::channel(FrameScheduler::new(state.config.fps).expect("validated frame rate"));
     let mut frames = state.backend.frames();
-    let dimensions = frames
+    // A locked host can finish waking the display before its first frame.
+    // Wait for the authorized surface instead of dropping the WebSocket.
+    // Do not accept any controller input while its geometry is unknown.
+    if frames.borrow().is_none() && state.backend.viewer_can_wake_display() {
+        let first = frames.wait_for(|slot| slot.is_some());
+        if !matches!(timeout(Duration::from_secs(4), first).await, Ok(Ok(_))) {
+            let message = json!({"type":"error","message":"系统锁屏画面暂不可用，请重新连接。 / The system lock screen is temporarily unavailable. Please reconnect."});
+            let _ = timeout(
+                STREAM_WRITE_TIMEOUT,
+                writer.send(Message::Text(message.to_string().into())),
+            )
+            .await;
+            return None;
+        }
+    }
+    let (width, height) = frames
         .borrow()
         .as_ref()
-        .map(|frame| (frame.width, frame.height));
-    let (width, height) = dimensions?;
+        .map(|frame| (frame.width, frame.height))?;
     let audio_available = state.config.audio && state.audio.available();
     let audio_source = audio_available.then_some("available");
     let audio_session = state.config.audio.then(|| {

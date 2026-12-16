@@ -872,6 +872,9 @@ fn run_capture(
     let mut target = selected.clone();
     let mut pending: Option<tokio::sync::oneshot::Sender<Result<DisplayMode>>> = None;
     let mut last_check = None;
+    let mut capture_warning = None;
+    #[cfg(windows)]
+    let mut sign_in_until = None;
     #[cfg(target_os = "macos")]
     let mut missing_since: Option<Instant> = None;
     let mut capture_surface = None;
@@ -944,10 +947,24 @@ fn run_capture(
         };
         if capture_surface != Some(surface) {
             shared.pause();
+            #[cfg(windows)]
+            if surface == NativeSurface::LockScreen
+                && capture_surface == Some(NativeSurface::Desktop)
+            {
+                sign_in_until = Some(Instant::now() + Duration::from_secs(3));
+            }
             capture.take();
             capture_surface = Some(surface);
             surface_started = Instant::now();
             last_check = None;
+        }
+        #[cfg(windows)]
+        if let Some(deadline) = sign_in_until
+            && (surface != NativeSurface::LockScreen
+                || Instant::now() >= deadline
+                || super::windows::request_sign_in_screen())
+        {
+            sign_in_until = None;
         }
         if surface == NativeSurface::LockScreen
             && ready.is_some()
@@ -1062,7 +1079,14 @@ fn run_capture(
                 std::thread::park_timeout(Duration::from_millis(100));
                 continue;
             }
-            Err(_) if may_retry => {
+            Err(error) if may_retry => {
+                if surface == NativeSurface::LockScreen
+                    && capture_warning
+                        .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(5))
+                {
+                    capture_warning = Some(Instant::now());
+                    tracing::warn!(error = %format_args!("{error:#}"), "lock-screen frame unavailable");
+                }
                 shared.pause();
                 capture.take();
                 std::thread::park_timeout(Duration::from_millis(250));
