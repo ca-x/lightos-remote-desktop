@@ -180,7 +180,7 @@ impl NativeHost {
             self.platform.wake_lock_display()?;
         }
         let initial = initial.filter(|_| virtual_primary && surface == NativeSurface::Desktop);
-        let (lease, primary) = Lease::acquire(virtual_primary, initial)?;
+        let (lease, primary) = Lease::acquire(virtual_primary, initial, config.fps)?;
         let requested = primary.as_deref().or_else(|| {
             (surface == NativeSurface::Desktop)
                 .then_some(output.as_deref())

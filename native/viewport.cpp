@@ -42,7 +42,7 @@ extern "C" bool lrd_virtual_output(const char *name);
 
 extern "C" int lrd_viewport_apply(const char *name, unsigned width,
                                   unsigned height, double, char *target,
-                                  size_t length) {
+                                  size_t length, unsigned maxHz) {
   WCHAR device[CCHDEVICENAME] = {};
   DEVMODEW now;
   if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, device,
@@ -70,15 +70,20 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   best.dmPelsWidth = width;
   best.dmPelsHeight = height;
   best.dmDisplayOrientation = orientation;
-  // A newly attached MttVDD display often starts at 800x600 @ 30 Hz.
-  // Carrying that rate into a supported HD mode would cap even a fast GPU.
-  // Test 60 Hz only on that driver. Never retime the physical monitor.
-  if (now.dmDisplayFrequency < 50 && lrd_virtual_output(name)) {
-    DEVMODEW smooth = best;
-    smooth.dmDisplayFrequency = 60;
-    if (ChangeDisplaySettingsExW(device, &smooth, nullptr, CDS_TEST, nullptr) ==
-        DISP_CHANGE_SUCCESSFUL)
-      best = smooth;
+  // Only the temporary MttVDD primary gets a rate preference. Test the
+  // exact requested size before falling back to the driver's other modes.
+  if (maxHz && lrd_virtual_output(name)) {
+    for (DWORD hz : {120u, 90u, 60u}) {
+      if (hz > maxHz)
+        continue;
+      DEVMODEW smooth = best;
+      smooth.dmDisplayFrequency = hz;
+      if (ChangeDisplaySettingsExW(device, &smooth, nullptr, CDS_TEST, nullptr) ==
+          DISP_CHANGE_SUCCESSFUL) {
+        best = smooth;
+        break;
+      }
+    }
   }
   if (best.dmDisplayFrequency == now.dmDisplayFrequency &&
       ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
@@ -295,7 +300,8 @@ extern "C" int lrd_virtual_stop() {
 }
 
 extern "C" int lrd_virtual_start(char *target, size_t capacity,
-                                 unsigned width, unsigned height, double) {
+                                 unsigned width, unsigned height, double,
+                                 unsigned maxHz) {
   if (changed || !readLayout(QDC_ONLY_ACTIVE_PATHS, saved))
     return -1;
   Layout candidates;
@@ -339,13 +345,13 @@ extern "C" int lrd_virtual_start(char *target, size_t capacity,
             if (readMode(d.DeviceName, initial)) {
               if (width && height &&
                   (initial.dmPelsWidth != width || initial.dmPelsHeight != height ||
-                   initial.dmDisplayFrequency < 50) &&
+                   initial.dmDisplayFrequency < maxHz) &&
                   !lrd_viewport_apply(target, width, height, 1, selected,
-                                      sizeof(selected)))
+                                      sizeof(selected), maxHz))
                 return 0;
               if (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)
                 lrd_viewport_apply(target, 1600, 900, 1, selected,
-                                   sizeof(selected));
+                                   sizeof(selected), maxHz);
             }
             return 0;
           }
