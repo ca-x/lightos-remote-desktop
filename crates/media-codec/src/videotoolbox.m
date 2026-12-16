@@ -70,9 +70,9 @@ Encoder *lrd_vt_create(uint32_t width,uint32_t height,uint32_t fps,uint32_t bitr
         if(!s)s=VTSessionSetProperty(e->codec,kVTCompressionPropertyKey_ProfileLevel,
             hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel);
         if(!s)(void)number(e->codec,kVTCompressionPropertyKey_MaxFrameDelayCount,1);
-        // Bound periodic refreshes separately from immediate, on-demand IDRs.
-        // Unsupported encoders keep their own keyframe cadence.
-        if(!s)(void)number(e->codec,kVTCompressionPropertyKey_MaxKeyFrameInterval,2*fps);
+        // Match the NVENC interval. Periodic large IDRs can block several
+        // desktop updates. Forced IDRs on loss and resize remain immediate.
+        if(!s)(void)number(e->codec,kVTCompressionPropertyKey_MaxKeyFrameInterval,5*fps);
         if(!s){s=lrd_vt_rate(e,bitrate,fps);if(s)fprintf(stderr,"VT rate failed: %d\n",s);}
         if(!s){s=VTCompressionSessionPrepareToEncodeFrames(e->codec);if(s)fprintf(stderr,"VT prepare failed: %d\n",s);}
         CFTypeRef hardware=NULL;
