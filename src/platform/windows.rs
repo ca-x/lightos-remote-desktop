@@ -96,6 +96,9 @@ pub(super) struct DisplayRequest {
 
 impl DisplayRequest {
     pub(super) fn acquire() -> Self {
+        // A continuous request can leave an already dark console asleep.
+        // Reset its display timer once before holding the thread request.
+        unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
         let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
         if previous.0 == 0 {
             tracing::warn!("could not keep the Windows display active for capture");

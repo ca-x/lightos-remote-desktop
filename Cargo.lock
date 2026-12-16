@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "lightos-remote-desktop"
-version = "0.1.2-test.21"
+version = "0.1.2-test.22"
 dependencies = [
  "anyhow",
  "arboard",

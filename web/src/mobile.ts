@@ -262,7 +262,10 @@ export function createMobileControls(options: MobileOptions) {
     const inset = docked()
       ? Math.max(0, bounds.height - Math.min(visual.height, window.innerHeight))
       : Math.max(0, window.innerHeight - visual.height - visual.top);
-    let top = docked() ? Math.max(0, visual.top) : bounds.top;
+    // WKWebView can briefly report the previous list's scroll offset after
+    // navigation. Only compensate for panning while an IME is involved.
+    const keyboardPan = inset > 0 || focused() || closingTimer !== null;
+    let top = docked() ? (keyboardPan ? Math.max(0, visual.top) : 0) : bounds.top;
     // Restore the non-scrolling desktop once per keyboard presentation. If
     // the host owns the pan, keep compensating for its remaining offset.
     // Otherwise WebKit animates the whole desktop back down on blur.
