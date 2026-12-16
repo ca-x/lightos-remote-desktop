@@ -22,6 +22,12 @@ pub(super) struct Events {
     pub input: input_channel::Sender,
 }
 
+pub(super) struct FrameTiming {
+    pub captured: Instant,
+    pub started: Instant,
+    pub refinement: bool,
+}
+
 pub(super) struct Link {
     pub id: u64,
     pub live: bool,
@@ -143,13 +149,18 @@ impl Link {
     }
     pub fn submit(
         &mut self,
-        (captured, at): (Instant, Instant),
+        timing: FrameTiming,
         data: Vec<u8>,
         fps: u32,
         size: (u32, u32),
         strategy: SchedulingStrategy,
         scene: scene::Scene,
     ) -> Result<(), ()> {
+        let FrameTiming {
+            captured,
+            started: at,
+            refinement,
+        } = timing;
         // Keep the encoder clock stable. Only pace admission of raw frames.
         // The writable grant is still the authoritative RTP backpressure.
         let weight = match strategy {
@@ -183,7 +194,8 @@ impl Link {
         } else {
             self.recent_bits = None;
         }
-        let network = self.budget.saturating_sub(96_000) as f64 * 0.9 / bits;
+        let available = self.budget.saturating_sub(96_000) as f64 * 0.9;
+        let network = available / bits;
         self.cost_ms = self.cost_ms * 0.85 + at.elapsed().as_secs_f64() * 150.;
         let ceiling = f64::from(fps.max(1));
         let target = network
@@ -196,7 +208,23 @@ impl Link {
             self.cadence += (target - self.cadence) * 0.2;
         }
         self.cadence = self.cadence.min(ceiling);
-        let period = Duration::from_secs_f64(1. / self.cadence);
+        // An idle refinement re-encodes the same surface. Its actual cost is
+        // known and can be much smaller than a new screen update. Charge it
+        // for the bytes sent plus headroom, without lowering the estimated
+        // cost of the next live picture or exceeding the viewer/encoder cap.
+        let mut period = Duration::from_secs_f64(1. / self.cadence);
+        if refinement
+            && strategy == SchedulingStrategy::Auto
+            && !data.is_empty()
+            && !self.refresh
+            && available > 0.
+        {
+            let wire_bits = (data.len() as f64 * 1.15 + 128.) * 8.;
+            let seconds = (wire_bits / available)
+                .max(1. / ceiling)
+                .max(self.cost_ms / 950.);
+            period = period.min(Duration::from_secs_f64(seconds));
+        }
         // Keep a stable cadence despite timer rounding. Never accumulate
         // missed deadlines during idle periods, stalls or encoder pressure.
         let drift = at.saturating_duration_since(self.deadline);

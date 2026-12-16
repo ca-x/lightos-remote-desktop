@@ -1570,7 +1570,8 @@ async fn stream_connection(
                                     }
                                     if !encoded.data.is_empty() { counts.2=counts.2.saturating_add(1); }
                                     let (limit, strategy) = { let flow = pacing.borrow(); (encoder_fps.min(flow.viewer_hz()), flow.strategy()) };
-                                    if link.submit((captured_at,encode_started),encoded.data,limit,(width,height),strategy,activity.scene).is_err() {
+                                    let timing = rtc::FrameTiming { captured: captured_at, started: encode_started, refinement };
+                                    if link.submit(timing,encoded.data,limit,(width,height),strategy,activity.scene).is_err() {
                                         // An encoded reference frame was lost before transmission.
                                         encoder.take();
                                     }
