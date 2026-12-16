@@ -12,7 +12,7 @@ pub(super) enum Event {
     Signal(serde_json::Value),
     Ready(EncoderBackend, bool),
     Writable,
-    Key,
+    Key(Option<u32>),
     Rate(u64),
     Stop,
 }
@@ -28,6 +28,7 @@ pub(super) struct Link {
     pub hevc: bool,
     pub refresh: bool,
     last_repair: Option<Instant>,
+    pub presented: Option<u32>,
     pub writable: bool,
     pub deadline: Instant,
     pub budget: u64,
@@ -90,6 +91,7 @@ impl Link {
             hevc: false,
             refresh: true,
             last_repair: None,
+            presented: None,
             writable: false,
             deadline: Instant::now(),
             budget: 4_000_000,
@@ -184,6 +186,7 @@ impl Link {
         self.refresh = true;
         if !data.is_empty() {
             self.video.try_send((captured, data)).map_err(|_| ())?;
+            self.presented = None;
             self.writable = false;
             self.refresh = false;
         }
@@ -317,7 +320,7 @@ impl Transport {
             answer=answer.replace("a=end-of-candidates",&format!("a=candidate:2 1 udp 2113929215 127.0.0.1 {port} typ host\r\na=end-of-candidates"));
         }
         self.signal(
-            json!({"type":"rtc_answer","picture_refresh":true,"sdp":answer,"backend":backend.id(),
+            json!({"type":"rtc_answer","picture_refresh":true,"idle_feedback":true,"sdp":answer,"backend":backend.id(),
             "codec":if h265{"h265"}else{"h264"},"opus":selected.opus_pt.is_some()}),
         )
         .await?;
@@ -346,7 +349,19 @@ impl Transport {
                         connected = true;
                         self.event(Event::Ready(backend, h265)).await?;
                     }
-                    Output::KeyframeRequested(_) => self.event(Event::Key).await?,
+                    Output::KeyframeRequested(kind) => {
+                        // Chromium can send periodic PLIs for a completely still
+                        // desktop. A FIR or a recent frame always needs repair now.
+                        let idle = matches!(kind, lzc_rtc::KeyframeRequest::Pli)
+                            && last_video
+                                .is_some_and(|at| at.elapsed() >= Duration::from_millis(1500));
+                        self.event(Event::Key(if idle {
+                            rtc.last_video_timestamp()
+                        } else {
+                            None
+                        }))
+                        .await?;
+                    }
                     Output::BandwidthEstimate(bps) => self.event(Event::Rate(bps)).await?,
                     Output::Stats(s) => {
                         self.signal(
@@ -389,7 +404,7 @@ impl Transport {
                     } else { now };
                     match rtc.write_video(selected.video.codec,at,data) {
                         Ok(())=>{last_video=Some(at);},
-                        Err(Error::Backpressure|Error::KeyframeRequired)=>self.event(Event::Key).await?,
+                        Err(Error::Backpressure|Error::KeyframeRequired)=>self.event(Event::Key(None)).await?,
                         Err(error)=>return Err(error.into()),
                     }
                 }

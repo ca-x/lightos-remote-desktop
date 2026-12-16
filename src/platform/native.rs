@@ -243,6 +243,8 @@ struct Shared {
     publish_gate: Mutex<()>,
     viewport: Arc<Mailbox>,
     input_released: AtomicBool,
+    last_display_check: Mutex<Option<Instant>>,
+    awaiting_change: Mutex<Option<Instant>>,
 }
 impl Shared {
     fn pause(&self) {
@@ -330,6 +332,8 @@ impl NativeBackend {
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
             input_released: AtomicBool::new(false),
+            last_display_check: Mutex::new(None),
+            awaiting_change: Mutex::new(None),
         });
         let (input, receive) = mpsc::channel(64);
         let (ready, started) = std::sync::mpsc::sync_channel(2);
@@ -516,6 +520,17 @@ impl DesktopBackend for NativeBackend {
     }
     fn paused(&self) -> bool {
         self.shared.paused.load(Ordering::Acquire)
+    }
+    fn capture_healthy(&self, max_age: Duration) -> bool {
+        // Only a health probe may use display liveness. Admission and lock
+        // input must continue to require actual pixels of the current epoch.
+        self.frame_is_fresh(max_age)
+            || (self.shared.displayed_surface() == Some(NativeSurface::Desktop)
+                && self
+                    .shared
+                    .last_display_check
+                    .lock()
+                    .is_ok_and(|last| last.is_some_and(|at| at.elapsed() <= max_age)))
     }
     fn privacy_epoch(&self) -> u64 {
         self.shared.epoch.load(Ordering::Acquire)
@@ -892,6 +907,7 @@ fn run_capture(
     #[cfg(windows)]
     let mut display_request = None;
     let mut last_frame = Instant::now();
+    let mut waiting_for_first = true;
     while keep_running(shared, cancelled) {
         let current_surface = platform.session_surface(key)?;
         // Only an active viewer of the unlocked physical desktop may keep
@@ -1044,6 +1060,10 @@ fn run_capture(
                 capture.take();
             }
             last_check = Some(Instant::now());
+            *shared
+                .last_display_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = last_check;
         }
         if capture.is_none() || shared.epoch.load(Ordering::Acquire) != capture_epoch {
             let output = shared
@@ -1062,6 +1082,7 @@ fn run_capture(
                 Err(error) => return Err(error),
             }
             last_frame = Instant::now();
+            waiting_for_first = true;
         }
         let epoch = capture_epoch;
         let next = capture
@@ -1153,14 +1174,32 @@ fn run_capture(
                 {
                     stream_produced_frame = true;
                 }
+                waiting_for_first = false;
                 last_frame = Instant::now();
+                shared
+                    .awaiting_change
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 if let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(()));
                 }
             }
         } else if last_frame.elapsed() >= STATIC_RECAPTURE_INTERVAL {
-            // Event-driven sources can be quiet or stalled. Reopening requests a
-            // genuine fresh frame instead of inferring health from an empty queue.
+            // Both desktop sources are event driven. Reopening a quiet
+            // source creates a new GPU texture for an unchanged desktop.
+            // Still recover a stalled first frame or unresponsive input,
+            // and keep the stricter lock-screen heartbeat below.
+            if surface == NativeSurface::Desktop && !waiting_for_first {
+                let mut pending = shared
+                    .awaiting_change
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if pending.is_none_or(|at| at.elapsed() < Duration::from_millis(500)) {
+                    continue;
+                }
+                pending.take();
+            }
             if surface == NativeSurface::LockScreen
                 && shared
                     .frames
@@ -1292,6 +1331,16 @@ fn run_input(
                 }
                 Ok(())
             } else {
+                if !matches!(
+                    command,
+                    InputCommand::Move { .. } | InputCommand::PendingMove { .. }
+                ) {
+                    shared
+                        .awaiting_change
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert_with(Instant::now);
+                }
                 held.apply(platform, &mut enigo, &command, &output, active)
             };
             let still_active = active();
@@ -1674,6 +1723,8 @@ mod tests {
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
             input_released: AtomicBool::new(false),
+            last_display_check: Mutex::new(None),
+            awaiting_change: Mutex::new(None),
         });
         let backend = NativeBackend {
             platform: Arc::new(TestPlatform {

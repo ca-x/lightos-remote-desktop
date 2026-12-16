@@ -619,7 +619,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let ready = !state.backend.is_stopped()
         && (state.backend.is_deferred()
             || state.backend.viewer_can_wake_display()
-            || (!state.backend.paused() && state.backend.frame_is_fresh(Duration::from_secs(5))))
+            || (!state.backend.paused() && state.backend.capture_healthy(Duration::from_secs(5))))
         && state
             .session
             .lock()
@@ -1665,8 +1665,11 @@ async fn stream_connection(
                             None
                         }
                         rtc::Event::Writable=>{link.writable=true;None}
-                        rtc::Event::Key=>{
-                            if link.request_repair(true) && encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
+                        rtc::Event::Key(idle)=>{
+                            // Satisfy a PLI on the next changed frame only when
+                            // this viewer already rendered the exact last frame.
+                            let deferred = idle.is_some() && idle == link.presented;
+                            if (deferred || link.request_repair(true)) && encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
                                 encoder.take();
                             }
                             None
@@ -1718,6 +1721,14 @@ async fn stream_connection(
                                     }
                                     Some("rtc_stop")=>{
                                         if rtc.as_ref().is_some_and(|link|link.id==id) {stop_rtc!();}
+                                        continue;
+                                    }
+                                    Some("rtc_presented")=>{
+                                        if !state.backend.paused()
+                                            && let Some(link) = rtc.as_mut().filter(|link| link.id == id && link.live)
+                                        {
+                                            link.presented = value["rtp"].as_u64().and_then(|n| u32::try_from(n).ok());
+                                        }
                                         continue;
                                     }
                                     Some("rtc_refresh")=>{

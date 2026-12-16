@@ -172,6 +172,10 @@ pub trait DesktopBackend: Send + Sync {
             .is_ok()
             && completed.recv_timeout(Duration::from_secs(1)).is_ok()
     }
+    /// A quiet desktop can be healthy even when admission requires new pixels.
+    fn capture_healthy(&self, max_age: Duration) -> bool {
+        self.frame_is_fresh(max_age)
+    }
     fn frame_is_fresh(&self, max_age: Duration) -> bool {
         self.frames()
             .borrow()

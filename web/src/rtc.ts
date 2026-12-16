@@ -25,6 +25,8 @@ export class DesktopPeer {
   private stalled = 0;
   private packets = 0;
   private canRefresh = false;
+  private idleFeedback = false;
+  private reportedFrame = 0;
   private lastFrame = 0;
   private opus = false;
   playing = false;
@@ -154,6 +156,23 @@ export class DesktopPeer {
       this.video.requestVideoFrameCallback(this.draw);
     } catch { this.fail(); }
   };
+  // Piggyback on the stats cadence. No frame-by-frame acknowledgements
+  // or extra pacing loop. If a browser cannot identify the last delivered
+  // frame, keep normal RTCP repair.
+  private reportIdleFrame() {
+    if (!this.idleFeedback || !this.playing || document.hidden || this.pending ||
+        this.pc.connectionState !== "connected" || this.reportedFrame === this.lastFrame ||
+        performance.now() - this.lastFrame < 400) return;
+    try {
+      const rx = this.pc.getReceivers().find(r => r.track.kind === "video");
+      const sources = rx?.getSynchronizationSources?.();
+      if (sources?.length !== 1) return;
+      const rtp = sources[0].rtpTimestamp;
+      if (Number.isInteger(rtp) && this.hooks.send({type:"rtc_presented", id:this.id, rtp})) {
+        this.reportedFrame = this.lastFrame;
+      }
+    } catch { /* Unsupported browser. Never disable normal recovery. */ }
+  }
   receive(value: Record<string, unknown>) {
     if (this.closed || value.id !== this.id) return;
     switch(value.type) {
@@ -162,6 +181,7 @@ export class DesktopPeer {
         break;
       case "rtc_answer":
         this.canRefresh = value.picture_refresh === true;
+        this.idleFeedback = value.idle_feedback === true;
         this.codec = value.codec === "h265" ? "H.265" : "H.264";
         this.backend = String(value.backend);
         this.opus = value.opus === true;
@@ -173,6 +193,7 @@ export class DesktopPeer {
         this.embedded = value.cursor_embedded === true;
         break;
       case "rtc_stats": {
+        this.reportIdleFrame();
         const kbps = Math.round(Number(value.bps) / 1000);
         const loss = typeof value.loss === "number" ? (value.loss * 100).toFixed(1)+"%" : "--";
         const retransmits = Number(value.retransmits);
