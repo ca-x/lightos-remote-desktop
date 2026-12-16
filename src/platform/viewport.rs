@@ -231,11 +231,14 @@ impl Lease {
         let lock = GOVERNOR
             .try_lock()
             .context("另一连接正在恢复显示器，请稍后重试")?;
-        // Only the temporary virtual primary can request a higher refresh
-        // rate. Lower video caps keep the standard 60 Hz virtual desktop.
+        // Only change the temporary virtual primary. At 60 FPS, let WGC
+        // sample every other refresh on drivers that support 120 Hz. Keep
+        // the encoder cap and the original mode fallback order.
         let max_hz = match fps {
             120.. => 120,
             90.. => 90,
+            #[cfg(windows)]
+            60 => 120,
             _ => 60,
         };
         let (primary, name) = if virtual_primary {
