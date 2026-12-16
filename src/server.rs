@@ -1477,7 +1477,10 @@ async fn stream_connection(
                         refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(95));
                     } else if refinement {
                         refinements -= 1;
-                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(145));
+                        // The first 95 ms already established an idle screen. Leave
+                        // time for encoding, delivery and presentation within 300 ms.
+                        // New captures and the transport deadline still take priority.
+                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(80));
                     }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
                     // Hand the capture thread a hint only after negotiation. WGC
