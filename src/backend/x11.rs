@@ -1683,6 +1683,7 @@ fn send_input(process: &mut WorkerProcess, command: WireInput) -> Result<()> {
 struct WorkerState {
     settings: Settings,
     enigo: Option<Enigo>,
+    text_writer: Option<(Enigo, Instant)>,
     clipboard: arboard::Clipboard,
     mapped: [bool; 256],
     keys: BTreeSet<u16>,
@@ -1736,6 +1737,7 @@ impl WorkerState {
         Ok(Self {
             settings,
             enigo: Some(enigo),
+            text_writer: None,
             clipboard,
             mapped,
             keys: BTreeSet::new(),
@@ -1869,16 +1871,20 @@ impl WorkerState {
                         .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')),
                     "unsupported X11 text control character"
                 );
-                // Enigo may temporarily map an unused X11 keycode for Unicode.
-                // Dropping this short-lived connection restores that mapping.
-                let mut writer = Enigo::new(&self.settings).map_err(|error| {
-                    anyhow::anyhow!("create X11 Unicode input connection: {error}")
-                })?;
-                let result = writer
+                // GTK may only resolve XTEST keycodes after the IPC reply. Keep
+                // the temporary mappings available for a short idle interval.
+                // Only the mapping lives longer, never a queued text operation.
+                let mut writer = match self.text_writer.take() {
+                    Some((writer, _)) => writer,
+                    None => Enigo::new(&self.settings).map_err(|error| {
+                        anyhow::anyhow!("create X11 Unicode input connection: {error}")
+                    })?,
+                };
+                writer
                     .text(&text)
-                    .map_err(|error| anyhow::anyhow!("X11 Unicode input: {error}"));
-                drop(writer);
-                result
+                    .map_err(|error| anyhow::anyhow!("X11 Unicode input: {error}"))?;
+                self.text_writer = Some((writer, Instant::now() + Duration::from_millis(100)));
+                Ok(())
             }
         }
     }
@@ -2142,7 +2148,25 @@ pub fn worker_main() -> Result<()> {
     write_worker_reply(&mut stdout, &WireReply::Ready)?;
     let mut stdin = io::BufReader::new(io::stdin().lock());
     let work = (|| -> Result<()> {
-        while let Some(line) = read_worker_line(&mut stdin)? {
+        loop {
+            // Poll only while a text mapping is live. Keyboard, pointer,
+            // cancellation and clipboard messages still wake us immediately.
+            if let Some((_, deadline)) = &state.text_writer {
+                if *deadline <= Instant::now() {
+                    state.text_writer = None;
+                } else if stdin.buffer().is_empty()
+                    && let Err(error) =
+                        poll_fd(stdin.get_ref().as_raw_fd(), libc::POLLIN, *deadline)
+                {
+                    if error.kind() != io::ErrorKind::TimedOut {
+                        return Err(error.into());
+                    }
+                    state.text_writer = None;
+                }
+            }
+            let Some(line) = read_worker_line(&mut stdin)? else {
+                break;
+            };
             let request: WireRequest =
                 serde_json::from_slice(&line).context("invalid X11 worker request")?;
             let (reply, stop) = state.handle(request);
