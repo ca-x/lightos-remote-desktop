@@ -14,6 +14,7 @@ interface TrackpadOptions {
   ready: () => boolean;
   touchOnly?: boolean;
   rotated?: () => boolean;
+  buttonHeld?: () => boolean;
   actionStarted?: () => void;
   actionEnded?: () => void;
   button: (button: number, pressed: boolean) => boolean;
@@ -52,7 +53,7 @@ export function createLightBookInput(options: Options) {
     ...options,
     actionStarted() { usedModifiers(); options.actionStarted?.(); },
     actionEnded: consumeLatches,
-  });
+  }, options.root.querySelector?.<HTMLElement>("#trackpad-buttons"));
   const held = (code:string) => [...keyTouches.values()].some(key=>key.code===code);
   function visual() {
     for (const button of keyButtons) {
@@ -168,7 +169,100 @@ export function createMomentum() {
   return { stop, coast };
 }
 
-export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) {
+// Each key owns its pointer. A second finger on the pad can lift and land
+// repeatedly during a drag without releasing the remote mouse button.
+function bindTrackpadButtons(row: HTMLElement, options: TrackpadOptions, signal: AbortSignal,
+  prepare: () => void, feedback: (kind: TouchFeedback) => void) {
+  type Press = { key: HTMLButtonElement; id: number; button: number; x: number; y: number; began: number; scrolled: boolean; ticks: number };
+  let press: Press | null = null;
+  const enabled = () => !row.hidden && options.active() && options.ready();
+  function reset() {
+    if (!press) return;
+    const { key, id } = press;
+    press = null;
+    key.classList.remove("is-pressed");
+    key.style.removeProperty("--wheel-offset");
+    if (key.hasPointerCapture?.(id)) key.releasePointerCapture(id);
+  }
+  function finish(cancelled: boolean) {
+    if (!press) return;
+    const { button, began, scrolled } = press;
+    reset();
+    if (button !== 1) {
+      options.button(button, false);
+      if (!cancelled && performance.now() - began >= 200) feedback("release");
+    } else if (!cancelled && !scrolled && enabled() && options.button(1, true)) {
+      options.button(1, false);
+      feedback("tap");
+    }
+    options.actionEnded?.();
+  }
+  function start(key: HTMLButtonElement, event?: PointerEvent) {
+    if (press || key.disabled || !enabled() || options.buttonHeld?.()) return false;
+    prepare();
+    options.engage?.();
+    options.actionStarted?.();
+    const button = Number(key.dataset.mouseButton);
+    if (button !== 1 && !options.button(button, true)) {
+      options.actionEnded?.();
+      return false;
+    }
+    press = { key, id: event?.pointerId ?? -1, button, x: event?.clientX ?? 0, y: event?.clientY ?? 0,
+      began: performance.now(), scrolled: false, ticks: 0 };
+    key.classList.add("is-pressed");
+    if (button !== 1) feedback(button === 2 ? "secondary" : "tap");
+    return true;
+  }
+  function roll(event: PointerEvent) {
+    if (!press || press.button !== 1 || !enabled()) return;
+    const dy = event.clientY - press.y;
+    if (!press.scrolled && Math.hypot(event.clientX - press.x, dy) < 5) return;
+    press.scrolled = true;
+    // A wheel turns in the physical direction of the swipe. Each notch is
+    // one browser wheel tick, regardless of pointer event frequency.
+    const turns = dy * (options.preferences?.().scroll ?? 1) / 18;
+    press.key.style.setProperty("--wheel-offset", (dy % 5) + "px");
+    const delta = turns - press.ticks;
+    // Leave enough travel when reversing to prevent jitter around a notch.
+    if (Math.abs(delta) < 0.65) return;
+    const steps = Math.round(delta);
+    press.ticks += steps;
+    options.scroll(0, steps * 100);
+    feedback("selection");
+  }
+
+  for (const name of ["touchstart", "touchmove", "contextmenu", "selectstart"]) {
+    row.addEventListener(name, event => event.preventDefault(), { signal, passive: false });
+  }
+  for (const key of row.querySelectorAll<HTMLButtonElement>("[data-mouse-button]")) {
+    key.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (start(key, event)) key.setPointerCapture(event.pointerId);
+    }, { signal });
+    key.addEventListener("pointermove", event => {
+      if (event.pointerId === press?.id) roll(event);
+    }, { signal });
+    key.addEventListener("pointerup", event => {
+      if (event.pointerId !== press?.id) return;
+      roll(event);
+      finish(false);
+    }, { signal });
+    for (const name of ["pointercancel", "lostpointercapture"] as const) {
+      key.addEventListener(name, event => {
+        if (event.pointerId === press?.id) finish(true);
+      }, { signal });
+    }
+    key.addEventListener("click", event => {
+      // Keyboard and assistive technology activation has no pointer sequence.
+      if (event.detail === 0 && start(key)) finish(false);
+    }, { signal });
+  }
+  return { reset, cancel: () => finish(true), touching: () => !!press };
+}
+
+export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, buttonRow?: HTMLElement | null) {
   const lifecycle = new AbortController();
   const contacts = new Map<number, Point & { start: Point }>();
   let position = {x:.5,y:.5}, last: TouchPairSample | null = null;
@@ -194,6 +288,13 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     listen(pad, name, (event: Event) => { if (options.active() && event.cancelable) event.preventDefault(); });
   }
   const cancelHold=()=>{if(hold!==null)clearTimeout(hold);hold=null;};
+  const mouse = buttonRow && bindTrackpadButtons(buttonRow, options, lifecycle.signal, () => {
+    momentum.stop();
+    cancelHold();
+    lastTap = -Infinity;
+    secondTap = false;
+    if (contacts.size) moved = true;
+  }, feedback);
   const centroid = (): TouchPairSample | null => {
     const [a, b] = [...contacts.values()];
     return b ? { x: (a.x+b.x)/2, y: (a.y+b.y)/2, distance: Math.hypot(a.x-b.x, a.y-b.y), angle: Math.atan2(b.y-a.y,b.x-a.x) } : null;
@@ -204,14 +305,14 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     return options.button(button, true);
   }
   function tapButton(button: number) {
-    if (braked || options.preferences?.().tap === false) return;
+    if (braked || options.buttonHeld?.() || options.preferences?.().tap === false) return;
     if (pressButton(button)) {
       options.button(button, false);
       feedback(button === 2 ? "secondary" : "tap");
     }
   }
   function startDrag() {
-    if (braked || dragging || !pressButton(0)) return;
+    if (braked || dragging || options.buttonHeld?.() || !pressButton(0)) return;
     dragging = true;
     feedback("grab");
     visual();
@@ -355,10 +456,10 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
       residual = momentum.stop();
       braked = residual !== null;
       pointerTime = began = performance.now();
-      moved=false; gesture="single"; position=options.position();
-      secondTap = !braked && began - lastTap < 300;
+      moved=!!options.buttonHeld?.(); gesture="single"; position=options.position();
+      secondTap = !moved && !braked && began - lastTap < 300;
       lastTap = -Infinity;
-      if (!braked) hold = setTimeout(() => {
+      if (!moved && !braked) hold = setTimeout(() => {
         hold = null;
         if (live() && contacts.size === 1 && !moved) startDrag();
       }, 350);
@@ -414,6 +515,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
   listen(pad,"lostpointercapture",(event:PointerEvent)=>{if(nativePair.active())contacts.delete(event.pointerId);else if(contacts.has(event.pointerId))cancel();});
   listen(pad,"wheel",(event:WheelEvent)=>{if(options.touchOnly||!live())return;event.preventDefault();momentum.stop();if(!event.ctrlKey&&!event.metaKey)options.scroll(event.deltaX,event.deltaY);});
   function reset(){
+    mouse?.reset();
     nativePair.reset();
     momentum.stop();
     residual = null;
@@ -426,6 +528,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
     visual();
   }
   function cancel() {
+    mouse?.cancel();
     const button = dragging;
     const remoteGesture = gesture === "scroll" || (gesture === "pinch" && !options.picture);
     reset();
@@ -434,5 +537,5 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions) 
   }
   listen(window,"blur",cancel);
   listen(document,"visibilitychange",()=>{if(document.hidden)cancel();});
-  return {reset,cancel,touching:()=>contacts.size>0||nativePair.active(),dispose(){cancel();nativePair.dispose();lifecycle.abort();}};
+  return {reset,cancel,touching:()=>contacts.size>0||nativePair.active()||!!mouse?.touching(),dispose(){cancel();nativePair.dispose();lifecycle.abort();}};
 }

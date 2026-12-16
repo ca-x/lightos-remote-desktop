@@ -71,6 +71,7 @@ var preferenceOptions = map[string][]string{
 	"language":        {"zh", "en", "system"},
 	"theme":           {"light", "dark", "system"},
 	"lightbook":       {"off", "on"},
+	"trackpad-type":   {"mac", "win"},
 	"screen-control":  {"trackpad", "touchscreen"},
 	"video-codec":     {"auto", "h264", "jpeg"},
 	"encoder-backend": {"auto", "vaapi", "nvenc", "qsv", "amf", "videotoolbox"},

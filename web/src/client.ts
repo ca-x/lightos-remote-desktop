@@ -2717,6 +2717,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   const trackpadOptions = {
+    buttonHeld: () => buttons.size > 0,
     ready: () => ready && !desktopPaused,
     button(button: number, pressed: boolean) {
       if (!ready || desktopPaused) return false;

@@ -16,7 +16,7 @@ import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
 import type { ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
@@ -148,9 +148,10 @@ function Workspace() {
       savePreference(shortcutKey,JSON.stringify(items));
     }}/>;
   const [lightBookPreference, setLightBookPreference] = useState(() => readPreference(lightBookKey, lightBookModes, defaultKeyboard));
+  const [trackpadType, setTrackpadType] = useState(() => readPreference(trackpadTypeKey, trackpadTypes, "mac"));
   const [screenControl, setScreenControl] = useState(() => readPreference(screenControlKey, screenControlModes, "trackpad"));
   const systemKeyboard = mobile && lightBookPreference === "off";
-  const inputState = useRef({ showDeck, screenControl, touch });
+  const inputState = useRef({ showDeck, screenControl, touch, trackpadType });
   const displayFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
@@ -204,10 +205,14 @@ function Workspace() {
   }, []);
 
   useLayoutEffect(() => {
-    inputState.current = { showDeck, screenControl, touch };
+    // A layout update from another device can hide a held mouse button.
+    if (inputState.current.trackpadType !== trackpadType && showDeck && panel === "trackpad") {
+      lifecycle.current?.switchLightBookPanel();
+    }
+    inputState.current = { showDeck, screenControl, touch, trackpadType };
     lifecycle.current?.setLightBook(showDeck);
     lifecycle.current?.setScreenControl(screenControl);
-  }, [showDeck, screenControl, touch]);
+  }, [showDeck, screenControl, touch, trackpadType, panel]);
   useLayoutEffect(() => {
     lifecycle.current?.layoutMobile();
     lifecycle.current?.layoutTools();
@@ -260,6 +265,7 @@ function Workspace() {
       if (event.key === themeKey || event.key === null) setTheme(readPreference(themeKey, themes, "system"));
       if (event.key === screenControlKey || event.key === null) setScreenControl(readPreference(screenControlKey, screenControlModes, "trackpad"));
       if (event.key === touchKey || event.key === null) setTouch(readTouchPreferences());
+      if (event.key === trackpadTypeKey || event.key === null) setTrackpadType(readPreference(trackpadTypeKey, trackpadTypes, "mac"));
       if (event.key === lightBookKey || event.key === null) setLightBookPreference(readPreference(lightBookKey, lightBookModes, defaultKeyboard));
     };
     window.addEventListener("storage", sync);
@@ -299,6 +305,12 @@ function Workspace() {
       const next = system ? "off" : "on";
       savePreference(lightBookKey,next);
       setLightBookPreference(next);
+    }}/>;
+  const trackpadPicker = <Picker label={t("trackpadType")} options={["Mac","Win"]}
+    first={trackpadType === "mac"} change={mac => {
+      const next = mac ? "mac" : "win";
+      savePreference(trackpadTypeKey,next);
+      setTrackpadType(next);
     }}/>;
   const invoke = (id: string) => document.getElementById(id)?.click();
   const choose = (id: string, value: string) => {
@@ -366,10 +378,11 @@ function Workspace() {
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <p id="mobile-rotation-hint" className="mobile-rotation-hint" role="status" hidden>{t("rotateForSystemKeyboard")}</p>
     <ControlDock active={showDeck} ready={controls.ready} panel={panel} select={selectPanel}
-      shortcuts={shortcuts} systemKeyboard={systemKeyboard} editor={showDeck && editor} keys={keys}
+      shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
       setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
       haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
-      <DockSettings controls={controls} view={view} status={status} mode={modePicker} keyboard={mobile && keyboardPicker}
+      <DockSettings controls={controls} view={view} status={status} mode={modePicker}
+        inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
         display={displayFields.dock} preferences={preferences.dock} about={about.dock}
         setRemoteInput={mobile ? undefined : enabled => lifecycle.current?.setRemoteInput(enabled)}

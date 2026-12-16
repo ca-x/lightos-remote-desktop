@@ -27,6 +27,7 @@ interface DockProps {
   ready: boolean;
   panel: Panel;
   systemKeyboard: boolean;
+  windowsTrackpad: boolean;
   shortcuts: MobileShortcut[];
   keys: boolean;
   setKeys: (value:boolean)=>void;
@@ -39,7 +40,7 @@ interface DockProps {
   children: ReactNode;
 }
 
-export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
+export function ControlDock({ active, ready, panel, systemKeyboard, windowsTrackpad, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
   const { t } = useTranslation();
   const expanded = active ? keys : landscapeShortcuts;
   const index = panels.findIndex(item => item.name === panel);
@@ -78,7 +79,12 @@ export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, k
       <a className="dock-edge" href={homeHref} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>
     </div>
     <div className="dock-content" hidden={!active}>
-      <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" inert={panel!=="trackpad"}>
+      <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" data-win={windowsTrackpad} inert={panel!=="trackpad"}>
+        <div id="trackpad-buttons" hidden={!windowsTrackpad}>
+          <button type="button" data-mouse-button="0" disabled={!ready} aria-label={t("leftButton")} title={t("leftButton")}/>
+          <button type="button" data-mouse-button="1" disabled={!ready} aria-label={t("wheelButton")} title={t("wheelButton")}/>
+          <button type="button" data-mouse-button="2" disabled={!ready} aria-label={t("rightButton")} title={t("rightButton")}/>
+        </div>
         <div id="lightbook-trackpad" className="lightbook-trackpad" role="application" aria-label={t("lightbookTrackpad")}
           aria-disabled={!ready} title={t("lightbookTrackpadHelp")} tabIndex={active && panel==="trackpad" ? 0 : -1}>
           <Touchpad size={32} strokeWidth={1.35} aria-hidden="true"/>
