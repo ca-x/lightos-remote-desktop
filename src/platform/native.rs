@@ -1124,7 +1124,15 @@ fn run_capture(
                 .clone();
             capture.take();
             capture_epoch = shared.epoch.load(Ordering::Acquire);
-            match platform.capture(&output, fps, surface) {
+            // A capture callback just before the next encoder tick must not
+            // make the OS skip a whole refresh. Keep a little sampling margin
+            // for high-rate desktops. Encoder and viewer limits stay unchanged.
+            let sample_fps = if surface == NativeSurface::Desktop && (60..120).contains(&fps) {
+                (fps + fps / 8).min(120)
+            } else {
+                fps
+            };
+            match platform.capture(&output, sample_fps, surface) {
                 Ok(stream) => capture = Some(stream),
                 Err(_) if may_retry || platform.session_surface(key)? != Some(surface) => {
                     std::thread::park_timeout(Duration::from_millis(250));
