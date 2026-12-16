@@ -44,6 +44,7 @@ use crate::{
     platform::{HostPlatform, HostSession, SessionLifecycle},
 };
 
+mod input_channel;
 mod rtc;
 #[cfg(all(test, target_os = "linux"))]
 mod scaling_tests;
@@ -1046,17 +1047,21 @@ async fn stream_connection(
     let display_capabilities = state.displays.capabilities().await;
     let cursor_scope = state.cursor_hub.start(state.backend.clone());
     let clipboard_cancellation = cursor_scope.cancellation();
+    let (rtc_input, ingress, mut input_ack) = input_channel::pair();
     let receive = receive_commands(
         reader,
         state.backend.input(),
         control_tx,
         pacing_tx.clone(),
-        Some(ClipboardInput {
-            backend: state.backend.clone(),
-            requests: cursor_scope.clipboard_sender(),
-            stop: cursor_scope.cancellation(),
-            gate: cursor_scope.clipboard_gate(),
-        }),
+        Some((
+            ClipboardInput {
+                backend: state.backend.clone(),
+                requests: cursor_scope.clipboard_sender(),
+                stop: cursor_scope.cancellation(),
+                gate: cursor_scope.clipboard_gate(),
+            },
+            ingress,
+        )),
     );
     let mut capability_updates = state.codec_capabilities.subscribe();
     let mut codec_capabilities = state
@@ -1080,7 +1085,7 @@ async fn stream_connection(
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_binary":true,"rich_clipboard":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"data_channel":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_binary":true,"rich_clipboard":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),
@@ -1119,7 +1124,11 @@ async fn stream_connection(
     let mut scaler = None;
     let mut encoder: Option<Box<dyn VideoEncoder>> = None;
     let mut rtc: Option<rtc::Link> = None;
-    let (rtc_events, mut feedback) = mpsc::channel(16);
+    let (media, mut feedback) = mpsc::channel(16);
+    let rtc_events = rtc::Events {
+        media,
+        input: rtc_input,
+    };
     let mut last_offer = 0;
 
     let mut codec = None;
@@ -1164,6 +1173,7 @@ async fn stream_connection(
             () => {
                 if let Some(old)=rtc.take() {
                     let id=old.id;
+                    rtc_events.input.activate(0);
                     let was_live = old.live;
                     drop(old);
                     // Until Ready the existing WebSocket encoder owns the stream.
@@ -1462,6 +1472,10 @@ async fn stream_connection(
                     let codecs: Vec<_> = codec_capabilities.iter().filter(|cap| cap.available).map(|cap| cap.codec).collect();
                     Some(Message::Text(json!({"type":"codec_capabilities","video_codecs":codecs,"codec_capabilities":codec_capabilities}).to_string().into()))
                 }
+                Ok(()) = input_ack.changed() => {
+                    let (id,seq) = *input_ack.borrow_and_update();
+                    Some(Message::Text(json!({"type":"rtc_input_ack","id":id,"seq":seq}).to_string().into()))
+                }
                 Some((id,event))=feedback.recv()=>{
                     let Some(link)=rtc.as_mut().filter(|link|link.id==id) else{continue;};
                     match event {
@@ -1522,6 +1536,7 @@ async fn stream_connection(
                                         stop_rtc!();
                                         let Some(sdp)=value["sdp"].as_str().filter(|s|s.len()<=65536) else{continue;};
                                         let avc_only = value["video_codec"] == "h264";
+                                        rtc_events.input.activate(id);
                                         rtc=Some(rtc::Link::open(id,sdp.to_owned(),avc_only,backend_preference,excluded_backends.clone(),&state,rtc_events.clone()));
                                         continue;
                                     }
@@ -1838,15 +1853,26 @@ async fn receive_commands(
     input: mpsc::Sender<InputCommand>,
     controls: mpsc::Sender<String>,
     pacing: watch::Sender<FrameScheduler>,
-    clipboard: Option<ClipboardInput>,
+    session: Option<(ClipboardInput, input_channel::Receiver)>,
 ) -> bool {
+    let (clipboard, mut ingress) = session.unzip();
     // Sending Ctrl+V completes before GTK/Qt asynchronously request the
     // Wayland selection. Don't replace it with the following IME commit
     // until the recipient has had time to fetch it. The first commit and
     // all non-clipboard input (including native Mac/Windows text) stay immediate.
     let mut next_selection = Instant::now();
     let mut pending_move: Option<PendingPointerMove> = None;
-    while let Ok(Some(Ok(message))) = timeout(Duration::from_secs(60), reader.next()).await {
+    loop {
+        let next = async {
+            if let (Some(scope), Some(data)) = (&clipboard, &mut ingress) {
+                data.next(&mut reader, scope).await
+            } else {
+                reader.next().await?.ok()
+            }
+        };
+        let Ok(Some(message)) = timeout(Duration::from_secs(60), next).await else {
+            break;
+        };
         match message {
             Message::Text(text) => {
                 if text.len() > 96 * 1024 {

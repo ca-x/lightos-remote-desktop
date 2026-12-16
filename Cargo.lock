@@ -2078,11 +2078,12 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lzc-rtc"
 version = "0.1.0"
-source = "git+https://gitee.com/linakesi/lzc-rtc.git?rev=564fb46dc12ae3f648e204805cde0bcf3f7af386#564fb46dc12ae3f648e204805cde0bcf3f7af386"
+source = "git+https://gitee.com/linakesi/lzc-rtc.git?rev=c66f21c752a0e54c8d256dfd2f9ab0d567a3a2e7#c66f21c752a0e54c8d256dfd2f9ab0d567a3a2e7"
 dependencies = [
  "crc",
  "dimpl",
  "getrandom 0.3.4",
+ "sctp-proto",
  "str0m-apple-crypto",
  "str0m-aws-lc-rs",
  "str0m-proto",
@@ -3047,6 +3048,21 @@ checksum = "96dc7e1416cef5fa47a05396b886fbbf8463a663eb4d5d85ed667e69e5f02395"
 dependencies = [
  "apple-cf",
  "apple-metal",
+]
+
+[[package]]
+name = "sctp-proto"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f052184dccaad4d50eaf4f748a9c732da07a9adbdce584128747fe588009622"
+dependencies = [
+ "bytes",
+ "crc",
+ "log",
+ "rand 0.9.5",
+ "rustc-hash",
+ "slab",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

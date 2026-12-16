@@ -131,13 +131,14 @@ export function createClient(options: ClientOptions = {}) {
   let audioCodec = "pcm";
   let peer: DesktopPeer | null = null;
   let rtcAvailable = false;
+  let inputChannels = false;
   let rtcSequence = 0;
 
   function releasePeer(restoreAudio = false) {
     const old = peer;
     peer = null;
     const resume = restoreAudio && old?.hasAudio && audioContext && audioEnabled;
-    old?.close();
+    old?.close(ready && !desktopPaused && !switchingDesktop && !destroyed && rtcAvailable);
     if (resume) void useSocketAudio(audioContext!, generation);
   }
   function offerPeer(avcOnly = false) {
@@ -177,7 +178,7 @@ export function createClient(options: ClientOptions = {}) {
           current.stopAudio();
           void useSocketAudio(audioContext,generation);
         }
-      },++rtcSequence,avcOnly ? "h264" : videoPreference,audioAvailable);
+      },++rtcSequence,avcOnly ? "h264" : videoPreference,audioAvailable,inputChannels && lockScreenEpoch === null);
       peer = current;
     } catch { /* The existing socket stream remains available. */ }
   }
@@ -814,7 +815,9 @@ export function createClient(options: ClientOptions = {}) {
       playingRTC ? "绘制 P95 "+renderP95+" ms" :
         `${translate("Socket send")} P95 ${serverP95("send")} ms · ACK P95 ${serverP95("ack")} ms · ${translate("Decode / draw")} P95 ${renderP95} ms`,
     ];
-    if (playingRTC && peer?.metrics) details.push(peer.metrics, peer.receiverStats.details);
+    if (playingRTC && peer?.metrics) {
+      details.push(peer.metrics, peer.receiverStats.details, "输入 · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
+    }
     if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
     if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
     connectionDetails = (matches && pipelineMetrics.encode) || playingRTC ? "\n"+details.filter(Boolean).join("\n") : "";
@@ -966,6 +969,10 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     }
     try {
+      if (peer?.playing && lockScreenEpoch === null && !switchingDesktop) {
+        const handled = peer.input?.route(command);
+        if (handled !== undefined) return handled;
+      }
       socket.send(JSON.stringify(command));
       return true;
     } catch {
@@ -1474,6 +1481,7 @@ export function createClient(options: ClientOptions = {}) {
       // Negotiate bounds before starting H.264: a Retina source can exceed the
       // encoder's native dimensions even when the visible stream fits easily.
       configureVideoScale();
+      inputChannels = value.data_channel === true;
       rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
       requestPreferredVideo(true);
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
@@ -1526,6 +1534,7 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        peer?.input?.stop(false);
         uploads.reset();
         preview.invalidate(desktopPaused || lockScreenEpoch!==null);
         // Pending animation callbacks and pointer captures belong to the

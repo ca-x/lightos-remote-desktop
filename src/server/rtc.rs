@@ -16,7 +16,11 @@ pub(super) enum Event {
     Rate(u64),
     Stop,
 }
-type Events = mpsc::Sender<(u64, Event)>;
+#[derive(Clone)]
+pub(super) struct Events {
+    pub media: mpsc::Sender<(u64, Event)>,
+    pub input: input_channel::Sender,
+}
 
 pub(super) struct Link {
     pub id: u64,
@@ -77,7 +81,7 @@ impl Link {
             if let Err(error) = session.run(offer, avc_only, preference, &excluded).await {
                 tracing::info!(%error,"WebRTC stopped, retaining WebSocket");
             }
-            let _ = events.send((id, Event::Stop)).await;
+            let _ = events.media.send((id, Event::Stop)).await;
         });
         Self {
             id,
@@ -172,6 +176,7 @@ fn local_ip() -> Ipv4Addr {
 impl Transport {
     async fn event(&self, event: Event) -> Result<()> {
         self.events
+            .media
             .send((self.id, event))
             .await
             .map_err(|_| anyhow::anyhow!("controller closed"))
@@ -289,6 +294,11 @@ impl Transport {
                     Output::Transmit { destination, data } => {
                         ensure!(self.current(), "desktop changed");
                         socket.send_to(&data, destination).await?;
+                    }
+                    Output::Data { stream, data } => {
+                        if connected && self.current() {
+                            self.events.input.deliver(self.id, stream, data);
+                        }
                     }
                     Output::Timeout(t) => break t,
                     Output::Connected => {

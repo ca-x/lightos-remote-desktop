@@ -1,4 +1,5 @@
 // The desktop socket authenticates signaling. No external STUN, TURN or media service.
+import { InputChannels } from "./input-channel";
 import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
@@ -28,9 +29,14 @@ export class DesktopPeer {
   metrics = "";
   private previousRtx = 0;
   readonly receiverStats = new ReceiverStats();
+  readonly input?: InputChannels;
 
-  constructor(private hooks: Hooks, private id: number, private preference: "auto" | "h265" | "h264", audio: boolean) {
+  constructor(private hooks: Hooks, private id: number, private preference: "auto" | "h265" | "h264", audio: boolean, channels = false) {
     this.pc = new RTCPeerConnection({iceServers: [], bundlePolicy: "max-bundle"});
+    if (channels && typeof this.pc.createDataChannel === "function") {
+      try { this.input = new InputChannels(this.pc, this.id, hooks.send); }
+      catch { /* Leave the authenticated WebSocket in control. */ }
+    }
     this.video.muted = this.sink.muted = true;
     this.video.playsInline = true;
     this.pc.onconnectionstatechange = () => {
@@ -84,6 +90,9 @@ export class DesktopPeer {
   receive(value: Record<string, unknown>) {
     if (this.closed || value.id !== this.id) return;
     switch(value.type) {
+      case "rtc_input_ack":
+        this.input?.acknowledge(Number(value.seq));
+        break;
       case "rtc_answer":
         this.codec = value.codec === "h265" ? "H.265" : "H.264";
         this.backend = String(value.backend);
@@ -142,12 +151,13 @@ export class DesktopPeer {
     // while the socket keeps rendering, without changing the saved choice.
     if (!this.closed) this.hooks.failed(this.preference !== "h264" && this.codec === "H.265");
   }
-  close() {
+  close(flush = true) {
     if (this.closed) return;
     this.closed = true;
     this.stopAudio();
     clearTimeout(this.timeout);
     clearTimeout(this.stalled);
+    this.input?.stop(flush);
     this.pc.close();
     this.video.srcObject = this.sink.srcObject = null;
     this.hooks.send({type:"rtc_stop",id:this.id});

@@ -25,7 +25,7 @@ portal = ["dep:ashpd", "dep:pipewire", "dep:configparser"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
 
 [dependencies]
-lzc-rtc = { git = "https://gitee.com/linakesi/lzc-rtc.git", rev = "564fb46dc12ae3f648e204805cde0bcf3f7af386" }
+lzc-rtc = { git = "https://gitee.com/linakesi/lzc-rtc.git", rev = "c66f21c752a0e54c8d256dfd2f9ab0d567a3a2e7", features = ["data-channel"] }
 stream-scheduler = { path = "crates/stream-scheduler" }
 media-codec = { path = "crates/media-codec" }
 display-control = { path = "crates/display-control" }
