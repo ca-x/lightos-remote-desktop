@@ -46,6 +46,7 @@ export interface SessionView {
   height: number;
   keyboardCaptured: boolean;
   remoteInput?: boolean;
+  macCursor?: "always" | "system";
   version: string;
   output: string;
 }

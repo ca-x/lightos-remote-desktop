@@ -560,6 +560,14 @@ function Workspace() {
         <section id="preferences-section" className="settings-section">{showDeck && <h3>{t("preferences")}</h3>}
           <Field className="preference-field"><Label htmlFor="language-trigger">{t("language")}</Label><Select id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></Field>
           <Field className="preference-field"><Label htmlFor="theme-trigger">{t("theme")}</Label><Select id="theme" aria-label={t("theme")} value={theme} onChange={(event) => { const value = event.target.value as ThemePreference; savePreference(themeKey, value); setTheme(value); }}><option value="system">{t("system")}</option><option value="light">{t("light")}</option><option value="dark">{t("dark")}</option></Select></Field>
+          {view.macCursor && <Field className="preference-field">
+            <Label htmlFor="mac-cursor-trigger">{t("macCursor")}</Label>
+            <Select id="mac-cursor" aria-label={t("macCursor")} value={view.macCursor}
+              onChange={event => lifecycle.current?.setMacCursor(event.target.value === "always" ? "always" : "system")}>
+              <option value="always">{t("cursorAlways")}</option>
+              <option value="system">{t("system")}</option>
+            </Select>
+          </Field>}
           {!showDeck && <button className="dock-action configure-shortcuts" type="button" onClick={()=>setEditingShortcuts(true)}>{t("shortcutSettings")}<ChevronRight size={16}/></button>}
           {!showDeck && syncFailed && <p role="status">{t("syncRetry")}</p>}
         </section>

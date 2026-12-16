@@ -12,7 +12,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
   let reconnect: ReturnType<typeof setTimeout> | null = null;
   let shape: CursorState | null = null, latest: CursorState | null = null;
   let url: string | null = null, inside = false, touch = false, corrected = false, predicting = false;
-  let typing = false, macDesktop = false;
+  let macDesktop = false, alwaysVisible = true;
   let cursorStyle: { requested: string; applied: string } | null = null;
   let point: { x: number; y: number } | null = null, localAt = -Infinity;
   let bounds = canvas.getBoundingClientRect();
@@ -30,7 +30,9 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     return point && (touch ? predicting : inside && !corrected) ? point : latest ?? point;
   }
   function render() {
-    const held = macDesktop && typing && latest && latest.x >= 0 && latest.x <= 1 && latest.y >= 0 && latest.y <= 1;
+    // Visibility is a viewer preference. Never revive an off-display
+    // cursor, or carry a desktop pointer into a lock-screen session.
+    const held = macDesktop && alwaysVisible && latest && latest.x >= 0 && latest.x <= 1 && latest.y >= 0 && latest.y <= 1;
     if (!latest || (!latest.visible && !held) || !shape || !url) {
       overlay.hidden = true;
       setCursor(latest?.visible === false ? "none" : "default"); return;
@@ -48,7 +50,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     const cursor = `image-set(url("${url}") ${density.toFixed(5)}x) ${hx.toFixed(2)} ${hy.toFixed(2)}, default`;
     // Browsers can hide a CSS cursor independently when a key is pressed.
     // Keep Mac pointers on the same layer across input and IME transitions.
-    const native = !macDesktop && !typing && !isDesktopClient() && !rotation && !touch && !corrected && width > 0 && height > 0 && width <= 128 && height <= 128
+    const native = !macDesktop && !isDesktopClient() && !rotation && !touch && !corrected && width > 0 && height > 0 && width <= 128 && height <= 128
       && shape.width <= 128 && shape.height <= 128 && hx >= 0 && hy >= 0 && hx < width && hy < height
       && Math.abs(density - shape.height / height) < 0.01 && window.CSS?.supports("cursor", cursor);
     setCursor(native ? cursor : "none");
@@ -68,7 +70,6 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     localAt = performance.now(); touch = pointerType === "touch"; corrected = false; predicting = true;
     inside = x >= bounds.left && y >= bounds.top && x <= bounds.right && y <= bounds.bottom;
     const normalized = pictureNormalizedPoint(bounds, { x, y }, rotated());
-    if (!point || point.x !== normalized.x || point.y !== normalized.y) typing = false;
     point = { x: Math.max(0, Math.min(1, normalized.x)), y: Math.max(0, Math.min(1, normalized.y)) };
     render();
   }
@@ -93,10 +94,6 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
         corrected = !acknowledged && (Math.abs((value.x-point.x)*(rotated()?bounds.height:bounds.width)) > 3
           || Math.abs((value.y-point.y)*(rotated()?bounds.width:bounds.height)) > 3);
       }
-    }
-    if (macDesktop && typing && !value.visible && shape && url) {
-      render();
-      return;
     }
     if (value.png !== undefined) {
       if (typeof value.png !== "string" || value.png.length > 1500000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.png) || !value.width || !value.height) return;
@@ -123,7 +120,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     if (socket) { socket.onmessage = socket.onclose = socket.onerror = null; socket.close(); socket = null; }
     if (url) URL.revokeObjectURL(url);
     url = null; shape = latest = null; inside = false; touch = false; corrected = predicting = false; point = null;
-    cursorStyle = null; typing = macDesktop = false;
+    cursorStyle = null; macDesktop = false;
     overlay.style.filter = "";
     overlay.hidden = true; overlay.removeAttribute("src"); setCursor("default");
   }
@@ -168,9 +165,11 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
   const observer = window.ResizeObserver ? new window.ResizeObserver(layout) : null; observer?.observe(canvas);
   return {
     connect, reset, layout, move,
-    // macOS may hide even a CSS cursor in the viewing browser on keypress.
-    // During typing draw the real remote shape in the independent overlay.
-    typing: () => { if (!typing) { typing = true; render(); } },
+    setAlwaysVisible(value: boolean) {
+      if (value === alwaysVisible) return;
+      alwaysVisible = value;
+      render();
+    },
     position: () => {
       const current = position();
       return { x: Math.max(0, Math.min(1, current?.x ?? .5)), y: Math.max(0, Math.min(1, current?.y ?? .5)) };

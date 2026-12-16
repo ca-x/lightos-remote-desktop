@@ -242,7 +242,6 @@ struct Shared {
     output: Mutex<DisplayOutput>,
     publish_gate: Mutex<()>,
     viewport: Arc<Mailbox>,
-    typing: AtomicBool,
     input_released: AtomicBool,
 }
 impl Shared {
@@ -251,7 +250,6 @@ impl Shared {
         if !self.paused.swap(true, Ordering::AcqRel) {
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
-        self.typing.store(false, Ordering::Release);
         self.frames.send_replace(None);
         self.cursors.send_replace(None);
     }
@@ -260,7 +258,6 @@ impl Shared {
         self.stopped.store(true, Ordering::Release);
         self.paused.store(true, Ordering::Release);
         self.epoch.fetch_add(1, Ordering::AcqRel);
-        self.typing.store(false, Ordering::Release);
         self.frames.send_replace(None);
         self.cursors.send_replace(None);
     }
@@ -331,7 +328,6 @@ impl NativeBackend {
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
-            typing: AtomicBool::new(false),
             input_released: AtomicBool::new(false),
         });
         let (input, receive) = mpsc::channel(64);
@@ -351,7 +347,6 @@ impl NativeBackend {
             let worker = std::thread::Builder::new()
                 .name("native-cursor".into())
                 .spawn(move || {
-                    let mut hidden_since = None;
                     while !cursor_state.stopped.load(Ordering::Acquire)
                         && !cursor_cancelled.load(Ordering::Acquire)
                     {
@@ -373,31 +368,19 @@ impl NativeBackend {
                                 && cursor_state.epoch.load(Ordering::Acquire) == epoch
                             {
                                 cursor_state.cursors.send_if_modified(|latest| {
-                                    let mut next = frame.ok().flatten();
-                                    // AppKit may transiently hide or clear the image while
-                                    // switching shapes. Debounce only the disappearance.
-                                    // An explicit hide still takes effect outside typing.
-                                    if cfg!(target_os = "macos")
-                                        && !cursor_state.lock_screen.load(Ordering::Acquire)
-                                        && next.as_ref().is_none_or(|frame| !frame.visible)
-                                        && let Some(previous) = latest.as_deref()
-                                    {
-                                        let mut held = previous.clone();
-                                        if let Some(frame) = &next {
-                                            held.x = frame.x;
-                                            held.y = frame.y;
+                                    // A failed sample must not clear the last usable
+                                    // pointer within the same desktop epoch.
+                                    let next = match frame {
+                                        Ok(Some(frame)) => Some(Arc::new(frame)),
+                                        _ if cfg!(target_os = "macos")
+                                            && !cursor_state
+                                                .lock_screen
+                                                .load(Ordering::Acquire) =>
+                                        {
+                                            return false;
                                         }
-                                        let since = hidden_since.get_or_insert_with(Instant::now);
-                                        held.visible = cursor_state.typing.load(Ordering::Acquire)
-                                            || (previous.visible
-                                                && (next.is_none()
-                                                    || since.elapsed()
-                                                        < Duration::from_millis(120)));
-                                        next = Some(held);
-                                    } else {
-                                        hidden_since = None;
-                                    }
-                                    let next = next.map(Arc::new);
+                                        _ => None,
+                                    };
                                     if *latest == next {
                                         return false;
                                     }
@@ -1094,17 +1077,6 @@ fn run_input(
                         .session_surface(key)
                         .is_ok_and(|current| current == surface)
             };
-            if cfg!(target_os = "macos") && !locked && active() {
-                match &command {
-                    InputCommand::Key { pressed: true, .. }
-                    | InputCommand::Text { .. }
-                    | InputCommand::Chord { .. } => shared.typing.store(true, Ordering::Release),
-                    InputCommand::Move { .. }
-                    | InputCommand::Button { .. }
-                    | InputCommand::Scroll { .. } => shared.typing.store(false, Ordering::Release),
-                    _ => {}
-                }
-            }
             let result = if !active()
                 || (locked
                     && matches!(&command, InputCommand::Text { .. })
@@ -1509,7 +1481,6 @@ mod tests {
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
-            typing: AtomicBool::new(false),
             input_released: AtomicBool::new(false),
         });
         let backend = NativeBackend {

@@ -29,29 +29,30 @@ pub(super) fn capture(
         );
         let (x, y) = enigo::Enigo::pointer_location()?;
         let visible = unsafe { CGCursorIsVisible() } != 0;
-        // WindowServer can resume showing the pointer before AppKit can
-        // return its image. Keep sampling position and visibility separately.
-        let previous = previous.filter(|p| {
-            p.units_width == output.width
-                && p.units_height == output.height
-                && p.pixels.chunks_exact(4).any(|px| px[3] != 0)
-        });
+        // AppKit still reports shape changes when typing has hidden the
+        // pointer. Always sample the shape, even when Quartz says hidden.
         #[allow(deprecated)]
         let current = NSCursor::currentSystemCursor();
-        let captured = current
+        let image = current
             .as_deref()
-            .map(|cursor| rasterize(cursor, output, bounds));
-        let mut frame = match (captured, previous) {
-            (Some(Ok(frame)), _) => frame,
-            (_, Some(previous)) => previous.clone(),
-            // A newly connected viewer has no cached shape. Use the Mac's
-            // own arrow only while Quartz confirms a visible pointer.
-            _ if visible => rasterize(&NSCursor::arrowCursor(), output, bounds)?,
-            _ => return Ok(None),
+            .and_then(|cursor| rasterize(cursor, output, bounds).ok());
+        let transparent = image
+            .as_ref()
+            .is_some_and(|frame| !frame.pixels.chunks_exact(4).any(|px| px[3] != 0));
+        // Keep the last real shape and hotspot across empty images. Only
+        // a cold start with no usable image needs the Mac's system arrow.
+        let mut frame = match image {
+            Some(frame) if !transparent => frame,
+            _ => match previous
+                .filter(|p| p.units_width == output.width && p.units_height == output.height)
+            {
+                Some(previous) => previous.clone(),
+                None => rasterize(&NSCursor::arrowCursor(), output, bounds)?,
+            },
         };
         frame.x = (x - bounds.origin.x) / bounds.size.width;
         frame.y = (y - bounds.origin.y) / bounds.size.height;
-        frame.visible = visible && frame.pixels.chunks_exact(4).any(|px| px[3] != 0);
+        frame.visible = visible && !transparent;
         Ok(Some(frame))
     })
 }

@@ -4,7 +4,7 @@ import { pictureNormalizedPoint, pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { preferenceValue, remoteInputKey, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
+import { preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
@@ -247,6 +247,7 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardToken = 0;
   let desktopMode = "virtual";
   let remoteMac = false;
+  let macCursor = readPreference(macCursorKey, macCursorModes, "always");
   let remoteWindows = false;
   let desktopConfirmed = false;
   let selectedOutput: string | null = null;
@@ -542,6 +543,11 @@ export function createClient(options: ClientOptions = {}) {
     return { left: rect.left, top: rect.top, right: rect.left + (viewport.clientWidth || rect.width), bottom: rect.top + (viewport.clientHeight || rect.height) };
   }
   const cursor = createCursorLayer(canvas, element("remote-cursor"), () => latestRtt ?? 0, pictureBounds, () => pictureRotated);
+  function applyMacCursor(mode: typeof macCursor) {
+    macCursor = mode;
+    cursor.setAlwaysVisible(mode === "always");
+    publishSessionView();
+  }
   const screenTrackpadEnabled = () => (lightBookEnabled || !!mobile?.isTouch()) && screenControl === "trackpad";
   const pictureZoom = createPictureZoom({ canvas, viewport, bounds: pictureBounds,
     enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || lightBookEnabled || mobile?.isTouch() === true),
@@ -767,6 +773,7 @@ export function createClient(options: ClientOptions = {}) {
       mode: followsWindow() ? "fit" : windowMode,
       fullscreen: isDesktopFullscreen(),
       strategy: strategyPreference, width: sourceWidth, height: sourceHeight,
+      macCursor: remoteMac && lockScreenEpoch === null ? macCursor : undefined,
       keyboardCaptured, remoteInput, version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
     };
     if (publishedView && (Object.keys(next) as (keyof SessionView)[]).every((key) => publishedView![key] === next[key])) return;
@@ -845,7 +852,6 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     }
     try {
-      if (remoteMac && lockScreenEpoch === null && (command.type === "text" || command.type === "key" && command.pressed === true || command.type === "chord")) cursor.typing();
       socket.send(JSON.stringify(command));
       return true;
     } catch {
@@ -1348,6 +1354,7 @@ export function createClient(options: ClientOptions = {}) {
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
       if (sequencedFrames && frameAcknowledgements && typeof value.cursor_session === "string" && /^[0-9a-f]{32}$/.test(value.cursor_session)) {
         cursorSession = value.cursor_session;
+        cursor.setAlwaysVisible(macCursor === "always");
         cursor.connect(value.cursor_session, remoteMac && lockScreenEpoch === null);
       }
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
@@ -1616,7 +1623,9 @@ export function createClient(options: ClientOptions = {}) {
   });
 
   listen(window,"storage",({key,newValue}) => {
-    if (key === toolPositionKey && !toolDrag) {
+    if (key === macCursorKey || key === null) {
+      applyMacCursor(readPreference(macCursorKey, macCursorModes, "always"));
+    } else if (key === toolPositionKey && !toolDrag) {
       restoreToolPosition();
       layoutTools();
     } else if (key === remoteInputKey && !mobile?.isTouch() && !!newValue && remoteInput !== (newValue === "on")) {
@@ -2251,10 +2260,6 @@ export function createClient(options: ClientOptions = {}) {
     if (document.activeElement === keyboardInput && !mobile?.isTouch() && !keys.size) return;
     if (ready && keyboardFocused() && (mobile?.isTouch() || pointerInsideDesktop) && !(event.code === "KeyV" && (event.ctrlKey || event.metaKey))) syncModifiers(event, false);
   });
-  // Local IME composition can start long before the first committed text.
-  for (const target of [canvas, keyboardInput, textBox]) listen(target, "compositionstart", () => {
-    if (ready && !desktopPaused && remoteMac && lockScreenEpoch === null) cursor.typing();
-  });
   listen(canvas, "compositionstart", (event) => { if (remoteInput || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
   listen(canvas, "compositionend", (event) => { composing = false;if (!remoteInput && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
   listen(textBox, "compositionstart", () => { composing = true; });
@@ -2810,6 +2815,11 @@ export function createClient(options: ClientOptions = {}) {
   else { disconnect(); message("Canvas rendering is unavailable in this browser."); }
   return {
     destroy, setLightBook, toggleLandscape, refreshDesktops,
+    setMacCursor(mode: typeof macCursor) {
+      if (!remoteMac || mode === macCursor) return;
+      savePreference(macCursorKey, mode);
+      applyMacCursor(mode);
+    },
     setRemoteInput(enabled: boolean) {
       if (mobile?.isTouch() || enabled === remoteInput) return;
       release();

@@ -1,5 +1,7 @@
 export const shortcutKey = "lightos-desktop-shortcuts";
 export const shortcutBarKey = "lightos-desktop-shortcut-bar";
+export const macCursorKey = "lightos-desktop-mac-cursor";
+export const macCursorModes = ["always", "system"] as const;
 export const remoteInputKey = "lightos-desktop-remote-input";
 export type LanguagePreference = "system" | "zh" | "en";
 export type ThemePreference = "system" | "light" | "dark";

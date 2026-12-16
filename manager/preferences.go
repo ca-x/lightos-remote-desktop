@@ -72,6 +72,7 @@ var preferenceOptions = map[string][]string{
 	"theme":           {"light", "dark", "system"},
 	"lightbook":       {"off", "on"},
 	"trackpad-type":   {"mac", "win"},
+	"mac-cursor":      {"always", "system"},
 	"screen-control":  {"trackpad", "touchscreen"},
 	"video-codec":     {"auto", "h264", "jpeg"},
 	"encoder-backend": {"auto", "vaapi", "nvenc", "qsv", "amf", "videotoolbox"},
