@@ -1223,6 +1223,7 @@ async fn stream_connection(
     let mut frame_id = 0_u64;
     let mut first_video_sent = false;
     let mut counts = (Instant::now(), 0u32, 0u32);
+    let mut native_buffer_count = 0u32;
     let mut last_sample = None;
     let mut activity = scene::Activity::default();
     let mut refine_deadline = None;
@@ -1405,7 +1406,17 @@ async fn stream_connection(
                         refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(145));
                     }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
-                    let native_path=!bootstrap && (h264 || live) && frame.has_native_pixels() && selected_backend==Some(EncoderBackend::VideoToolbox);
+                    // Hand the capture thread a hint only after negotiation. WGC
+                    // still supplies ordinary pixels for JPEG, resizing and MFTs.
+                    let direct_texture = !bootstrap && (h264 || live) && (width,height)==source_size
+                        && selected_backend==Some(EncoderBackend::Nvenc)
+                        && encoder.as_ref().is_some_and(|e|e.accepts_native());
+                    #[cfg(windows)]
+                    if let Some(demand) = &frame.texture_demand {
+                        demand.store(direct_texture, Ordering::Relaxed);
+                    }
+                    let native_path=!bootstrap && (h264 || live) && frame.has_native_pixels()
+                        && (selected_backend==Some(EncoderBackend::VideoToolbox) || direct_texture);
                     let scaled_pixels = if !native_path && (width, height) != source_size {
                         let mut worker = scaler.take().unwrap_or_else(RgbaScaler::default);
                         let source_frame = frame.clone();
@@ -1446,12 +1457,19 @@ async fn stream_connection(
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
                             let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps)} else {encoder_rate(width,height,encoder_fps,target)};
                             if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
-                            #[cfg(target_os = "macos")]
-                            let native = if native_path && encoder.accepts_native() { frame.native.clone() } else { None };
-                            #[cfg(target_os = "macos")]
-                            let encoded = if let Some(pixels) = native { encoder.encode_native(pixels).await? } else { encoder.encode(match &scaled_pixels { Some(p) => p.clone(), None => frame.rgba_pixels()? }).await? };
-                            #[cfg(not(target_os = "macos"))]
+                            #[cfg(any(windows,target_os = "macos"))]
+                            let encoded = if native_path && encoder.accepts_native() && let Some(pixels) = frame.native.clone() {
+                                encoder.encode_native(pixels).await?
+                            } else {
+                                encoder.encode(match &scaled_pixels { Some(p) => p.clone(), None => frame.rgba_pixels()? }).await?
+                            };
+                            #[cfg(not(any(windows,target_os = "macos")))]
                             let encoded = encoder.encode(scaled_pixels.as_ref().unwrap_or(&frame.pixels).clone()).await?;
+                            // A failed import may have retried this exact frame as
+                            // RGBA. Count only successful native submissions.
+                            if native_path && encoder.accepts_native() && !encoded.data.is_empty() {
+                                native_buffer_count = native_buffer_count.saturating_add(1);
+                            }
                             applied_rate = (live || h264_dynamic_rate).then_some(rate);
                             applied_jpeg_quality = None;
                             Ok::<_, anyhow::Error>(encoded)
@@ -1684,6 +1702,7 @@ async fn stream_connection(
                                 let message = Message::Text(json!({"type":"pong","id":id,"video_metrics":{
                                     "scene":activity.scene.label(),"fps_limit":flow.viewer_hz().min(state.config.fps),
                                     "source_fps":f64::from(counts.1)/elapsed,"encode_fps":f64::from(counts.2)/elapsed,
+                                    "native_buffer_fps":f64::from(native_buffer_count)/elapsed,
                                     "hardware":(h264||live) && selected_backend.is_some_and(|b| b.is_hardware()),
                                     "budget":rtc.as_ref().filter(|link| link.live).map(|link| link.budget),
                                     "ack":flow.ack_summary(),"encode":encode_samples.summary(),"send":send_samples.summary(),
@@ -1694,6 +1713,7 @@ async fn stream_connection(
                                 }}).to_string().into());
                                 drop(flow);
                                 counts=(Instant::now(),0,0);
+                                native_buffer_count=0;
                                 Some(message)
                             } else {
                             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)

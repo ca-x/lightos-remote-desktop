@@ -728,6 +728,8 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
 
 struct CaptureHandler {
     frames: mpsc::SyncSender<std::result::Result<Frame, String>>,
+    texture_demand: Arc<AtomicBool>,
+    textures: media_codec::texture::TexturePool,
 }
 
 impl GraphicsCaptureApiHandler for CaptureHandler {
@@ -735,7 +737,11 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn new(ctx: Context<Self::Flags>) -> std::result::Result<Self, Self::Error> {
-        Ok(Self { frames: ctx.flags })
+        Ok(Self {
+            frames: ctx.flags,
+            texture_demand: Arc::new(AtomicBool::new(false)),
+            textures: media_codec::texture::TexturePool::default(),
+        })
     }
 
     fn on_frame_arrived(
@@ -748,13 +754,32 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         }
         let width = frame.width();
         let height = frame.height();
-        let mut buffer = frame.buffer()?;
-        if buffer.color_format() != ColorFormat::Rgba8 {
+        if frame.color_format() != ColorFormat::Rgba8 {
             return Err("unexpected Windows capture pixel format".into());
         }
-        let stride = buffer.row_pitch();
-        let pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
-        let mut frame = Frame::new(width, height, pixels.into());
+        let native = if self.texture_demand.load(Ordering::Relaxed) {
+            use windows::core::Interface;
+            // SAFETY: the WGC callback holds a live ID3D11Texture2D. The
+            // snapshot is copied before Windows can reclaim the surface.
+            unsafe {
+                self.textures
+                    .snapshot(frame.as_raw_texture().as_raw(), width, height)
+            }
+        } else {
+            self.textures = Default::default();
+            None
+        };
+        let mut frame = if let Some(native) = native {
+            let mut next = Frame::new(width, height, Arc::from([]));
+            next.native = Some(native);
+            next
+        } else {
+            let mut buffer = frame.buffer()?;
+            let stride = buffer.row_pitch();
+            let pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
+            Frame::new(width, height, pixels.into())
+        };
+        frame.texture_demand = Some(self.texture_demand.clone());
         frame.cursor_embedded = false;
         match self.frames.try_send(Ok(frame)) {
             Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),

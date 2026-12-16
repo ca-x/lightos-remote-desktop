@@ -70,7 +70,7 @@ impl Activity {
         self.last = Some(at);
         let (w, h) = (size.0 as usize, size.1 as usize);
         if w < 4 || h < 4 || w.checked_mul(h).and_then(|p| p.checked_mul(4)) != Some(rgba.len()) {
-            // ScreenCaptureKit can deliver only a native pixel buffer.
+            // ScreenCaptureKit and WGC can deliver only a native buffer.
             self.vote(if moving {
                 Scene::Scroll
             } else {

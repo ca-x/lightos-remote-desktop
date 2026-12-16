@@ -317,9 +317,11 @@ pub struct Frame {
     pub pixels: Arc<[u8]>,
     pub captured_at: Instant,
     pub cursor_embedded: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub native: Option<media_codec::NativePixelBuffer>,
-    #[cfg(target_os = "macos")]
+    #[cfg(windows)]
+    pub texture_demand: Option<Arc<AtomicBool>>,
+    #[cfg(any(windows, target_os = "macos"))]
     native_rgba: OnceLock<Arc<[u8]>>,
 }
 
@@ -332,9 +334,11 @@ impl Frame {
             jpeg: OnceLock::new(),
             captured_at: Instant::now(),
             cursor_embedded: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             native: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(windows)]
+            texture_demand: None,
+            #[cfg(any(windows, target_os = "macos"))]
             native_rgba: OnceLock::new(),
         }
     }
@@ -367,22 +371,25 @@ impl Frame {
         Ok(data)
     }
     pub fn has_native_pixels(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.native.is_some()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             false
         }
     }
     pub fn rgba_pixels(&self) -> Result<Arc<[u8]>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(buffer) = &self.native {
             if let Some(pixels) = self.native_rgba.get() {
                 return Ok(pixels.clone());
             }
+            #[cfg(target_os = "macos")]
             let pixels = media_codec::videotoolbox::rgba(buffer)?;
+            #[cfg(windows)]
+            let pixels = buffer.rgba()?;
             let _ = self.native_rgba.set(pixels.clone());
             return Ok(pixels);
         }
