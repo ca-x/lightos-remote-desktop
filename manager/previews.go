@@ -55,16 +55,26 @@ func (h *hostRegistry) preview(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, previewPath(id))
 		return
 	}
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" || !strings.HasPrefix(r.Header.Get("Content-Type"), "image/jpeg") {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" || (r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "image/jpeg")) {
 		writeFailure(w, 403, "invalid_preview_origin")
 		return
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host && origin != "http://"+r.Host {
 		writeFailure(w, 403, "invalid_preview_origin")
+		return
+	}
+	if r.Method == http.MethodDelete {
+		// The desktop may already be unavailable by the time its lock notice
+		// reaches the viewer. The owner and origin checks still apply.
+		if err := os.Remove(previewPath(id)); err != nil && !os.IsNotExist(err) {
+			writeFailure(w, 500, "preview_remove_failed")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	// A cover can only come from a live authorized desktop session.

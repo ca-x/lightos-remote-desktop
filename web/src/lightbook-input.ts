@@ -269,7 +269,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
   let origin: TouchPairSample | null = null;
   let zoomRemainder = 0;
   const momentum = options.momentum ?? createMomentum();
-  let velocity = {x:0,y:0}, sampleTime = 0, pointerTime = 0;
+  let velocity = {x:0,y:0}, sampleTime = 0, pointerTime = 0, pointerSpeed = 0;
   let braked = false, secondTap = false;
   let residual: Point | null = null;
   const feedback = (kind: TouchFeedback) => {
@@ -345,7 +345,11 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
     const size=options.dimensions();if(size.width<=0||size.height<=0)return;
     const now = performance.now(), elapsed = now - pointerTime;
     pointerTime = now;
-    const speed = Math.hypot(dx, dy) / Math.max(8, elapsed);
+    // Smooth arrival-time jitter during long sweeps. Slow down immediately
+    // when the finger settles for a precise click or drag.
+    const measured = Math.hypot(dx, dy) / Math.max(5, elapsed);
+    const speed = pointerSpeed = !pointerSpeed || elapsed>75 || measured < pointerSpeed
+      ? measured : pointerSpeed+(measured-pointerSpeed)*(1-Math.exp(-elapsed/14));
     const gain = (options.preferences?.().pointer ?? 1) *
       (elapsed <= 0 || elapsed > 100 ? 1 : .65 + 1.65 * speed * speed / (speed * speed + 1.2));
     dx *= gain; dy *= gain;
@@ -455,6 +459,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
     if(contacts.size===1){
       residual = momentum.stop();
       braked = residual !== null;
+      pointerSpeed=0;
       pointerTime = began = performance.now();
       moved=!!options.buttonHeld?.(); gesture="single"; position=options.position();
       secondTap = !moved && !braked && began - lastTap < 300;

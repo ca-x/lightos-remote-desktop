@@ -1317,6 +1317,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (clipboard.receive(value)) return;
     if (value.type === "controller_busy" || value.type === "controller_replaced") {
+      preview.invalidate(false);
       const ownership = value.type === "controller_replaced" ? "replaced" : value.takeover_available === true ? "busy" : "unavailable";
       wanted = false;
       takeoverRequested = false;
@@ -1447,6 +1448,7 @@ export function createClient(options: ClientOptions = {}) {
         cursor.connect(value.cursor_session, remoteMac && lockScreenEpoch === null);
       }
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
+      else preview.invalidate(true);
       updateControls();
       if (document.activeElement === canvas) focusDesktopInput();
       scheduleAutoResize();
@@ -1489,6 +1491,10 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        preview.invalidate(desktopPaused || lockScreenEpoch!==null);
+        // Pending animation callbacks and pointer captures belong to the
+        // previous desktop, just like the frames in its decoder queue.
+        release();
         cancelFirstFit();
         retainedFrame = false;
         releasePeer();
@@ -2259,11 +2265,15 @@ export function createClient(options: ClientOptions = {}) {
   listen(canvas, "pointermove", (event) => {
     if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "move")) return;
     if (!ready) return;
-    pendingMove = { clientX: event.clientX, clientY: event.clientY };
+    const last=event.getCoalescedEvents?.().at(-1)??event;
+    pendingMove = { clientX: last.clientX, clientY: last.clientY };
     if (moveFrame === null) moveFrame = requestAnimationFrame(flushMove);
   });
   listen(canvas, "pointerup", (event) => {
     if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "up")) return;
+    if (buttons.has(event.button) && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+      pendingMove={clientX:event.clientX,clientY:event.clientY};
+    }
     flushMove();
     if (buttons.delete(event.button)) send({ type: "button", button: event.button, pressed: false });
     if (!buttons.size) {
@@ -2646,7 +2656,8 @@ export function createClient(options: ClientOptions = {}) {
         viewportFailed();
         if (ready && !peer && !desktopPaused) offerPeer(videoPreference === "h264");
       }, 12000);
-      releasePeer(true);
+      // A same-session mode change only needs a fresh encoder keyframe.
+      // Privacy epoch changes and decoder errors still tear down the peer.
     }
     return sent;
   }
