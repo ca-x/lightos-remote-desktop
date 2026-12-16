@@ -229,9 +229,18 @@ export function createMobileControls(options: MobileOptions) {
     const bounds = visualBounds();
     if (!docked()) return bounds;
     const width = window.innerWidth;
+    let height = window.innerHeight;
+    // In a full-width Home Screen web app WebKit can subtract the status
+    // area from innerHeight even though fixed controls start at screen y=0.
+    // Only restore that exact inset. Split views keep their own window size.
+    const standalone = (navigator as Navigator & { standalone?: boolean }).standalone;
+    if (standalone && window.screen.width === width && window.screen.height > height) {
+      const top = parseFloat(getComputedStyle(viewport).paddingTop);
+      if (top > 0 && Math.abs(window.screen.height - height - top) < 1) height = window.screen.height;
+    }
     const obscured = (focused() || closingTimer !== null || bar.contains?.(document.activeElement)) && fullFrame.width === width
-      && window.innerHeight < fullFrame.height - 80;
-    if (!obscured) fullFrame = { width, height: window.innerHeight };
+      && height < fullFrame.height - 80;
+    if (!obscured) fullFrame = { width, height };
     return { ...fullFrame, left: 0, top: 0 };
   }
 
