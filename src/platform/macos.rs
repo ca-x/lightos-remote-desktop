@@ -461,6 +461,7 @@ fn selected_display(output: &DisplayOutput) -> Result<SCDisplay> {
 
 #[derive(Default)]
 struct CaptureState {
+    damage: super::native::DamageSample,
     frame: Option<Frame>,
     error: Option<String>,
 }
@@ -533,6 +534,16 @@ fn copy_frame(
             return Ok(());
         }
         frame.native = Some(buffer);
+        if surface == NativeSurface::Desktop {
+            frame.damage = state.damage.sample(width, height, || {
+                Some(
+                    sample
+                        .dirty_rects()?
+                        .into_iter()
+                        .map(|r| (r.size.width, r.size.height)),
+                )
+            });
+        }
         frame.capture_duration = captured_at.map(|time| time.elapsed());
         frame.captured_at = captured_at.unwrap_or(frame.captured_at);
         frame.cursor_embedded = false;

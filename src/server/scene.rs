@@ -49,12 +49,31 @@ pub(super) struct Activity {
     last: Option<Instant>,
     size: (u32, u32),
     luma: Vec<u8>,
+    inter_pixels: u64,
+    inter_bits: f64,
+    inter_count: u32,
     candidate: Scene,
     votes: u8,
 }
 
 impl Activity {
-    pub fn update(&mut self, at: Instant, size: (u32, u32), rgba: &[u8], moving: bool) {
+    // Texture-only captures have no CPU luma grid. Use the cost of actual
+    // predictive pictures since the previous vote, without reading back a
+    // surface. Exclude IDRs, resends, idle refinements and skipped frames.
+    pub fn observe_inter(&mut self, size: (u32, u32), bytes: usize, hevc: bool) {
+        if bytes == 0 {
+            return;
+        }
+        self.inter_pixels += u64::from(size.0) * u64::from(size.1);
+        // Match the HEVC weight used by the sender's admission budget.
+        self.inter_bits += bytes as f64 * 8.0 / if hevc { 0.74 } else { 1.0 };
+        self.inter_count += 1;
+    }
+
+    pub fn update(&mut self, frame: &crate::backend::Frame, moving: bool) {
+        let at = frame.captured_at;
+        let size = (frame.width, frame.height);
+        let rgba = frame.pixels.as_ref();
         if self.size != size {
             *self = Self {
                 size,
@@ -67,11 +86,28 @@ impl Activity {
         {
             return;
         }
-        self.last = Some(at);
+        let elapsed = self
+            .last
+            .replace(at)
+            .map(|t| at.saturating_duration_since(t));
+        let pixels = std::mem::take(&mut self.inter_pixels);
+        let bits = std::mem::take(&mut self.inter_bits);
+        let count = std::mem::take(&mut self.inter_count);
         let (w, h) = (size.0 as usize, size.1 as usize);
         if w < 4 || h < 4 || w.checked_mul(h).and_then(|p| p.checked_mul(4)) != Some(rgba.len()) {
-            // ScreenCaptureKit and WGC can deliver only a native buffer.
-            self.vote(if moving {
+            // Slow, cheap changes are typical of typing. Reserve motion
+            // mode for sustained, expensive updates. A missing sample,
+            // sparse keyframes or a long pause cannot imply motion.
+            let cost = bits / pixels.max(1) as f64;
+            let recent = pixels > 0 && elapsed.is_some_and(|d| d < Duration::from_secs(1));
+            let fast = elapsed.is_some_and(|d| d < Duration::from_millis(42) * count);
+            let local = frame.damage.is_some_and(|area| area < 0.08);
+            let small = recent && cost < 0.012;
+            self.vote(if (local && (!fast || small)) || (small && !fast) {
+                Scene::Detail
+            } else if recent && moving && fast && cost > 0.032 {
+                Scene::Motion
+            } else if moving {
                 Scene::Scroll
             } else {
                 Scene::Desktop

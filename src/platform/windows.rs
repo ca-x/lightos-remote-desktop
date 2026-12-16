@@ -891,6 +891,7 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
 }
 
 struct CaptureHandler {
+    damage: Option<super::native::DamageSample>,
     frames: mpsc::SyncSender<std::result::Result<Frame, String>>,
     texture_demand: Arc<AtomicBool>,
     textures: media_codec::texture::TexturePool,
@@ -903,6 +904,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
     fn new(ctx: Context<Self::Flags>) -> std::result::Result<Self, Self::Error> {
         Ok(Self {
             frames: ctx.flags,
+            damage: GraphicsCaptureApi::is_dirty_region_supported()
+                .unwrap_or(false)
+                .then(Default::default),
             texture_demand: Arc::new(AtomicBool::new(false)),
             textures: media_codec::texture::TexturePool::default(),
         })
@@ -937,6 +941,17 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         let mut frame = if let Some(native) = native {
             let mut next = Frame::new(width, height, Arc::from([]));
             next.native = Some(native);
+            if let Some(sample) = &mut self.damage {
+                next.damage = sample.sample(width, height, || {
+                    Some(
+                        frame
+                            .dirty_regions()
+                            .ok()?
+                            .into_iter()
+                            .map(|r| (f64::from(r.width), f64::from(r.height))),
+                    )
+                });
+            }
             next
         } else {
             let mut buffer = frame.buffer()?;

@@ -18,6 +18,45 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+// Query optional damage metadata at most once per display sample window.
+// Rectangles may overlap, so use only a conservative upper bound. Keep
+// neither coordinates nor a copy of the pixels.
+#[derive(Default)]
+pub(super) struct DamageSample {
+    last: Option<(Instant, u32, u32)>,
+    fraction: Option<f64>,
+}
+impl DamageSample {
+    pub(super) fn sample<I: Iterator<Item = (f64, f64)>>(
+        &mut self,
+        width: u32,
+        height: u32,
+        regions: impl FnOnce() -> Option<I>,
+    ) -> Option<f64> {
+        if let Some((at, w, h)) = self.last
+            && (width, height) == (w, h)
+            && at.elapsed() < Duration::from_millis(80)
+        {
+            return self.fraction;
+        }
+        self.last = Some((Instant::now(), width, height));
+        self.fraction = None;
+        let mut area = 0.;
+        let full = f64::from(width) * f64::from(height);
+        for (w, h) in regions()? {
+            if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
+                return None;
+            }
+            area += w * h;
+            if area >= full {
+                break;
+            }
+        }
+        self.fraction = (area > 0. && full > 0.).then(|| (area / full).min(1.));
+        self.fraction
+    }
+}
+
 pub struct NativeHost {
     platform: Arc<dyn NativePlatform>,
 }

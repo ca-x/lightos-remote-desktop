@@ -326,6 +326,8 @@ pub struct Frame {
     // mailbox replaces before encoding. A liveness-only refresh isn't one.
     pub(crate) capture_sequence: u64,
     pub(crate) capture_duration: Option<Duration>,
+    // A sampled area estimate, never a reason to skip a captured frame.
+    pub(crate) damage: Option<f64>,
     pub(crate) published_at: Instant,
     pub cursor_embedded: bool,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -353,6 +355,7 @@ impl Frame {
             captured_at: now,
             capture_sequence: 0,
             capture_duration: None,
+            damage: None,
             published_at: now,
             cursor_embedded: false,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

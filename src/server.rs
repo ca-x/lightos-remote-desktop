@@ -1354,6 +1354,7 @@ async fn stream_connection(
             let stream = (live, h264, hevc, selected_backend, current_epoch);
             if metric_stream != Some(stream) {
                 metric_stream = Some(stream);
+                activity = scene::Activity::default();
                 counts = (Instant::now(), 0, 0);
                 native_buffer_count = 0;
                 previous_capture = frames.borrow().as_ref().map_or(0, |f| f.capture_sequence);
@@ -1472,7 +1473,7 @@ async fn stream_connection(
                         }
                         queue_samples.record(encode_started.saturating_duration_since(frame.published_at));
                         capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
-                        activity.update(captured_at,source_size,&frame.pixels,moving);
+                        activity.update(&frame,moving);
                         refinements = if h264 || live { activity.scene.refinements(moving) } else if moving && target.quality_percent < 100 { 1 } else { 0 };
                         refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(95));
                     } else if refinement {
@@ -1554,6 +1555,9 @@ async fn stream_connection(
                         discard_stale_frame!(frame_epoch);
                         match result {
                             Ok(encoded) => {
+                                if frame.pixels.is_empty() && matches!(changed,Ok(true)) && !encoded.key {
+                                    activity.observe_inter((width,height),encoded.data.len(),hevc);
+                                }
                                 if let Some(link)=rtc.as_mut().filter(|link|link.live) {
                                     encode_samples.record(encode_started.elapsed());
                                     if !refinement { capture_encode_samples.record(captured_at.elapsed()); }
