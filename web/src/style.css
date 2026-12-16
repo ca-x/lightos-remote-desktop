@@ -118,7 +118,7 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .toolbar-status { margin: 0 4px 0 8px; }
 #tools.is-open .remote-toolbar { opacity: 1; pointer-events: auto; transition-delay: 80ms; }
 .toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 4px; }
-.remote-toolbar .icon-button { width: var(--tool-action-size); min-width: var(--tool-action-size); height: var(--tool-action-size); min-height: var(--tool-action-size); padding: 8px; background: transparent; border-radius: 50%; }
+.remote-toolbar .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--tool-action-size); min-width: var(--tool-action-size); height: var(--tool-action-size); min-height: var(--tool-action-size); padding: 8px; background: transparent; border-radius: 50%; }
 .menu-trigger[data-state=open] { background: var(--selected); color: var(--accent); }
 .menu-trigger { position: relative; }
 .settings-shell { position: fixed; inset: 0; z-index: 30; color: var(--text); visibility: hidden; pointer-events: none; transition: visibility 0s 200ms; }

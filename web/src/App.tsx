@@ -477,7 +477,7 @@ function Workspace() {
           {landscape && <Button className="icon-button toolbar-action" title={t("mobileShortcuts")} aria-label={t("mobileShortcuts")} aria-pressed={landscapeShortcuts} onClick={() => setLandscapeShortcuts(!landscapeShortcuts)}><List size={19} aria-hidden="true"/></Button>}
           <div className="toolbar-end">
             <Button id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></Button>
-            <Button id="fullscreen" hidden={landscape} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</Button>
+            <Button id="fullscreen" hidden={landscape && view.fullscreen} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</Button>
             {landscape && <a className="icon-button toolbar-action" href={homeHref} title={homeLabel} aria-label={homeLabel}><Home size={19} aria-hidden="true"/></a>}
             {landscape && <Button className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></Button>}
           </div>

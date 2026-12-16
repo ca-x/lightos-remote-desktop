@@ -406,13 +406,20 @@ export function createClient(options: ClientOptions = {}) {
   // Some Android keyboards deliver both a DOM Escape and the host Back
   // callback. Consume the latter before WebView navigates to the manager.
   let lastMobileEscape = -Infinity;
+  let mobileEscapeDown = false;
+  let androidFullscreenExit = -Infinity;
+  let enteringFullscreen = false;
+  function sendEscapeTap() {
+    const code = KEY_CODES.Escape;
+    if (send({type: "key", code, pressed: true})) send({type: "key", code, pressed: false});
+  }
   const androidWindow = androidDesktopWindow(() => {
     if (destroyed || document.hidden || !mobile?.isTouch()) return false;
     if (keys.has(KEY_CODES.Escape) || performance.now() - lastMobileEscape < 250) return true;
     if (options.dismissMobilePanel?.()) return true;
     if (options.isToolsOpen?.()) { setToolsOpen(false, true); return true; }
     if (!ready || desktopPaused) return false;
-    if (!composing && !mobile.composing()) sendChord([KEY_CODES.Escape]);
+    if (!composing && !mobile.composing()) sendEscapeTap();
     return true;
   });
 
@@ -2270,14 +2277,18 @@ export function createClient(options: ClientOptions = {}) {
     return mobile?.isTouch() && (event.code === "Escape" || event.key === "Escape" ||
       event.key === "Esc" || event.keyCode === 27 || (isAndroidPlatform() && event.key === "BrowserBack"));
   }
+  function remoteEscapeAllowed(event: KeyboardEvent) {
+    return ready && !desktopPaused && !event.defaultPrevented && !event.ctrlKey && !event.altKey &&
+      !event.shiftKey && !event.metaKey && !event.isComposing && event.keyCode !== 229 &&
+      !composing && !mobile?.composing() && !options.isToolsOpen?.() &&
+      !document.querySelector('.settings-shell.is-open,[role="menu"][data-state="open"],[role="listbox"]') &&
+      (document.activeElement === keyboardInput || !document.activeElement?.matches("input,textarea,select,[contenteditable=true]"));
+  }
   listen(window, "keydown", event => {
-    if (!mobileEscape(event) || event.defaultPrevented || event.ctrlKey || event.altKey ||
-        event.shiftKey || event.metaKey || event.isComposing || event.keyCode === 229 ||
-        composing || mobile?.composing()) return;
+    if (!mobileEscape(event)) return;
+    mobileEscapeDown = true;
     lastMobileEscape = performance.now();
-    if (!ready || desktopPaused || options.isToolsOpen?.() ||
-        document.querySelector('.settings-shell.is-open,[role="menu"][data-state="open"],[role="listbox"]') ||
-        (document.activeElement !== keyboardInput && document.activeElement?.matches("input,textarea,select,[contenteditable=true]"))) return;
+    if (!remoteEscapeAllowed(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.repeat || options.dismissMobilePanel?.()) return;
@@ -2287,8 +2298,22 @@ export function createClient(options: ClientOptions = {}) {
   listen(canvas, "keydown", (event) => { hardwareKey(event); });
   listen(window, "keyup", (event) => {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; }
-    const code = mobileEscape(event) ? KEY_CODES.Escape : KEY_CODES[event.code];
-    if (code === KEY_CODES.Escape && mobile?.isTouch()) lastMobileEscape = performance.now();
+    const escape = mobileEscape(event);
+    const code = escape ? KEY_CODES.Escape : KEY_CODES[event.code];
+    if (escape) {
+      // Chrome on Android can consume keydown to exit HTML fullscreen even
+      // after keyboard.lock succeeds. Only repair that specific orphaned up.
+      const now = performance.now();
+      const missingDown = !mobileEscapeDown && !keys.has(code);
+      mobileEscapeDown = false;
+      lastMobileEscape = now;
+      if (missingDown && isAndroidPlatform() && (nativeDesktopFullscreen() || (desktopFullscreen && !fullscreenFallback) || now - androidFullscreenExit < 500)
+          && remoteEscapeAllowed(event)) {
+        event.preventDefault();
+        if (!options.dismissMobilePanel?.()) sendEscapeTap();
+        return;
+      }
+    }
     if (!event.metaKey && (event.code==="MetaLeft"||event.code==="MetaRight")) localMeta=false;
     if (deferredMeta.delete(code) && !event.metaKey && ready && !desktopPaused && keyboardFocused()) {
       event.preventDefault();
@@ -2407,6 +2432,7 @@ export function createClient(options: ClientOptions = {}) {
     try {
       if (mode === "fullscreen") {
         // Include portalled menus and dialogs in the browser fullscreen tree.
+        enteringFullscreen = true;
         mobile?.hideKeyboard();
         try {
           // WebView's HTML fullscreen consumes Escape before keydown.
@@ -2415,6 +2441,8 @@ export function createClient(options: ClientOptions = {}) {
         } catch (error) {
           if (!mobile?.isTouch()) throw error;
           fullscreenFallback = true;
+        } finally {
+          enteringFullscreen = false;
         }
         viewport.classList.toggle("fit", true);
         synchronizeFullscreen();
@@ -2501,7 +2529,7 @@ export function createClient(options: ClientOptions = {}) {
   }
   listen(element("restore-display"), "click", () => { void displayMode("actual"); });
   function canAutoResize() {
-    return ready && resizeAvailable && !desktopPaused && lockScreenEpoch === null &&
+    return ready && resizeAvailable && !desktopPaused && !enteringFullscreen && lockScreenEpoch === null &&
       viewportTimeout === null && !mobile?.keyboardActive() && followsWindow() &&
       !document.hidden && viewport.clientWidth > 0 && viewport.clientHeight > 0;
   }
@@ -2518,10 +2546,13 @@ export function createClient(options: ClientOptions = {}) {
     if (autoResizeTimer !== null && pendingAutoSize === key) return;
     cancelTimer(autoResizeTimer);
     pendingAutoSize = key;
+    // Android Chrome reports the full display, then subtracts its navigation
+    // strip. Avoid applying both modes while the system bars animate.
+    const chromeTransition = !lastAutoResolution && mobileLandscape && isAndroidPlatform() && nativeDesktopFullscreen();
     autoResizeTimer = setTimeout(() => {
       autoResizeTimer = null;
       applyAutoResize();
-    }, lastAutoResolution ? 90 : 32);
+    }, chromeTransition ? 140 : lastAutoResolution ? 90 : 32);
   }
   function applyAutoResize(initial = false) {
     if (!canAutoResize()) return;
@@ -2602,7 +2633,10 @@ export function createClient(options: ClientOptions = {}) {
   listen(document, "fullscreenchange", () => {
     // Some mobile browsers leave native fullscreen when the IME is focused.
     // Keep the same viewport layout while that requested keyboard is open.
-    if (!nativeDesktopFullscreen() && desktopFullscreen && mobile?.isFullscreen() && mobile.keyboardActive()) fullscreenFallback = true;
+    if (!nativeDesktopFullscreen() && desktopFullscreen && mobile?.isFullscreen()) {
+      if (isAndroidPlatform()) androidFullscreenExit = performance.now();
+      if (mobile.keyboardActive()) fullscreenFallback = true;
+    }
     synchronizeFullscreen();
   });
   listen(element("keyboard-capture"), "click", async () => {
