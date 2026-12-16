@@ -47,6 +47,7 @@ impl Scene {
 pub(super) struct Activity {
     pub scene: Scene,
     last: Option<Instant>,
+    last_capture: u64,
     size: (u32, u32),
     luma: Vec<u8>,
     inter_pixels: u64,
@@ -90,6 +91,11 @@ impl Activity {
             .last
             .replace(at)
             .map(|t| at.saturating_duration_since(t));
+        // Count source updates, including frames replaced before encoding.
+        // Basing motion only on the pictures admitted at the current rate
+        // can trap an inexpensive 4K scroll in the low-rate detail mode.
+        let captures = frame.capture_sequence.saturating_sub(self.last_capture);
+        self.last_capture = frame.capture_sequence;
         let pixels = std::mem::take(&mut self.inter_pixels);
         let bits = std::mem::take(&mut self.inter_bits);
         let count = std::mem::take(&mut self.inter_count);
@@ -100,7 +106,8 @@ impl Activity {
             // sparse keyframes or a long pause cannot imply motion.
             let cost = bits / pixels.max(1) as f64;
             let recent = pixels > 0 && elapsed.is_some_and(|d| d < Duration::from_secs(1));
-            let fast = elapsed.is_some_and(|d| d < Duration::from_millis(42) * count);
+            let samples = captures.max(u64::from(count)).min(120) as u32;
+            let fast = recent && elapsed.is_some_and(|d| d < Duration::from_millis(42) * samples);
             let local = frame.damage.is_some_and(|area| area < 0.08);
             let small = recent && cost < 0.012;
             self.vote(if (local && (!fast || small)) || (small && !fast) {
