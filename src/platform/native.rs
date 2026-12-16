@@ -937,6 +937,15 @@ fn run_capture(
                 continue;
             }
         }
+        // Windows can briefly report no accessible surface between the user
+        // desktop and LockApp. Remember only the deadline across that gap.
+        // New locked connections have their own wake_lock_display path.
+        #[cfg(windows)]
+        if capture_surface == Some(NativeSurface::Desktop)
+            && current_surface != Some(NativeSurface::Desktop)
+        {
+            sign_in_until = Some(Instant::now() + Duration::from_secs(5));
+        }
         let Some(surface) = current_surface else {
             shared.pause();
             capture.take();
@@ -947,12 +956,6 @@ fn run_capture(
         };
         if capture_surface != Some(surface) {
             shared.pause();
-            #[cfg(windows)]
-            if surface == NativeSurface::LockScreen
-                && capture_surface == Some(NativeSurface::Desktop)
-            {
-                sign_in_until = Some(Instant::now() + Duration::from_secs(3));
-            }
             capture.take();
             capture_surface = Some(surface);
             surface_started = Instant::now();
@@ -962,7 +965,10 @@ fn run_capture(
         if let Some(deadline) = sign_in_until
             && (surface != NativeSurface::LockScreen
                 || Instant::now() >= deadline
-                || super::windows::request_sign_in_screen())
+                // Wait out the initial switch to the secure desktop. LockApp
+                // can own focus briefly before it accepts a viewer gesture.
+                || (surface_started.elapsed() >= Duration::from_millis(450)
+                    && super::windows::request_sign_in_screen()))
         {
             sign_in_until = None;
         }
