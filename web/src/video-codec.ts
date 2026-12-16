@@ -4,9 +4,10 @@ export async function supportedVideoConfig(
   codec: string,
   width: number,
   height: number,
-  preferSoftware = false,
+  recovery: "hardware" | "auto" | "software" = "hardware",
 ): Promise<VideoDecoderConfig | null> {
-  const choices: HardwareAcceleration[] = preferSoftware ? ["prefer-software", "no-preference"] : ["prefer-hardware", "no-preference"];
+  const choices: HardwareAcceleration[] = recovery==="software" ? ["prefer-software"] :
+    recovery==="auto" ? ["no-preference"] : ["prefer-hardware","no-preference"];
   for (const hardwareAcceleration of choices) {
     const config: VideoDecoderConfig = {
       codec,

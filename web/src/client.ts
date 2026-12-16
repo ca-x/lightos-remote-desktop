@@ -206,7 +206,10 @@ export function createClient(options: ClientOptions = {}) {
   let decodePreference: HardwareAcceleration = "no-preference";
   let waitingForBackend = false;
   const rejectedBackends = new Set<string>();
-  const softwareDecodingBackends = new Set<string>();
+  // A decoder failure is specific to one viewer, codec profile and frame size.
+  // Never disable acceleration for the lifetime of a remote encoder.
+  let decodeAttempt = { key:"", failures:0, until:0, reason:"" };
+  function resetDecodeAttempt(){decodeAttempt={key:"",failures:0,until:0,reason:""};}
   element("encoder-backend").value = backendPreference;
   let videoPreference = readPreference(videoCodecKey, videoCodecs, "auto");
   let strategyPreference = readPreference(streamStrategyKey, streamStrategies, "auto");
@@ -720,8 +723,11 @@ export function createClient(options: ClientOptions = {}) {
     if ((socketVideo || rtc) && activeBackend) {
       parts.push(encoderNames[activeBackend] ?? activeBackend);
       // WebCodecs reports the selected preference, not the running decoder.
-      if (socketVideo && decodePreference !== "no-preference") {
-        parts.push(translate(decodePreference === "prefer-hardware" ? "Hardware decode preferred" : "Software decode preferred"));
+      if (socketVideo) {
+        parts.push(translate(decodePreference === "prefer-hardware" ? "Hardware decode preferred" :
+          decodePreference === "prefer-software" ? "Software decode fallback" : "Browser decoder selection"));
+        parts.push(translate("Actual decoder unknown"));
+        if(decodeAttempt.reason) parts.push(decodeAttempt.reason);
       }
     }
     setText("video-details", parts.join(" · "));
@@ -1403,7 +1409,7 @@ export function createClient(options: ClientOptions = {}) {
       videoScaling = value.video_scaling === true && frameAcknowledgements && sequencedFrames && !losslessAvailable;
       lastVideoBounds = null;
       videoRequestId = 0;
-      activeBackend = null; waitingForBackend = false; rejectedBackends.clear(); softwareDecodingBackends.clear();
+      activeBackend = null; waitingForBackend = false; rejectedBackends.clear(); resetDecodeAttempt();
       configureStreamStrategy();
       cancelTimer(connectionTimer);
       connectionTimer = null;
@@ -1690,7 +1696,7 @@ export function createClient(options: ClientOptions = {}) {
     backendPreference = encoderBackends.includes(element("encoder-backend").value as typeof backendPreference) ? element("encoder-backend").value as typeof backendPreference : "auto";
     savePreference(encoderBackendKey, backendPreference);
     rejectedBackends.clear();
-    softwareDecodingBackends.clear();
+    resetDecodeAttempt();
     if (ready) { closeVideo(); requestPreferredVideo(); }
   });
   listen(element("stream-strategy"), "change", () => {
@@ -1723,13 +1729,16 @@ export function createClient(options: ClientOptions = {}) {
     }
   });
 
-  function fallbackVideo(reason = "H264 decoding failed") {
+  function fallbackVideo(reason = "H264 decoding failed", invalidConfig = false) {
     closeVideo();
     if (document.hidden) { waitingForBackend = true; return; }
-    if (backendSelection && activeBackend && !softwareDecodingBackends.has(activeBackend)) {
-      // A browser GPU decoder failure does not make the server encoder invalid.
-      // Retry its fresh IDR with the browser's software decoder first.
-      softwareDecodingBackends.add(activeBackend);
+    if (backendSelection && activeBackend && decodeAttempt.failures < (invalidConfig ? 1 : 3)) {
+      // Try a fresh IDR with hardware first. One delayed or damaged frame is
+      // not a reason to force a software decoder, especially during resize.
+      decodeAttempt.failures++;
+      if (decodeAttempt.failures===2 && decodePreference==="no-preference") decodeAttempt.failures++;
+      decodeAttempt.reason=reason.slice(0,120);
+      decodeAttempt.until=performance.now()+30000;
       requestVideo("h264");
       return;
     }
@@ -1750,7 +1759,12 @@ export function createClient(options: ClientOptions = {}) {
     activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
     socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";
     if (value.codec === "jpeg") return;
-    if (!/^avc1\.[0-9a-f]{6}$/i.test(value.codec) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo(); return; }
+    const key=[activeBackend,value.codec,value.width,value.height].join("/");
+    if (key!==decodeAttempt.key || performance.now()>decodeAttempt.until) {
+      resetDecodeAttempt();
+      decodeAttempt.key=key;
+    }
+    if (!/^avc1\.[0-9a-f]{6}$/i.test(value.codec) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo("Invalid H.264 configuration",true); return; }
     const token = videoToken;
     const session = generation;
     configuringVideo = true;
@@ -1758,7 +1772,7 @@ export function createClient(options: ClientOptions = {}) {
       if (token === videoToken && session === generation && configuringVideo && ready) fallbackVideo("Decoder configuration timed out");
     }, 2000);
     try {
-      const config = await supportedVideoConfig(window.VideoDecoder, value.codec, value.width, value.height, !!activeBackend && softwareDecodingBackends.has(activeBackend));
+      const config = await supportedVideoConfig(window.VideoDecoder, value.codec, value.width, value.height, decodeAttempt.failures>=3?"software":decodeAttempt.failures===2?"auto":"hardware");
       if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) return;
       if (!config) { fallbackVideo(`Unsupported H264 profile ${value.codec} at ${value.width}×${value.height}`); return; }
       const decoder = await createDesktopDecoder(config, {
@@ -1786,6 +1800,7 @@ export function createClient(options: ClientOptions = {}) {
       });
       if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) { decoder.close(); return; }
       decodePreference = config.hardwareAcceleration ?? "no-preference";
+      if(decodePreference==="prefer-hardware" && decodeAttempt.failures===1) decodeAttempt.reason="";
       videoDecoder = decoder;
       cancelTimer(videoTimer);
       videoTimer = null;

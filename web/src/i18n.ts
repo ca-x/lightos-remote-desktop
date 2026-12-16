@@ -129,7 +129,7 @@ const zh: Record<keyof typeof en, string> = {
 const clientPairs: [string, string][] = [
   ["Clipboard image pasted.", "图片已粘贴到远程桌面。"],
   ["Show keyboard", "展开键盘"], ["Hide keyboard", "收起键盘"],
-  ["Hardware decode preferred", "硬解优先"], ["Software decode preferred", "软解优先"],
+  ["Hardware decode preferred", "硬解优先"], ["Software decode fallback", "软解回退"], ["Browser decoder selection", "浏览器自动选择解码"], ["Actual decoder unknown", "实际解码器未知"],
   ["Local input method active", "使用本地输入法"],
   ["Local input method active. Fullscreen shortcut capture requested.", "使用本地输入法，已请求捕获全屏快捷键。"],
   ["Requested full keyboard capture. Ctrl+Alt+Shift+Esc releases capture.", "已请求捕获所有可用按键。Ctrl+Alt+Shift+Esc 释放捕获并打开工具栏。"],
