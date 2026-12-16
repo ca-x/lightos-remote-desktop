@@ -38,6 +38,8 @@ extern "C" int lrd_viewport_reset() {
   return 0;
 }
 
+extern "C" bool lrd_virtual_output(const char *name);
+
 extern "C" int lrd_viewport_apply(const char *name, unsigned width,
                                   unsigned height, double, char *target,
                                   size_t length) {
@@ -68,8 +70,19 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   best.dmPelsWidth = width;
   best.dmPelsHeight = height;
   best.dmDisplayOrientation = orientation;
-  if (ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
-      DISP_CHANGE_SUCCESSFUL)
+  // A newly attached MttVDD display often starts at 800x600 @ 30 Hz.
+  // Carrying that rate into a supported HD mode would cap even a fast GPU.
+  // Test 60 Hz only on that driver. Never retime the physical monitor.
+  if (now.dmDisplayFrequency < 50 && lrd_virtual_output(name)) {
+    DEVMODEW smooth = best;
+    smooth.dmDisplayFrequency = 60;
+    if (ChangeDisplaySettingsExW(device, &smooth, nullptr, CDS_TEST, nullptr) ==
+        DISP_CHANGE_SUCCESSFUL)
+      best = smooth;
+  }
+  if (best.dmDisplayFrequency == now.dmDisplayFrequency &&
+      ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
+          DISP_CHANGE_SUCCESSFUL)
     best = {};
   struct Candidate {
     double cost;
@@ -118,7 +131,8 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   }
   if (!best.dmSize)
     return -3;
-  if (best.dmPelsWidth != now.dmPelsWidth ||
+  if (best.dmDisplayFrequency != now.dmDisplayFrequency ||
+      best.dmPelsWidth != now.dmPelsWidth ||
       best.dmPelsHeight != now.dmPelsHeight ||
       best.dmDisplayOrientation != now.dmDisplayOrientation) {
     if (ChangeDisplaySettingsExW(device, &best, nullptr, CDS_FULLSCREEN,
