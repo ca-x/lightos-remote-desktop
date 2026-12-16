@@ -6,11 +6,14 @@ fn main() {
                 .file("native/viewport.m")
                 .file("native/permissions.m")
                 .file("native/input-source.m")
+                .file("native/clipboard.m")
                 .flag("-fobjc-arc")
                 .compile("lrd_viewport");
             println!("cargo:rerun-if-changed=native/viewport.m");
             println!("cargo:rerun-if-changed=native/permissions.m");
             println!("cargo:rerun-if-changed=native/input-source.m");
+            println!("cargo:rerun-if-changed=native/clipboard.m");
+            println!("cargo:rustc-link-lib=framework=ImageIO");
             println!("cargo:rustc-link-lib=framework=Carbon");
             println!("cargo:rustc-link-lib=framework=AppKit");
         }

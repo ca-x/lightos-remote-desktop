@@ -622,6 +622,11 @@ impl DesktopBackend for NativeBackend {
                 let mut board = arboard::Clipboard::new()?;
                 let image = match board.get_image() {
                     Ok(img) => img,
+                    #[cfg(target_os = "macos")]
+                    Err(arboard::Error::ContentNotAvailable) => {
+                        return Ok(super::macos::pasteboard_attachment());
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     Err(arboard::Error::ContentNotAvailable) => return Ok(None),
                     Err(e) => return Err(e.into()),
                 };

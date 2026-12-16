@@ -696,6 +696,27 @@ fn capture_allowed(session_id: i64, surface: NativeSurface) -> Result<bool> {
         && input_permission().granted())
 }
 
+pub(super) fn pasteboard_attachment() -> Option<Vec<u8>> {
+    use core_foundation_sys::data::{CFDataGetBytePtr, CFDataGetLength, CFDataRef};
+
+    unsafe extern "C" {
+        fn lrd_copy_pasteboard_attachment() -> CFDataRef;
+    }
+    // SAFETY: the bridge returns a retained, nonempty PNG of at most 8 MiB.
+    // Copy it before releasing the sole retained reference.
+    unsafe {
+        let png = lrd_copy_pasteboard_attachment();
+        if png.is_null() {
+            return None;
+        }
+        let bytes =
+            std::slice::from_raw_parts(CFDataGetBytePtr(png), CFDataGetLength(png) as usize);
+        let result = bytes.to_vec();
+        CFRelease(png.cast());
+        Some(result)
+    }
+}
+
 #[derive(Default)]
 struct AudioState {
     packets: VecDeque<Vec<u8>>,
