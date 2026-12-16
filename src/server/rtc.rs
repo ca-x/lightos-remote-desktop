@@ -22,6 +22,8 @@ pub(super) struct Events {
     pub input: input_channel::Sender,
 }
 
+pub(super) const NVENC_RECOVERY_MS: u32 = 220;
+
 pub(super) struct FrameTiming {
     pub captured: Instant,
     pub started: Instant,
@@ -130,21 +132,36 @@ impl Link {
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
     }
-    pub fn rate(&self, width: u32, height: u32, cap: u32, refine: bool) -> EncoderRate {
+    pub fn rate(
+        &self,
+        width: u32,
+        height: u32,
+        cap: u32,
+        refinement: Option<(EncoderBackend, u32)>,
+    ) -> EncoderRate {
         let base = media_codec::default_bitrate_for_fps(width, height, cap);
         let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
-        // Hardware rate control divides the target by its fixed codec clock.
-        // After >=95 ms without a new capture, spend at most two frame slots
-        // on detail. Only the existing bounded refinements get this allowance.
-        // Keep RTP pacing and the bandwidth estimate unchanged.
-        let slots = if refine && cap >= 30 && budget >= 1_000_000 {
-            2
-        } else {
-            1
+        // Only the two scheduled refinements can spend the preceding idle
+        // interval on detail. NVENC divides its target by the fixed clock.
+        // Keep the live frame budget and RTP pacer independent of this hint.
+        let bitrate_bps = match refinement {
+            Some((EncoderBackend::Vaapi, _)) if cap >= 30 && budget >= 1_000_000 => {
+                base.min(budget * 2)
+            }
+            #[cfg(windows)]
+            Some((EncoderBackend::Nvenc, idle_ms)) if cap >= 30 && budget >= 250_000 => {
+                let ceiling = if idle_ms == NVENC_RECOVERY_MS {
+                    base * 2
+                } else {
+                    base
+                };
+                ceiling.min(budget.saturating_mul(cap * idle_ms / 1000))
+            }
+            _ => base.min(budget),
         };
         EncoderRate {
             fps: cap,
-            bitrate_bps: base.min(budget * slots),
+            bitrate_bps,
         }
     }
     pub fn submit(

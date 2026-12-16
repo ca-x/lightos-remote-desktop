@@ -1278,7 +1278,9 @@ async fn stream_connection(
     let mut queue_samples = LatencySamples::default();
     let mut last_sample = None;
     let mut activity = scene::Activity::default();
-    let mut refine_deadline = None;
+    // Keep the scheduled idle interval, not the capture age, which can
+    // change on a liveness update or grow while the network is blocked.
+    let mut refine_deadline: Option<(Instant, u32)> = None;
     let mut refinements = 0;
     let mut encode_samples = LatencySamples::default();
     let mut capture_age_samples = LatencySamples::default();
@@ -1390,7 +1392,7 @@ async fn stream_connection(
                     let _ = timeout(STREAM_WRITE_TIMEOUT,writer.send(message)).await;
                     break;
                 }
-                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline), if ((!first_video_sent && !live) || state.codec_capabilities.initialized()) && (can_encode || state.backend.paused()) => {
+                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline.map(|(at,_)| at)), if ((!first_video_sent && !live) || state.codec_capabilities.initialized()) && (can_encode || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A cold hardware probe may take seconds. Send one current,
                     // privacy-checked JPEG without changing the negotiated codec.
@@ -1464,6 +1466,7 @@ async fn stream_connection(
                     // A silent liveness update can replace captured_at without
                     // publishing new pixels. Only watch notifications re-arm.
                     let refinement = matches!(changed,Ok(false)) && !refresh_requested;
+                    let idle_ms = refine_deadline.filter(|_| refinement).map(|(_,ms)| ms);
                     if matches!(changed,Ok(true)) || last_sample.is_none() {
                         let moving = last_sample.is_some_and(|t| captured_at.saturating_duration_since(t)<Duration::from_millis(200));
                         last_sample = Some(captured_at);
@@ -1475,13 +1478,15 @@ async fn stream_connection(
                         capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
                         activity.update(&frame,moving);
                         refinements = if h264 || live { activity.scene.refinements(moving) } else if moving && target.quality_percent < 100 { 1 } else { 0 };
-                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(95));
+                        refine_deadline = (refinements>0).then_some((encode_started+Duration::from_millis(95),95));
                     } else if refinement {
                         refinements -= 1;
-                        // The first 95 ms already established an idle screen. Leave
-                        // time for encoding, delivery and presentation within 300 ms.
-                        // New captures and the transport deadline still take priority.
-                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(80));
+                        // After severe bandwidth loss, let the final NVENC pass
+                        // use an idle interval. New captures still supersede it.
+                        let delay = if cfg!(windows) && selected_backend == Some(EncoderBackend::Nvenc)
+                            && rtc.as_ref().is_some_and(|link|link.live && link.budget < 3_000_000)
+                        { rtc::NVENC_RECOVERY_MS } else { 80 };
+                        refine_deadline = (refinements>0).then_some((encode_started+Duration::from_millis(u64::from(delay)),delay));
                     }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
                     // Hand the capture thread a hint only after negotiation. WGC
@@ -1533,7 +1538,11 @@ async fn stream_connection(
                                 codec = None;
                             }
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
-                            let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps,refinement && selected_backend == Some(EncoderBackend::Vaapi))} else {encoder_rate(width,height,encoder_fps,target)};
+                            let rate = if let Some(link) = rtc.as_ref().filter(|link|link.live) {
+                                link.rate(width, height, encoder_fps, selected_backend.zip(idle_ms))
+                            } else {
+                                encoder_rate(width, height, encoder_fps, target)
+                            };
                             if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
                             #[cfg(any(windows,target_os = "macos",target_os = "linux"))]
                             let encoded = if native_path && encoder.accepts_native() && let Some(pixels) = frame.native.clone() {
