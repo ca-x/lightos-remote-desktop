@@ -376,6 +376,21 @@ impl AppState {
     }
 }
 
+// Only version the two immutable viewer resources. The index, workers,
+// authorization responses and session data always go through the server.
+static VIEWER_REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    // Match manager/viewer.go independently of gzip metadata or compression level.
+    digest.update(include_str!("../web/dist/app.js").as_bytes());
+    digest.update([0]);
+    digest.update(include_str!("../web/dist/style.css").as_bytes());
+    format!("v={:x}", digest.finalize())
+});
+
+#[derive(Clone, Copy)]
+struct ViewerAsset;
+
 pub fn router(state: AppState) -> Router {
     let desktop = Router::new()
         .route(
@@ -500,11 +515,12 @@ fn asset(
     };
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
-    headers.insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+
     headers.insert(header::VARY, "Accept-Encoding".parse().unwrap());
     if compressed_response {
         headers.insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
     }
+    response.extensions_mut().insert(ViewerAsset);
     response
 }
 
@@ -518,7 +534,9 @@ async fn index(OriginalUri(uri): OriginalUri) -> Response {
             (header::CACHE_CONTROL, "no-store"),
         ],
         include_str!("../web/dist/index.html")
-            .replace("__LIGHTOS_VERSION__", env!("CARGO_PKG_VERSION")),
+            .replace("__LIGHTOS_VERSION__", env!("CARGO_PKG_VERSION"))
+            .replace("./app.js", &format!("./app.js?{}", *VIEWER_REVISION))
+            .replace("./style.css", &format!("./style.css?{}", *VIEWER_REVISION)),
     )
         .into_response()
 }
@@ -567,9 +585,20 @@ async fn authenticate(
 }
 
 async fn security_headers(request: Request<Body>, next: Next) -> Response {
+    let uri = request.uri();
+    let versioned_asset = matches!(uri.path().rsplit('/').next(), Some("app.js" | "style.css"))
+        && uri.query() == Some(VIEWER_REVISION.as_str());
     let mut response = next.run(request).await;
+    let cache = if versioned_asset
+        && response.status() == StatusCode::OK
+        && response.extensions().get::<ViewerAsset>().is_some()
+    {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
     for (name, value) in [
-        ("cache-control", "no-store"),
+        ("cache-control", cache),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "SAMEORIGIN"),
         ("referrer-policy", "no-referrer"),

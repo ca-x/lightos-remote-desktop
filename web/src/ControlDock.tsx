@@ -93,7 +93,7 @@ export function ControlDock({ active, ready, panel, systemKeyboard, windowsTrack
       <div className="dock-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard" inert={panel!=="keyboard"}>
         <button type="button" className="ime-prompt" hidden={!systemKeyboard || !ready} onPointerDown={event=>event.preventDefault()}
           onClick={()=>select("keyboard")}><Keyboard size={27} strokeWidth={1.5}/>{t("activateIME")}</button>
-        <div className="full-keyboard" hidden={systemKeyboard}><LightBook active={active && !systemKeyboard} ready={ready}/></div>
+        <div className="full-keyboard" hidden={systemKeyboard}><LightBook active={active && !systemKeyboard && panel==="keyboard"} ready={ready}/></div>
       </div>
       <div className="dock-panel dock-settings" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" inert={panel!=="settings" || !!editor} data-covered={!!editor}>
         {children}

@@ -43,7 +43,8 @@ export function createLightBookInput(options: Options) {
   const pad = options.root.querySelector?.<HTMLElement>("#lightbook-trackpad");
   if (!keyboard || !pad) return null;
   const lifecycle = new AbortController();
-  const keyButtons = Array.from(keyboard.querySelectorAll<HTMLButtonElement>("button"));
+  // Keep the delegated listener stable while inactive keyboard rows are unmounted.
+  const keyButtons = () => keyboard.querySelectorAll<HTMLButtonElement>("button");
   const keyTouches = new Map<number, { button: HTMLButtonElement; code: string; modifier: boolean; used: boolean; latched: boolean }>();
   const down = new Set<string>(), latched = new Set<string>();
   let caps = false;
@@ -56,7 +57,7 @@ export function createLightBookInput(options: Options) {
   }, options.root.querySelector?.<HTMLElement>("#trackpad-buttons"));
   const held = (code:string) => [...keyTouches.values()].some(key=>key.code===code);
   function visual() {
-    for (const button of keyButtons) {
+    for (const button of keyButtons()) {
       const code = button.dataset.lightbookKey;
       const pressed = code === "CapsLock" ? caps : !!code && down.has(code);
       button.classList.toggle("is-pressed", pressed);

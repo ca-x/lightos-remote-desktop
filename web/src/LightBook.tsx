@@ -63,6 +63,7 @@ export const LightBook = memo(function LightBook({ active, ready }: { active: bo
   </button>;
   return <section ref={deck} className="lightbook-deck" aria-label={t("lightbookKeyboard")}>
     <div id="lightbook-keys" className="lightbook-keys" role="group" aria-label={t("lightbookKeyboard")}>
+      {active && <>
       {rows.map((row,i) => <div className={`lightbook-key-row ${i===0 ? "lightbook-function-row" : ""}`} key={i}>{row.map(renderKey)}</div>)}
       <div className="lightbook-key-row lightbook-bottom-row">
         {[
@@ -71,6 +72,7 @@ export const LightBook = memo(function LightBook({ active, ready }: { active: bo
           key("ArrowLeft", "←"), key("ArrowUp", "↑"), key("ArrowDown", "↓"), key("ArrowRight", "→"),
         ].map(renderKey)}
       </div>
+      </>}
     </div>
   </section>;
 });
