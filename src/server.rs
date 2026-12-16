@@ -1222,8 +1222,12 @@ async fn stream_connection(
     let video_started = std::time::Instant::now();
     let mut frame_id = 0_u64;
     let mut first_video_sent = false;
+    let mut metric_stream = None;
     let mut counts = (Instant::now(), 0u32, 0u32);
     let mut native_buffer_count = 0u32;
+    let mut previous_capture = 0;
+    let mut capture_samples = LatencySamples::default();
+    let mut queue_samples = LatencySamples::default();
     let mut last_sample = None;
     let mut activity = scene::Activity::default();
     let mut refine_deadline = None;
@@ -1247,6 +1251,7 @@ async fn stream_connection(
                 applied_rate = None;
                 applied_jpeg_quality = None;
                 last_sample = None;
+                metric_stream = None;
                 video_bounds.transition = None;
                 activity = scene::Activity::default();
                 refine_deadline = None;
@@ -1294,6 +1299,21 @@ async fn stream_connection(
                 !pacing.borrow().waiting()
             };
             let hevc = live && rtc.as_ref().is_some_and(|link| link.hevc);
+            // Do not attribute the opening JPEG's cost to the negotiated
+            // encoder, or carry an old desktop's samples across an epoch.
+            let stream = (live, h264, hevc, selected_backend, current_epoch);
+            if metric_stream != Some(stream) {
+                metric_stream = Some(stream);
+                counts = (Instant::now(), 0, 0);
+                native_buffer_count = 0;
+                previous_capture = frames.borrow().as_ref().map_or(0, |f| f.capture_sequence);
+                capture_samples = LatencySamples::default();
+                queue_samples = LatencySamples::default();
+                encode_samples = LatencySamples::default();
+                capture_age_samples = LatencySamples::default();
+                capture_encode_samples = LatencySamples::default();
+                send_samples = LatencySamples::default();
+            }
             let frame_deadline = if live {
                 rtc.as_ref().map(|link| link.deadline)
             } else {
@@ -1397,6 +1417,10 @@ async fn stream_connection(
                         let moving = last_sample.is_some_and(|t| captured_at.saturating_duration_since(t)<Duration::from_millis(200));
                         last_sample = Some(captured_at);
                         counts.1 = counts.1.saturating_add(1);
+                        if let Some(elapsed) = frame.capture_duration {
+                            capture_samples.record(elapsed);
+                        }
+                        queue_samples.record(encode_started.saturating_duration_since(frame.published_at));
                         capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
                         activity.update(captured_at,source_size,&frame.pixels,moving);
                         refinements = if h264 || live { activity.scene.refinements(moving) } else if moving && target.quality_percent < 100 { 1 } else { 0 };
@@ -1699,8 +1723,14 @@ async fn stream_connection(
                                 }
                                 let flow = pacing.borrow();
                                 let elapsed=counts.0.elapsed().as_secs_f64().max(0.001);
+                                let capture = frames.borrow().as_ref().map_or(0, |f| f.capture_sequence);
+                                let captured = capture.checked_sub(previous_capture).unwrap_or(capture);
+                                previous_capture = capture;
                                 let message = Message::Text(json!({"type":"pong","id":id,"video_metrics":{
                                     "scene":activity.scene.label(),"fps_limit":flow.viewer_hz().min(state.config.fps),
+                                    "sample_ms":elapsed * 1000.0,
+                                    "capture_fps":(elapsed >= 0.25 && capture > 0).then(|| captured as f64 / elapsed),
+                                    "capture":capture_samples.summary(),"queue":queue_samples.summary(),
                                     "source_fps":f64::from(counts.1)/elapsed,"encode_fps":f64::from(counts.2)/elapsed,
                                     "native_buffer_fps":f64::from(native_buffer_count)/elapsed,
                                     "hardware":(h264||live) && selected_backend.is_some_and(|b| b.is_hardware()),
@@ -3366,38 +3396,58 @@ mod tests {
 
     #[tokio::test]
     async fn embedded_asset_selects_encoding_without_cache_mixups() {
-        let mut headers = HeaderMap::new();
-        let raw = asset(
-            &headers,
-            "raw",
-            b"compressed",
-            "text/javascript; charset=utf-8",
-        );
-        assert!(!raw.headers().contains_key(header::CONTENT_ENCODING));
-        assert_eq!(raw.headers()[header::VARY], "Accept-Encoding");
-        assert_eq!(raw.headers()[header::CACHE_CONTROL], "no-cache");
-        assert_eq!(
-            axum::body::to_bytes(raw.into_body(), 128)
-                .await
-                .unwrap()
-                .as_ref(),
-            b"raw"
-        );
-        headers.insert(header::ACCEPT_ENCODING, "gzip".parse().unwrap());
-        let compressed = asset(
-            &headers,
-            "raw",
-            b"compressed",
-            "text/javascript; charset=utf-8",
-        );
-        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
-        assert_eq!(
-            axum::body::to_bytes(compressed.into_body(), 128)
-                .await
-                .unwrap()
-                .as_ref(),
-            b"compressed"
-        );
+        // Cache policy belongs to security_headers, after routing and auth.
+        let viewer = mount_desktop(
+            Router::<()>::new().route(
+                "/app.js",
+                get(|headers: HeaderMap| async move {
+                    asset(
+                        &headers,
+                        include_str!("../web/dist/app.js"),
+                        include_bytes!("../web/dist/app.js.gz"),
+                        "text/javascript; charset=utf-8",
+                    )
+                }),
+            ),
+            "/native/test",
+        )
+        .layer(middleware::from_fn(security_headers));
+        for (suffix, cache) in [
+            (String::new(), "no-store"),
+            ("?v=stale".to_owned(), "no-store"),
+            (
+                format!("?{}", *VIEWER_REVISION),
+                "private, max-age=31536000, immutable",
+            ),
+        ] {
+            for encoding in ["identity", "gzip"] {
+                let response = viewer
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("/native/test/app.js{suffix}"))
+                            .header(header::ACCEPT_ENCODING, encoding)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+                assert_eq!(response.headers()[header::CACHE_CONTROL], cache);
+                let bytes: &[u8] = if encoding == "gzip" {
+                    assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+                    include_bytes!("../web/dist/app.js.gz")
+                } else {
+                    assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+                    include_bytes!("../web/dist/app.js")
+                };
+                let body = axum::body::to_bytes(response.into_body(), bytes.len())
+                    .await
+                    .unwrap();
+                assert!(body.as_ref() == bytes);
+            }
+        }
     }
 
     #[test]

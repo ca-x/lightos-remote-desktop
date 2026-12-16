@@ -6,6 +6,7 @@ use std::{
     fs::File,
     os::fd::{AsFd, FromRawFd},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
@@ -418,7 +419,7 @@ impl Reusable {
         }
         Ok(())
     }
-    pub fn capture(&mut self) -> Result<Pixels> {
+    pub fn capture(&mut self) -> Result<(Pixels, Duration)> {
         for _ in 0..3 {
             self.queue.dispatch_pending(&mut self.state)?;
             self.check_output()?;
@@ -461,12 +462,15 @@ impl Reusable {
                 continue;
             }
             let buffer = self.buffer.as_ref().unwrap();
-            return Pixels {
+            // Damage may take minutes. Count only work on the returned pixels.
+            let start = Instant::now();
+            let pixels = Pixels {
                 width: buffer.width,
                 height: buffer.height,
                 data: buffer.pixels(),
             }
-            .oriented(self.state.transform);
+            .oriented(self.state.transform)?;
+            return Ok((pixels, start.elapsed()));
         }
         bail!("capture buffer constraints did not settle")
     }

@@ -842,12 +842,15 @@ impl Shared {
         self.frames.send_if_modified(|slot| {
             let mut frame = Frame::new(u32::from(rect.width), u32::from(rect.height), pixels);
             frame.cursor_embedded = embedded;
+            frame.capture_sequence = slot
+                .as_ref()
+                .map_or(0, |previous| previous.capture_sequence);
             *slot = Some(Arc::new(frame));
             false
         });
         true
     }
-    fn publish(&self, rect: Rect, pixels: Arc<[u8]>, embedded: bool) -> bool {
+    fn publish(&self, rect: Rect, pixels: Arc<[u8]>, embedded: bool, elapsed: Duration) -> bool {
         let mut current_rect = self.rect.lock().unwrap_or_else(|e| e.into_inner());
         if self.stopped.load(Ordering::Acquire) {
             return false;
@@ -861,9 +864,10 @@ impl Shared {
         });
         let mut frame = Frame::new(u32::from(rect.width), u32::from(rect.height), pixels);
         frame.cursor_embedded = embedded;
-        let frame = Arc::new(frame);
+        frame.capture_duration = Some(elapsed);
         self.frames.send_if_modified(|slot| {
-            *slot = Some(frame);
+            frame.mark_published(slot.as_deref());
+            *slot = Some(Arc::new(frame));
             changed
         });
         true
@@ -1334,6 +1338,7 @@ fn run_capture(
             }
             Err(error) => return Err(error),
         };
+        let capture_duration = started.elapsed();
         let next_cursor = if cursor_supported {
             match cursor::read(&connection, rect, previous_cursor.as_deref()) {
                 Ok(cursor) => Some(Arc::new(cursor)),
@@ -1352,7 +1357,7 @@ fn run_capture(
             shared.cursors.send_replace(next_cursor.clone());
         }
         if !if acquired {
-            shared.publish(rect, pixels, false)
+            shared.publish(rect, pixels, false, capture_duration)
         } else {
             shared.refresh(rect, pixels, false)
         } {
@@ -2382,9 +2387,9 @@ mod tests {
             width: 2,
             height: 1,
         };
-        assert!(shared.publish(small, vec![255u8; 8].into(), false));
+        assert!(shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO));
         receiver.mark_unchanged();
-        assert!(shared.publish(small, vec![255u8; 8].into(), false));
+        assert!(shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO));
         assert!(!receiver.has_changed().unwrap());
         let current = receiver.borrow().as_ref().unwrap().pixels.clone();
         assert!(shared.refresh(small, current.clone(), false));
@@ -2399,11 +2404,11 @@ mod tests {
             width: 3,
             height: 1,
         };
-        assert!(shared.publish(large, vec![255u8; 12].into(), false));
+        assert!(shared.publish(large, vec![255u8; 12].into(), false, Duration::ZERO));
         assert!(receiver.has_changed().unwrap());
         assert_eq!(receiver.borrow().as_ref().unwrap().width, 3);
         shared.finish();
-        assert!(!shared.publish(small, vec![0u8; 8].into(), false));
+        assert!(!shared.publish(small, vec![0u8; 8].into(), false, Duration::ZERO));
         assert!(!shared.refresh(small, current, false));
         assert!(receiver.borrow().is_none());
     }

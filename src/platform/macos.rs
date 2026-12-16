@@ -565,6 +565,7 @@ fn copy_frame(
             return Ok(());
         }
         frame.native = Some(buffer);
+        frame.capture_duration = captured_at.map(|time| time.elapsed());
         frame.captured_at = captured_at.unwrap_or(frame.captured_at);
         frame.cursor_embedded = false;
         state.frame = Some(frame);

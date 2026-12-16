@@ -770,6 +770,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         if !session_active()? {
             return Ok(());
         }
+        let started = std::time::Instant::now();
         let width = frame.width();
         let height = frame.height();
         if frame.color_format() != ColorFormat::Rgba8 {
@@ -797,6 +798,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             let pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
             Frame::new(width, height, pixels.into())
         };
+        frame.capture_duration = Some(started.elapsed());
         frame.texture_demand = Some(self.texture_demand.clone());
         frame.cursor_embedded = false;
         match self.frames.try_send(Ok(frame)) {

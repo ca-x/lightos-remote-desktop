@@ -280,6 +280,7 @@ impl Shared {
                 frame.pixels = previous.pixels.clone();
                 frame.jpeg = previous.jpeg.clone();
             }
+            frame.mark_published(latest.as_deref());
             *latest = Some(Arc::new(frame));
             changed
         });

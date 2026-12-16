@@ -13,7 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as sync_mpsc,
     },
@@ -905,13 +905,14 @@ impl CaptureSource {
     fn reusable(&self) -> bool {
         matches!(self, Self::Reusable(_))
     }
-    fn capture(&mut self, target: &CaptureTarget) -> Result<capture::Pixels> {
+    fn capture(&mut self, target: &CaptureTarget) -> Result<(capture::Pixels, Duration)> {
         let Self::Screenshot(connection) = self else {
             if let Self::Reusable(capture) = self {
                 return capture.capture();
             }
             unreachable!()
         };
+        let start = Instant::now();
         let image = if let Some(name) = &target.output {
             let output = connection
                 .get_all_outputs()
@@ -925,11 +926,12 @@ impl CaptureSource {
             connection.screenshot_all(false)?
         };
         let image = image.into_rgba8();
-        Ok(capture::Pixels {
+        let pixels = capture::Pixels {
             width: image.width(),
             height: image.height(),
             data: image.into_raw().into(),
-        })
+        };
+        Ok((pixels, start.elapsed()))
     }
 }
 
@@ -1007,7 +1009,7 @@ fn run_capture(
         // capture, including when the cursor observer is reconnecting.
         let cursor_embedded = false;
         let captured = current.source.capture(target);
-        let image = match captured {
+        let (image, capture_duration) = match captured {
             Ok(image) => {
                 capture_failures = 0;
                 image
@@ -1046,14 +1048,10 @@ fn run_capture(
             previous_pixels = image.data;
             previous_dimensions = dimensions;
         }
-        let frame = Arc::new(Frame {
-            width: dimensions.0,
-            height: dimensions.1,
-            jpeg: OnceLock::new(),
-            pixels: previous_pixels.clone(),
-            captured_at,
-            cursor_embedded,
-        });
+        let mut frame = Frame::new(dimensions.0, dimensions.1, previous_pixels.clone());
+        frame.captured_at = captured_at;
+        frame.capture_duration = Some(capture_duration);
+        frame.cursor_embedded = cursor_embedded;
         publish_frame(shared, frame, changed);
         // A persistent capture can legitimately wait for damage while idle.
         // Socket/input workers and the compositor still establish liveness;
@@ -1070,12 +1068,13 @@ fn run_capture(
     Ok(())
 }
 
-fn publish_frame(shared: &Shared, frame: Arc<Frame>, changed: bool) {
+fn publish_frame(shared: &Shared, mut frame: Frame, changed: bool) {
     shared.frames.send_if_modified(|latest| {
         if shared.stopped.load(Ordering::Acquire) {
             return false;
         }
-        *latest = Some(frame);
+        frame.mark_published(latest.as_deref());
+        *latest = Some(Arc::new(frame));
         changed
     });
 }
@@ -1498,14 +1497,8 @@ mod tests {
 
     #[test]
     fn jpeg_is_lazy_cached_and_decodable() {
-        let frame = Frame {
-            width: 640,
-            height: 360,
-            pixels: vec![127; 640 * 360 * 4].into(),
-            jpeg: OnceLock::new(),
-            captured_at: Instant::now(),
-            cursor_embedded: true,
-        };
+        let mut frame = Frame::new(640, 360, vec![127; 640 * 360 * 4].into());
+        frame.cursor_embedded = true;
         assert!(frame.jpeg.get().is_none());
         let jpeg = frame.jpeg(75).unwrap();
         assert!(Arc::ptr_eq(&jpeg, &frame.jpeg(75).unwrap()));
@@ -1518,14 +1511,8 @@ mod tests {
     #[test]
     fn unchanged_frame_refreshes_health_without_waking_video_subscribers() {
         let backend = backend_with_frame(Some(Instant::now() - Duration::from_secs(10)));
-        let frame = Arc::new(Frame {
-            width: 1,
-            height: 1,
-            jpeg: OnceLock::new(),
-            pixels: Arc::from([]),
-            captured_at: Instant::now(),
-            cursor_embedded: true,
-        });
+        let mut frame = Frame::new(1, 1, Arc::from([]));
+        frame.cursor_embedded = true;
         publish_frame(&backend.shared, frame, false);
         assert!(!backend.frames.has_changed().unwrap());
         assert!(backend.frame_is_fresh(Duration::from_secs(1)));
@@ -1533,14 +1520,10 @@ mod tests {
 
     fn backend_with_frame(captured_at: Option<Instant>) -> Backend {
         let frame = captured_at.map(|captured_at| {
-            Arc::new(Frame {
-                width: 1,
-                height: 1,
-                jpeg: OnceLock::new(),
-                pixels: Arc::from([]),
-                captured_at,
-                cursor_embedded: true,
-            })
+            let mut frame = Frame::new(1, 1, Arc::from([]));
+            frame.captured_at = captured_at;
+            frame.cursor_embedded = true;
+            Arc::new(frame)
         });
         let (sender, frames) = watch::channel(frame);
         let (input, _) = mpsc::channel(1);

@@ -244,6 +244,7 @@ async fn h264_reconfigures_and_decodes_after_static_scale_change() {
         .send(json!({"type":"video","codec":"h264","backend":"software","request_id":1}))
         .await;
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
+    let mut backend = None;
     for size in [(640, 400), (1280, 800)] {
         if size == (1280, 800) {
             connection
@@ -261,7 +262,12 @@ async fn h264_reconfigures_and_decodes_after_static_scale_change() {
                         && value["height"] == size.1
                     {
                         assert_eq!(value["request_id"], 1);
-                        assert_eq!(value["backend"], "openh264");
+                        // A legacy software setting still prefers a verified hardware
+                        // encoder. A scale change alone must not switch encoders.
+                        let current: EncoderBackend =
+                            serde_json::from_value(value["backend"].clone()).unwrap();
+                        assert!(current.is_hardware() || current == EncoderBackend::OpenH264);
+                        assert_eq!(*backend.get_or_insert(current), current);
                         decoder = openh264::decoder::Decoder::new().unwrap();
                         configured = true;
                     }

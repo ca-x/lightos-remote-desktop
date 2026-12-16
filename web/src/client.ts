@@ -157,7 +157,6 @@ export function createClient(options: ClientOptions = {}) {
           const videoHeight = "displayHeight" in video ? video.displayHeight : video.videoHeight;
           if (!validDimensions(videoWidth, videoHeight)) throw Error("Invalid RTC frame");
           if (!current.playing) {
-            renderSamples.length = 0;
             if(!avcOnly || codec==="H.265")rtcFailure="";
             closeVideo();
             pendingFrame = null;
@@ -684,6 +683,40 @@ export function createClient(options: ClientOptions = {}) {
   const frameCursorModes = new Map<number, boolean>();
   const rttSamples: number[] = [];
   const renderSamples: number[] = [];
+  const decodeSamples: number[] = [];
+  const refreshSamples: number[] = [];
+  let refreshFrame: number | null = null;
+  let lastDraw = 0;
+  let refreshedFrames = 0;
+  let decodedFrames = 0;
+  let displayedFormat = "";
+
+  function resetDisplaySamples() {
+    if (refreshFrame !== null) cancelAnimationFrame(refreshFrame);
+    refreshFrame = null;
+    renderSamples.length = decodeSamples.length = refreshSamples.length = 0;
+    renderedFrames = refreshedFrames = decodedFrames = 0;
+    metricsStarted = performance.now();
+  }
+
+  function recordDuration(samples: number[], elapsed: number) {
+    samples.push(Math.max(0, elapsed));
+    if (samples.length > 120) samples.shift();
+  }
+
+  function p95ms(samples: number[]) {
+    if (!samples.length) return "--";
+    return [...samples].sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1].toFixed(1);
+  }
+
+  // Count only the newest draw per visible browser refresh opportunity.
+  // rAF measures scheduling, not GPU completion or physical scan-out.
+  function onRefresh() {
+    refreshFrame = null;
+    if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || switchingDesktop) return;
+    refreshedFrames++;
+    recordDuration(refreshSamples, performance.now() - lastDraw);
+  }
   let hostMetrics = "", sampledStream = "", displayedStream = "";
   let connectionDetails = "";
   let rtcFailure = "";
@@ -725,7 +758,8 @@ export function createClient(options: ClientOptions = {}) {
     if (lockScreenEpoch === null) preview.frame();
   }
 
-  function recordFrame(codec: string, started?: number, id?: number | null, rtc = false) {
+  function recordFrame(codec: string, drawStart: number, id?: number | null, rtc = false, decodeStart?: number) {
+    const drawn = performance.now();
     // Show this session's first image even while its mode is changing.
     presentFrame();
     if (pendingSurface && sourceWidth === pendingSurface.width && sourceHeight === pendingSurface.height) {
@@ -742,15 +776,20 @@ export function createClient(options: ClientOptions = {}) {
     // the telemetry together with the pixels, never on negotiation alone.
     const stream = (rtc ? "webrtc/" : "websocket/") +
       (codec === "JPEG" || codec === "PNG" ? "turbojpeg" : activeBackend ?? "");
-    if (displayedStream !== stream) {
+    const format = codec + "/" + canvas.width + "x" + canvas.height;
+    if (displayedStream !== stream || displayedFormat !== format) {
+      if (displayedStream) resetDisplaySamples();
       displayedStream = stream;
+      displayedFormat = format;
       connectionDetails = "";
-      renderSamples.length = 0;
     }
-    if (!document.hidden) renderedFrames += 1;
-    if (started !== undefined) {
-      renderSamples.push(Math.max(0, performance.now() - started));
-      if (renderSamples.length > 120) renderSamples.shift();
+    if (!document.hidden) {
+      renderedFrames++;
+      if (!rtc) decodedFrames++;
+      if (decodeStart !== undefined) recordDuration(decodeSamples, drawStart - decodeStart);
+      recordDuration(renderSamples, drawn - drawStart);
+      lastDraw = drawn;
+      if (refreshFrame === null) refreshFrame = requestAnimationFrame(onRefresh);
     }
     const socketVideo = !rtc && codec === "H.264";
     // The initial socket stream may have used a different codec and backend.
@@ -809,10 +848,9 @@ export function createClient(options: ClientOptions = {}) {
     pendingPing = null;
     latestRtt = null;
     rttSamples.length = 0;
-    renderSamples.length = 0;
+    resetDisplaySamples();
     pipelineMetrics = {};
-    displayedStream = sampledStream = hostMetrics = connectionDetails = rtcFailure = "";
-    renderedFrames = 0;
+    displayedStream = displayedFormat = sampledStream = hostMetrics = connectionDetails = rtcFailure = "";
     setText("performance", "-- FPS · RTT -- ms");
     setText("video-details", "等待画面");
   }
@@ -829,15 +867,18 @@ export function createClient(options: ClientOptions = {}) {
       resetSession();
       return;
     }
-    const fps = renderedFrames * 1000 / Math.max(1, now - metricsStarted);
+    const elapsed = now - metricsStarted;
+    const fps = elapsed >= 250 ? renderedFrames * 1000 / elapsed : 0;
+    const rate = (count: number) => elapsed >= 250 && !document.hidden ? (count * 1000 / elapsed).toFixed(1) : "--";
+    const rendered = rate(renderedFrames);
+    const decoded = rate(decodedFrames);
+    const refreshed = rate(refreshedFrames);
     if (now - lastCadence >= 15000 && (fps >= 5 || lastCadence === -Infinity)) sampleDisplayCadence();
-    renderedFrames = 0;
+    renderedFrames = refreshedFrames = decodedFrames = 0;
     metricsStarted = now;
     const sorted = [...rttSamples].sort((first, second) => first - second);
     const p95 = sorted.length ? Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1]) : "--";
     const rtt = latestRtt === null ? "--" : Math.round(latestRtt);
-    const sortedRender = [...renderSamples].sort((first, second) => first - second);
-    const renderP95 = sortedRender.length ? sortedRender[Math.ceil(sortedRender.length * 0.95) - 1].toFixed(1) : "--";
     const matches = displayedStream !== "" && sampledStream === displayedStream;
     const playingRTC = displayedStream.startsWith("webrtc/") && peer?.playing;
     const serverP95 = (stage: string) => {
@@ -857,13 +898,16 @@ export function createClient(options: ClientOptions = {}) {
       matches ? hostMetrics : "",
       translate("Desktop pixels") + " " + sourceWidth + " × " + sourceHeight + " · " +
         translate("Display area") + " " + width + " × " + height + " · DPR " + (window.devicePixelRatio || 1).toFixed(2),
-      translate("Drawn") + " " + fps.toFixed(1) + " FPS",
+      (playingRTC ? "" : translate("Decoded") + " " + decoded + " · ") +
+        translate("Drawn") + " " + rendered + " · " + translate("Visible refresh") + " " + refreshed + " FPS",
       margins ? translate("Display aspect mismatch, showing the full desktop") : "",
       limited ? translate("Source below display pixel density") : "",
       scaled ? translate("Video smaller than source") : "",
-      `采集到编码前 P95 ${serverP95("capture_age")} ms · ${translate("Encode")} P95 ${serverP95("encode")} ms`,
-      playingRTC ? "绘制 P95 "+renderP95+" ms" :
-        `${translate("Socket send")} P95 ${serverP95("send")} ms · ACK P95 ${serverP95("ack")} ms · ${translate("Decode / draw")} P95 ${renderP95} ms`,
+      translate("Capture work") + " P95 " + serverP95("capture") + " ms · " +
+        translate("Queue") + " P95 " + serverP95("queue") + " ms · " + translate("Encode") + " P95 " + serverP95("encode") + " ms",
+      playingRTC ? "" : translate("Socket send") + " P95 " + serverP95("send") + " ms · ACK P95 " + serverP95("ack") +
+        " ms · " + translate("Decode wait") + " P95 " + p95ms(decodeSamples) + " ms",
+      translate("Drawn") + " P95 " + p95ms(renderSamples) + " ms · " + translate("Next refresh") + " P95 " + p95ms(refreshSamples) + " ms",
     ];
     if (playingRTC && peer?.metrics) {
       details.push(peer.metrics, peer.receiverStats.details, "输入 · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
@@ -1644,7 +1688,9 @@ export function createClient(options: ClientOptions = {}) {
         pipelineMetrics = value.video_metrics;
         const m=value.video_metrics;
         sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
-        hostMetrics=typeof m.encode_fps==="number" && typeof m.source_fps==="number" ? "采样 "+m.source_fps.toFixed(1)+" · 编码 "+m.encode_fps.toFixed(1)+" FPS"+
+        hostMetrics=(m.sample_ms === undefined || m.sample_ms >= 250) && typeof m.encode_fps==="number" && typeof m.source_fps==="number" ?
+          (typeof m.capture_fps==="number" ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" · " : "")+
+          translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS"+
           (m.hardware===true?" · 硬编":" · 软编")+
           (Number.isInteger(m.fps_limit)?" · 上限 "+m.fps_limit+" FPS":"")+
           (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · 估算 "+Math.round(m.budget/1000)+" kbps":"") : "";
@@ -1694,6 +1740,7 @@ export function createClient(options: ClientOptions = {}) {
         const started = performance.now();
         try {
           bitmap = await createImageBitmap(new Blob([frame.data], { type: "image/jpeg" }));
+          const decoded = performance.now();
           const opening = waitingForFrame && frame.openingEpoch === openingEpoch && !peer?.playing;
           if (frame.generation === generation && (frame.videoToken === videoToken || opening) &&
               ready && wanted && !desktopPaused && !switchingDesktop && !destroyed) {
@@ -1704,7 +1751,7 @@ export function createClient(options: ClientOptions = {}) {
             }
             resizeCanvas(bitmap.width, bitmap.height, frame.id);
             drawing?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            recordFrame("JPEG", started, frame.id);
+            recordFrame("JPEG", decoded, frame.id, false, started);
           }
         } catch {
           if (frame.generation === generation && ready) message("Could not decode a desktop JPEG frame.");
@@ -1726,10 +1773,11 @@ export function createClient(options: ClientOptions = {}) {
       const update = parseDesktopUpdate(data);
       if (update.width !== canvas.width || update.height !== canvas.height) throw Error("Desktop update does not match the canvas");
       const tiles = await decodeDesktopTiles(update.tiles);
+      const decoded = performance.now();
       try {
         if (!active()) return;
         for (const tile of tiles) drawing?.drawImage(tile.image, tile.x, tile.y);
-        recordFrame("PNG", started, id);
+        recordFrame("PNG", decoded, id, false, started);
       } finally { for (const tile of tiles) tile.image.close(); }
     }).catch(() => {
       if (!active()) return;
@@ -1926,6 +1974,7 @@ export function createClient(options: ClientOptions = {}) {
       if (!config) { fallbackVideo(`Unsupported H264 profile ${value.codec} at ${value.width}×${value.height}`); return; }
       const decoder = await createDesktopDecoder(config, {
         output(frame) {
+          const decoded = performance.now();
           try {
             if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) return;
             cancelTimer(videoTimer);
@@ -1934,7 +1983,7 @@ export function createClient(options: ClientOptions = {}) {
             if(cursorFreeFrame(videoFrameIds.get(frame.timestamp))) {
               resizeCanvas(frame.displayWidth, frame.displayHeight, videoFrameIds.get(frame.timestamp));
               drawing?.drawImage(frame, 0, 0, canvas.width, canvas.height);
-              recordFrame("H.264", videoDecodeStarted.get(frame.timestamp), videoFrameIds.get(frame.timestamp));
+              recordFrame("H.264", decoded, videoFrameIds.get(frame.timestamp), false, videoDecodeStarted.get(frame.timestamp));
             }
             videoDecodeStarted.delete(frame.timestamp);
             const id = videoFrameIds.get(frame.timestamp);
@@ -2663,6 +2712,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!event.relatedTarget && event.pointerType !== "touch") { pointerInsideDesktop = false;release();unlockKeyboard(); }
   });
   listen(document, "visibilitychange", () => {
+    resetDisplaySamples();
     if (document.hidden) {
       composing = false; clipboard.localFocusLeft(); release(); stopAudio(); unlockKeyboard();
       closeVideo(); waitingForBackend = true;

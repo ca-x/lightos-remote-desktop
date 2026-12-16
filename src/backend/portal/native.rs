@@ -1187,13 +1187,16 @@ pub(crate) fn capture_pipewire(
             let Ok(stride) = usize::try_from(stride) else {
                 return;
             };
-            if let Ok(frame) = converter.convert(
+            let started = std::time::Instant::now();
+            if let Ok(mut frame) = converter.convert(
                 bytes,
                 (offset, length, stride),
                 (size.width, size.height),
                 pixel_format,
             ) {
+                frame.capture_duration = Some(started.elapsed());
                 video_frames.send_if_modified(|current| {
+                    frame.mark_published(current.as_deref());
                     let changed = current.as_ref().is_none_or(|old| {
                         old.width != frame.width
                             || old.height != frame.height

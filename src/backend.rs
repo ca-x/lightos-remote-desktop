@@ -316,6 +316,11 @@ pub struct Frame {
     pub(crate) jpeg: OnceLock<(u8, Arc<[u8]>)>,
     pub pixels: Arc<[u8]>,
     pub captured_at: Instant,
+    // Count acquisition at the source, including frames the latest-only
+    // mailbox replaces before encoding. A liveness-only refresh isn't one.
+    pub(crate) capture_sequence: u64,
+    pub(crate) capture_duration: Option<Duration>,
+    pub(crate) published_at: Instant,
     pub cursor_embedded: bool,
     #[cfg(any(windows, target_os = "macos"))]
     pub native: Option<media_codec::NativePixelBuffer>,
@@ -326,13 +331,23 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub(crate) fn mark_published(&mut self, previous: Option<&Frame>) {
+        self.capture_sequence =
+            previous.map_or(1, |frame| frame.capture_sequence.saturating_add(1));
+        self.published_at = Instant::now();
+    }
+
     pub fn new(width: u32, height: u32, pixels: Arc<[u8]>) -> Self {
+        let now = Instant::now();
         Self {
             width,
             height,
             pixels,
             jpeg: OnceLock::new(),
-            captured_at: Instant::now(),
+            captured_at: now,
+            capture_sequence: 0,
+            capture_duration: None,
+            published_at: now,
             cursor_embedded: false,
             #[cfg(any(windows, target_os = "macos"))]
             native: None,
@@ -345,14 +360,11 @@ impl Frame {
 
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn test_frame(width: u32, height: u32) -> Self {
-        Self {
+        Self::new(
             width,
             height,
-            jpeg: OnceLock::new(),
-            pixels: [24, 64, 128, 255].repeat((width * height) as usize).into(),
-            captured_at: Instant::now(),
-            cursor_embedded: false,
-        }
+            [24, 64, 128, 255].repeat((width * height) as usize).into(),
+        )
     }
 
     pub fn jpeg(&self, quality: u8) -> Result<Arc<[u8]>> {
