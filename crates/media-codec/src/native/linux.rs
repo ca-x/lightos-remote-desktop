@@ -22,6 +22,16 @@ pub(super) fn open(
         backend == EncoderBackend::Vaapi,
         "Linux AMD and Intel GPUs use VA-API"
     );
+    // Match the quality-first budget (0.045 bits/pixel/frame). Use the
+    // opening rate only: later feedback updates VA-API in place and must
+    // never restart the stream just to cross this threshold.
+    let pixel_rate =
+        u64::from(settings.width) * u64::from(settings.height) * u64::from(settings.fps);
+    let max_qp = if u64::from(bitrate) * 1000 >= pixel_rate * 45 {
+        43
+    } else {
+        44
+    };
     let mut encoder = encode::Encoder::new(encode::Config {
         codec: if hevc { Codec::H265 } else { Codec::H264 },
         width: settings.width,
@@ -36,7 +46,7 @@ pub(super) fn open(
         },
         // VA-API starts rate control at the midpoint of these bounds. Avoid
         // a coarse first frame after a bitrate change, especially on text.
-        qp: 16..=44,
+        qp: 16..=max_qp,
         color: Color::BT709,
     })?;
     Ok(Box::new(move |pixels, bps, key| {
