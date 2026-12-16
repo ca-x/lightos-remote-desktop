@@ -103,6 +103,7 @@ export function createClient(options: ClientOptions = {}) {
   let retries = 0;
   let waitingForFrame = true;
   let retainedFrame = false;
+  let firstFit: { width: number; height: number; deadline: number; timer: Timer | null } | null = null;
   let interruption = 0;
   let failures = 0;
   let retryAt = 0;
@@ -158,7 +159,6 @@ export function createClient(options: ClientOptions = {}) {
           if (validDimensions(width, height)) frameSourceSizes.set(0, {width, height});
           resizeCanvas(video.videoWidth,video.videoHeight,0);
           drawing?.drawImage(video,0,0,canvas.width,canvas.height);
-          canvas.hidden = false;
           cursor.present(embedded);
           recordFrame("WebRTC · " + codec);
         },
@@ -658,7 +658,14 @@ export function createClient(options: ClientOptions = {}) {
     return false;
   }
 
-  function recordFrame(codec: string, started?: number, id?: number | null) {
+  function cancelFirstFit() {
+    if (firstFit) cancelTimer(firstFit.timer);
+    firstFit = null;
+  }
+
+  function presentFrame() {
+    cancelFirstFit();
+    canvas.hidden = false;
     retainedFrame = lockScreenEpoch === null;
     if (waitingForFrame) {
       waitingForFrame = false;
@@ -667,6 +674,16 @@ export function createClient(options: ClientOptions = {}) {
       updateControls();
     }
     if (lockScreenEpoch === null) preview.frame();
+  }
+
+  function recordFrame(codec: string, started?: number, id?: number | null) {
+    // A JPEG or keyframe from before the resize can already be in flight.
+    // Decode and acknowledge it normally, but keep the loader until the
+    // first new capture. A static or unsupported display must still open.
+    const fit = firstFit;
+    if (fit && sourceWidth === fit.width && sourceHeight === fit.height && performance.now() < fit.deadline) {
+      fit.timer ??= setTimeout(presentFrame, fit.deadline - performance.now());
+    } else presentFrame();
     if (typeof id === "number") {
       const embedded = frameCursorModes.get(id);
       if (typeof embedded === "boolean") cursor.present(embedded);
@@ -949,6 +966,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    cancelFirstFit();
     // Keep the last presented image on transient loss only. Clear it on
     // sign-out, ownership changes, switching desktops or a locked screen.
     retainedFrame = retainedFrame && wanted && !switchingDesktop && lockScreenEpoch === null && !desktopPaused;
@@ -1432,6 +1450,7 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        cancelFirstFit();
         retainedFrame = false;
         releasePeer();
         stopAudio(false);
@@ -1514,7 +1533,6 @@ export function createClient(options: ClientOptions = {}) {
             }
             resizeCanvas(bitmap.width, bitmap.height, frame.id);
             drawing?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            canvas.hidden = false;
             recordFrame("JPEG", started, frame.id);
           }
         } catch {
@@ -1540,7 +1558,6 @@ export function createClient(options: ClientOptions = {}) {
       try {
         if (!active()) return;
         for (const tile of tiles) drawing?.drawImage(tile.image, tile.x, tile.y);
-        canvas.hidden = false;
         recordFrame("PNG", started, id);
       } finally { for (const tile of tiles) tile.image.close(); }
     }).catch(() => {
@@ -1727,7 +1744,6 @@ export function createClient(options: ClientOptions = {}) {
             if(cursorFreeFrame(videoFrameIds.get(frame.timestamp))) {
               resizeCanvas(frame.displayWidth, frame.displayHeight, videoFrameIds.get(frame.timestamp));
               drawing?.drawImage(frame, 0, 0, canvas.width, canvas.height);
-              canvas.hidden = false;
               recordFrame("H.264", videoDecodeStarted.get(frame.timestamp), videoFrameIds.get(frame.timestamp));
             }
             videoDecodeStarted.delete(frame.timestamp);
@@ -2667,6 +2683,10 @@ export function createClient(options: ClientOptions = {}) {
     }
     if (!initial) release();
     if (requestSize(width, height, scaled ? scale : undefined)) {
+      if (initial && bounds && waitingForFrame && !retainedFrame &&
+          Math.abs(sourceWidth * height / (sourceHeight * width) - 1) > 0.1) {
+        firstFit = { width: sourceWidth, height: sourceHeight, deadline: performance.now() + 500, timer: null };
+      }
       lastDockFrame = dockFrame;
       lastAutoResolution = resolution;
       lastRequestedSize = size;
