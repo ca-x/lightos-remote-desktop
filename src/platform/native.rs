@@ -1220,6 +1220,20 @@ fn discard_input(command: InputCommand) {
         let _ = done.send(());
     }
 }
+// Input is consumed on the native event thread. Register the receiver's
+// waker before parking so an arrival between poll_recv and park cannot be lost.
+struct InputWake(std::thread::Thread);
+
+impl std::task::Wake for InputWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
 fn run_input(
     platform: &dyn NativePlatform,
     key: &str,
@@ -1233,6 +1247,8 @@ fn run_input(
         .send(Ok(()))
         .map_err(|_| anyhow::anyhow!("native startup cancelled"))?;
     let mut held = Held::default();
+    let wake = std::task::Waker::from(Arc::new(InputWake(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&wake);
     let mut input_epoch = None;
     let result = (|| -> Result<()> {
         while keep_running(shared, cancelled) {
@@ -1254,13 +1270,18 @@ fn run_input(
                 std::thread::park_timeout(Duration::from_millis(10));
                 continue;
             }
-            let command = match input.try_recv() {
-                Ok(command) => command,
-                Err(mpsc::error::TryRecvError::Empty) => {
-                    std::thread::park_timeout(Duration::from_millis(5));
+            let command = match input.poll_recv(&mut context) {
+                std::task::Poll::Ready(Some(command)) => command,
+                std::task::Poll::Ready(None) => break,
+                std::task::Poll::Pending => {
+                    // Keep checking for a changed session even without input.
+                    // Preserve the tighter release deadline while keys are held.
+                    let idle = held.keys.is_empty()
+                        && held.buttons.is_empty()
+                        && surface == Some(NativeSurface::Desktop);
+                    std::thread::park_timeout(Duration::from_millis(if idle { 20 } else { 5 }));
                     continue;
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => break,
             };
             let locked = surface == Some(NativeSurface::LockScreen);
             if let InputCommand::ReleaseSync { done } = command {
