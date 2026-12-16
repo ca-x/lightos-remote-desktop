@@ -27,6 +27,7 @@ pub(super) struct Link {
     pub live: bool,
     pub hevc: bool,
     pub refresh: bool,
+    last_repair: Option<Instant>,
     pub writable: bool,
     pub deadline: Instant,
     pub budget: u64,
@@ -88,6 +89,7 @@ impl Link {
             live: false,
             hevc: false,
             refresh: true,
+            last_repair: None,
             writable: false,
             deadline: Instant::now(),
             budget: 4_000_000,
@@ -98,6 +100,22 @@ impl Link {
             audio,
             task,
         }
+    }
+    // Receiver stats are a backup for a late PLI, never an unlimited IDR
+    // trigger. A genuine RTCP request always has priority over this hint.
+    pub fn request_repair(&mut self, from_rtcp: bool) -> bool {
+        if !self.live
+            || (!from_rtcp
+                && (self.refresh
+                    || self
+                        .last_repair
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(950))))
+        {
+            return false;
+        }
+        self.last_repair = Some(Instant::now());
+        self.refresh = true;
+        true
     }
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
@@ -299,7 +317,7 @@ impl Transport {
             answer=answer.replace("a=end-of-candidates",&format!("a=candidate:2 1 udp 2113929215 127.0.0.1 {port} typ host\r\na=end-of-candidates"));
         }
         self.signal(
-            json!({"type":"rtc_answer","sdp":answer,"backend":backend.id(),
+            json!({"type":"rtc_answer","picture_refresh":true,"sdp":answer,"backend":backend.id(),
             "codec":if h265{"h265"}else{"h264"},"opus":selected.opus_pt.is_some()}),
         )
         .await?;

@@ -1666,8 +1666,7 @@ async fn stream_connection(
                         }
                         rtc::Event::Writable=>{link.writable=true;None}
                         rtc::Event::Key=>{
-                            link.refresh=true;
-                            if encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
+                            if link.request_repair(true) && encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
                                 encoder.take();
                             }
                             None
@@ -1719,6 +1718,15 @@ async fn stream_connection(
                                     }
                                     Some("rtc_stop")=>{
                                         if rtc.as_ref().is_some_and(|link|link.id==id) {stop_rtc!();}
+                                        continue;
+                                    }
+                                    Some("rtc_refresh")=>{
+                                        if !state.backend.paused()
+                                            && let Some(link) = rtc.as_mut().filter(|link| link.id == id)
+                                            && link.request_repair(false)
+                                            && encoder.as_mut().is_some_and(|current| !current.request_keyframe()) {
+                                            encoder.take();
+                                        }
                                         continue;
                                     }
                                     Some("rtc_audio")=>{

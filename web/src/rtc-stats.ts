@@ -38,7 +38,7 @@ export class ReceiverStats {
   bps = 0;
   jitterMs = 0;
   loss=0;
-  async poll(pc: RTCPeerConnection, rtt: number, loss: number, audioEnabled: boolean, overload: () => void) {
+  async poll(pc: RTCPeerConnection, rtt: number, loss: number, audioEnabled: boolean, overload: () => void, repair?: () => void) {
     this.loss=Number.isFinite(loss) && loss<1 ? loss : 0;
     if (this.running || document.hidden) return;
     this.running = true;
@@ -61,6 +61,12 @@ export class ReceiverStats {
       if (!prev || v.ssrc !== prev.ssrc || v.timestamp <= prev.timestamp) return;
       const ms = v.timestamp-prev.timestamp;
       const frames = Number(v.framesDecoded)-Number(prev.framesDecoded);
+      // Distinguish a missing reference from an idle screen. Let native PLI
+      // and FIR take precedence if the browser already requested a keyframe.
+      if (frames === 0 && ms >= 600 && ms < 2400 &&
+          Number(v.packetsReceived) - Number(prev.packetsReceived) >= 4 &&
+          (Number(v.nackCount) > Number(prev.nackCount) || Number(v.packetsLost) > Number(prev.packetsLost)) &&
+          v.pliCount === prev.pliCount && v.firCount === prev.firCount) repair?.();
       const fps = frames*1000/ms;
       const decode = frames>0 ? (Number(v.totalDecodeTime)-Number(prev.totalDecodeTime))*1000/frames : NaN;
       const count = Number(v.jitterBufferEmittedCount)-Number(prev.jitterBufferEmittedCount);

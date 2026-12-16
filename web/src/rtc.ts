@@ -24,6 +24,7 @@ export class DesktopPeer {
   private timeout = 0;
   private stalled = 0;
   private packets = 0;
+  private canRefresh = false;
   private lastFrame = 0;
   private opus = false;
   playing = false;
@@ -160,6 +161,7 @@ export class DesktopPeer {
         this.input?.acknowledge(Number(value.seq));
         break;
       case "rtc_answer":
+        this.canRefresh = value.picture_refresh === true;
         this.codec = value.codec === "h265" ? "H.265" : "H.264";
         this.backend = String(value.backend);
         this.opus = value.opus === true;
@@ -179,6 +181,11 @@ export class DesktopPeer {
         this.previousRtx = retransmits;
         void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
+        }, () => {
+          if (this.canRefresh && !this.closed && this.playing && !document.hidden &&
+              performance.now() - this.lastFrame > 700 && this.pc.connectionState === "connected") {
+            this.hooks.send({type:"rtc_refresh",id:this.id});
+          }
         });
         this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n" + this.hooks.translate("Loss") + " " + loss + " · " + this.hooks.translate("Retransmissions") + " " + ratio;
         // A static desktop has no packets. Only time out if media keeps arriving without a decoded frame.
