@@ -252,11 +252,11 @@ transactional layout explicitly, use `install-service --legacy` and
 
 ### Desktop controls
 
-Touch devices have a compact two-row shortcut bar matching WebShell, with pinned
-keyboard and LightOS home icons. The bar stays at the bottom of the visible page;
-the picture fits proportionally in the area above it. The bar follows the open
-keyboard and respects Lazycat client immersion and automatic safe areas. Touch supports taps, dragging, hold
-for right-click and two-finger scrolling. See [docs/mobile-input.md](docs/mobile-input.md).
+Phones and tablets open with the desktop above a trackpad. Tap Keyboard to
+open the system input method or the full keyboard selected in Settings.
+The left button switches between tabs and shortcuts in a single row.
+The right button returns home. On mobile devices, Settings also lets you
+switch to the full-screen PC layout. See [Mobile input](docs/mobile-input.md).
 
 The desktop fills the page. The right-hand icon opens floating controls;
 icon tooltips and keyboard focus labels identify actions. Display modes are

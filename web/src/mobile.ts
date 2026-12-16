@@ -110,8 +110,7 @@ export function createMobileControls(options: MobileOptions) {
   let frame: number | null = null;
   let closingTimer: ReturnType<typeof setTimeout> | null = null;
   let keyboardReference = 0;
-  let fullFrame = { width: Number(input.dataset?.frameWidth) || window.innerWidth,
-    height: Number(input.dataset?.frameHeight) || window.innerHeight };
+  let fullFrame = { width: window.innerWidth, height: window.innerHeight };
   let keyboardWasVisible = false;
   let restoredScroll = false;
   // Native IME animations change the window height, sometimes in several
@@ -757,11 +756,6 @@ export function createMobileControls(options: MobileOptions) {
   observer?.observe(viewport);
   observer?.observe(canvas);
   hideFullscreenExit();
-  if (systemPanel() && focused()) {
-    keyboardReference = fullFrame.height;
-    resetField();
-    requestSoftwareKeyboard();
-  }
   update();
   requestLayout();
   return {

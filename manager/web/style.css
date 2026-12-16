@@ -63,7 +63,6 @@ h1 { margin: 0 0 3px; font-size: 22px; line-height: 1.35; letter-spacing: -.035e
 .native-close-visible .brand-caption { margin-top: -5px; }
 .native-close-visible .brand > div { flex: 1; }
 .entering-desktop, .entering-desktop body { background: #000; overflow: hidden; }
-.entering-desktop #mobile-input { position: fixed; top: calc(var(--lzc-safe-area-inset-top) + 8px); left: 8px; font-size: 16px; height: 16px; width: 16px; opacity: .01; padding: 0; border: 0; pointer-events: none; }
 .entering-desktop #root { position: fixed; inset: 0; display: grid; place-items: center; }
 .entering-desktop #root > canvas { width: 84px; height: 84px; }
 button, a { font: inherit; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

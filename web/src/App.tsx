@@ -18,8 +18,6 @@ import type { ControlState, SessionView, ToolbarDirection, ToolbarEdge } from ".
 import i18n, { translateClient } from "./i18n";
 import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
-const entryInput = document.querySelector<HTMLTextAreaElement>("textarea[data-session-input]");
-
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
   resizeAvailable: true, desktopMode: "virtual", switchingDesktop: false,
@@ -113,13 +111,11 @@ function Workspace() {
   const [language, setLanguage] = useState<LanguagePreference>(() => readPreference(languageKey, languages, "system"));
   const [theme, setTheme] = useState<ThemePreference>(() => readPreference(themeKey, themes, "system"));
   const mobile = isMobilePlatform();
-  // Direct links can open the IME as soon as React mounts the textarea.
-  const [entryFrame] = useState(() => ({width: window.innerWidth, height: window.innerHeight}));
   const [showDeck, setShowDeck] = useState(mobile);
   const [landscape, setLandscape] = useState(false);
   const [landscapeShortcuts, setLandscapeShortcuts] = useState(false);
-  const [panel, setPanel] = useState<Panel>("keyboard");
-  const lastPanel = useRef<Panel>("keyboard");
+  const [panel, setPanel] = useState<Panel>("trackpad");
+  const lastPanel = useRef<Panel>(panel);
   const [touch, setTouch] = useState(readTouchPreferences);
   const defaultKeyboard = "off";
   const [shortcuts,setShortcuts] = useState(readShortcuts);
@@ -364,9 +360,8 @@ function Workspace() {
       <strong>{t("authorizationWaiting")}</strong><p>{t("authorizationWaitingHint")}</p>
     </div>
     <div className="mobile-chrome">
-    {!entryInput && <textarea id="mobile-input" autoFocus={systemKeyboard} className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
-      data-frame-width={entryFrame.width} data-frame-height={entryFrame.height}
-      autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} inputMode="text" enterKeyHint="enter" />}
+    <textarea id="mobile-input" className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
+      autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} inputMode="text" enterKeyHint="enter" />
     <button id="mobile-fullscreen-exit" className="mobile-fullscreen-exit" type="button" hidden aria-label={t("exitFullscreen")} title={t("exitFullscreen")}><Shrink size={22} aria-hidden="true"/></button>
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <p id="mobile-rotation-hint" className="mobile-rotation-hint" role="status" hidden>{t("rotateForSystemKeyboard")}</p>

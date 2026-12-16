@@ -238,6 +238,7 @@ export function createClient(options: ClientOptions = {}) {
   let resizeScaleAvailable = false;
   let resizeScales: readonly number[] = LEGACY_SCALES;
   let lastAutoResolution: string | null = null;
+  let lastDockFrame: string | null = null;
   let lastRequestedSize: string | null = null;
   let keyboardCaptured = false;
   let pointerInsideDesktop = false;
@@ -787,12 +788,14 @@ export function createClient(options: ClientOptions = {}) {
     const view = viewerSize();
     const follow = nativeViewport && followsWindow() && lockScreenEpoch === null;
     const mobileFollow = follow && !!view.bounds && !mobile?.keyboardActive();
-    // A fixed Windows mode can be taller or wider than a phone's keyboard
-    // viewport. Use the entire frame. Never crop the taskbar or window edge.
-    const fitWindowsPC = remoteWindows && (!view.bounds || mobileLandscape);
-    const difference = Math.abs(sourceWidth * view.height / (sourceHeight * view.width) - 1);
+    // The closest portrait Windows mode is often 1024x1280. Fill narrow
+    // side margins locally, keeping both the top row and the taskbar visible.
+    // Keep extreme mismatches (e.g. a landscape-only monitor) proportional.
+    const widthRatio = sourceWidth * view.height / (sourceHeight * view.width);
+    const fitWindows = remoteWindows && (!view.bounds || mobileLandscape ||
+      (mobileFollow && widthRatio >= 0.8 && widthRatio < 1));
     const matched = follow && view.width > 0 && view.height > 0 &&
-      (fitWindowsPC || difference <= (mobileFollow ? 0.10 : 0.01));
+      (fitWindows || Math.abs(widthRatio - 1) <= (mobileFollow ? 0.10 : 0.01));
     viewport.classList.toggle("match-viewport", matched);
     const cover = !remoteWindows && ((mobileFollow && !matched) ||
       (!!mobile?.isFullscreen() && desktopMode === "physical" && !nativeViewport));
@@ -2455,6 +2458,11 @@ export function createClient(options: ClientOptions = {}) {
       if (!measurable()) return;
       const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
       if (viewWidth <= 0 || viewHeight <= 0) return;
+      // The first IME measurement can refine the estimated panel height.
+      // Keep that local adjustment from changing the host's display mode.
+      const dockFrame = lightBookEnabled && bounds && element("mobile-shortcuts").dataset.system === "true"
+        ? `${bounds.width}x${bounds.height}@${window.devicePixelRatio}` : null;
+      if (dockFrame && lastAutoResolution && dockFrame === lastDockFrame) return;
       const scaled = resizeScaleAvailable;
       const target = nativeViewport
         ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
@@ -2470,6 +2478,7 @@ export function createClient(options: ClientOptions = {}) {
       if ((nativeViewport || scaled) ? lastAutoResolution === resolution : lastRequestedSize === size || (sourceWidth === width && sourceHeight === height)) return;
       release();
       if (requestSize(width, height, scaled ? scale : undefined)) {
+        lastDockFrame = dockFrame;
         lastAutoResolution = resolution;
         lastRequestedSize = size;
         updateCanvasDensity();
@@ -2785,7 +2794,6 @@ export function createClient(options: ClientOptions = {}) {
     },
     layout: () => { updateCanvasDensity(); pictureZoom.layout(); layoutTools(); scheduleAutoResize(); scheduleVideoScale(); },
   });
-  // With a pre-focused input the keyboard can already be on screen.
   // Place the dock before the first paint and the initial resolution request.
   if (lightBookEnabled) mobile.refreshLayout();
   wanted = true;

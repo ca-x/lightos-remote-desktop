@@ -694,9 +694,6 @@
     } catch { /* The live viewer also synchronizes on focus. */ }
   }
 
-  // WKWebView permits the software keyboard to open during the tap on the
-  // device. Keep this exact field and document alive across authorization,
-  // host startup and the first decoded picture.
   async function enterMobileDesktop(target) {
     if (entering) return;
     entering = true;
@@ -706,27 +703,13 @@
     const loader = element("canvas");
     loader.setAttribute("aria-label",zh ? "正在连接远程桌面" : "Connecting to remote desktop");
     root.append(loader);
-    const input = element("textarea", "mobile-input");
-    input.id = "mobile-input";
-    input.dataset.sessionInput = "true";
-    input.dataset.frameWidth = innerWidth;
-    input.dataset.frameHeight = innerHeight;
-    input.tabIndex = -1;
-    input.setAttribute("autocorrect","off");
-    input.setAttribute("autocapitalize","off");
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.inputMode = "text";
-    input.enterKeyHint = "enter";
-    input.setAttribute("aria-label",zh ? "远程桌面键盘输入" : "Remote desktop keyboard input");
     const previous = document.querySelector('link[rel="stylesheet"]');
     // Discard list scroll while the original document can still scroll.
     // WKWebView otherwise carries its offset into the keyboard animation.
     window.scrollTo(0, 0);
     document.documentElement.classList.add("entering-desktop");
-    document.body.replaceChildren(root, input);
+    document.body.replaceChildren(root);
     document.querySelector('meta[name=viewport]').content = "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual";
-    if (controls.lightbook !== "on") input.focus({preventScroll:true});
     const meta = (name,content) => {
       const node = document.createElement("meta");
       node.name = name;
