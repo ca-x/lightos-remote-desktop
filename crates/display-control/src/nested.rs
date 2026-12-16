@@ -111,7 +111,10 @@ impl NestedDisplay {
             // Wait for Mutter to advertise that exact mode before applying
             // scale. This keeps a 2x desktop at its original logical size.
             if devkit && (active.width, active.height) == (mode.width, mode.height) {
-                return self.primary.resize(Some(&selected), mode, fps).await;
+                let supported = crate::MutterDisplay::new(self.target.clone())
+                    .devkit_mode(&selected, mode)
+                    .await?;
+                return self.primary.resize(Some(&selected), supported, fps).await;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }

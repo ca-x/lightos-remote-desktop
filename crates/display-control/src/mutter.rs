@@ -50,6 +50,38 @@ impl MutterDisplay {
     async fn query(&self) -> Result<Vec<DisplayOutput>> {
         outputs(&self.state().await?)
     }
+    /// A devkit stream advertises different scales after each window resize.
+    /// Keep the requested pixels, without shrinking the logical workspace below
+    /// what the viewer asked for. Physical and mirrored outputs stay strict.
+    pub(crate) async fn devkit_mode(
+        &self,
+        name: &str,
+        requested: DisplayMode,
+    ) -> Result<DisplayMode> {
+        let state = self.state().await?;
+        let [monitor] = state.1.as_slice() else {
+            anyhow::bail!("expected a single Mutter devkit output");
+        };
+        let current = outputs(&state)?;
+        let [active] = current.as_slice() else {
+            anyhow::bail!("Mutter devkit layout changed");
+        };
+        ensure!(
+            active.name == name
+                && active.width == requested.width
+                && active.height == requested.height,
+            "Mutter devkit output changed during resize"
+        );
+        let mode = current_mode(monitor)?;
+        DisplayMode::SUPPORTED_SCALES
+            .into_iter()
+            .rev()
+            .filter(|scale| *scale <= requested.scale && mode.5.contains(scale))
+            .map(|scale| DisplayMode { scale, ..requested })
+            .find(|candidate| candidate.validate().is_ok())
+            .context("Mutter devkit mode has no compatible scale")
+    }
+
     async fn apply(
         &self,
         name: Option<&str>,
@@ -111,6 +143,14 @@ impl MutterDisplay {
     }
 }
 
+fn current_mode(monitor: &Monitor) -> Result<&Mode> {
+    monitor
+        .1
+        .iter()
+        .find(|m| m.6.get("is-current").and_then(|v| bool::try_from(v).ok()) == Some(true))
+        .context("Mutter output has no current mode")
+}
+
 fn outputs(state: &State) -> Result<Vec<DisplayOutput>> {
     let mut outputs = Vec::new();
     for (x, y, scale, transform, _, specs, _) in &state.2 {
@@ -120,11 +160,7 @@ fn outputs(state: &State) -> Result<Vec<DisplayOutput>> {
                 .iter()
                 .find(|m| m.0 == *spec)
                 .context("Mutter logical monitor has no physical monitor")?;
-            let mode = monitor
-                .1
-                .iter()
-                .find(|m| m.6.get("is-current").and_then(|v| bool::try_from(v).ok()) == Some(true))
-                .context("Mutter output has no current mode")?;
+            let mode = current_mode(monitor)?;
             let (w, h) = if transform % 2 == 1 {
                 (mode.2, mode.1)
             } else {
