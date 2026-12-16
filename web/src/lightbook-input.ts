@@ -92,10 +92,27 @@ export function createLightBookInput(options: Options) {
     if(key.button.hasPointerCapture?.(id))key.button.releasePointerCapture(id);
     visual();
   }
+  // Touch targeting can round a fractional gutter to the wrong key. Only
+  // resolve an ambiguous hit once, before capture, never while dragging.
+  function closestKey(hit: HTMLButtonElement, x: number, y: number) {
+    const distance = (key: HTMLButtonElement) => {
+      const r = key.getBoundingClientRect();
+      return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    };
+    let best = distance(hit);
+    if (!best) return hit;
+    for (const key of keyButtons()) {
+      const d = distance(key);
+      if (d < best) { hit = key; best = d; }
+    }
+    return hit;
+  }
   listen(keyboard,"pointerdown",(event:PointerEvent)=>{
-    const button=(event.target as HTMLElement).closest<HTMLButtonElement>("[data-lightbook-key]");
-    if(!button)return;event.preventDefault();event.stopPropagation();
-    if(!live()||button.disabled||event.button!==0||keyTouches.has(event.pointerId))return;
+    const hit=(event.target as HTMLElement).closest<HTMLButtonElement>("[data-lightbook-key]");
+    if(!hit)return;event.preventDefault();event.stopPropagation();
+    if(!live()||hit.disabled||event.button!==0||keyTouches.has(event.pointerId))return;
+    const button=event.pointerType === "touch" ? closestKey(hit, event.clientX, event.clientY) : hit;
+    if(button.disabled)return;
     options.engage?.();
     const code=button.dataset.lightbookKey!;
     const modifier=isModifier(code);
