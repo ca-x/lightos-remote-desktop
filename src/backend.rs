@@ -322,11 +322,11 @@ pub struct Frame {
     pub(crate) capture_duration: Option<Duration>,
     pub(crate) published_at: Instant,
     pub cursor_embedded: bool,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub native: Option<media_codec::NativePixelBuffer>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub texture_demand: Option<Arc<AtomicBool>>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     native_rgba: OnceLock<Arc<[u8]>>,
 }
 
@@ -349,11 +349,11 @@ impl Frame {
             capture_duration: None,
             published_at: now,
             cursor_embedded: false,
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             native: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             texture_demand: None,
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             native_rgba: OnceLock::new(),
         }
     }
@@ -383,24 +383,24 @@ impl Frame {
         Ok(data)
     }
     pub fn has_native_pixels(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             self.native.is_some()
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             false
         }
     }
     pub fn rgba_pixels(&self) -> Result<Arc<[u8]>> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if let Some(buffer) = &self.native {
             if let Some(pixels) = self.native_rgba.get() {
                 return Ok(pixels.clone());
             }
             #[cfg(target_os = "macos")]
             let pixels = media_codec::videotoolbox::rgba(buffer)?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let pixels = buffer.rgba()?;
             let _ = self.native_rgba.set(pixels.clone());
             return Ok(pixels);

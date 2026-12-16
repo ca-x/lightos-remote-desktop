@@ -12,6 +12,10 @@ fn hevc_sync(packet: &[u8]) -> bool {
         .any(|n| n[..3] == [0, 0, 1] && matches!((n[3] >> 1) & 63, 16..=21))
 }
 
+#[cfg(target_os = "linux")]
+mod dmabuf;
+#[cfg(target_os = "linux")]
+pub use dmabuf::NativePixelBuffer;
 mod jpeg;
 mod openh264;
 mod scaling;
@@ -97,7 +101,7 @@ pub trait VideoEncoder: Send {
     fn accepts_native(&self) -> bool {
         false
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn encode_native(&mut self, _pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
         Box::pin(async { anyhow::bail!("native pixels are unsupported") })
     }

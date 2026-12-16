@@ -905,10 +905,18 @@ impl CaptureSource {
     fn reusable(&self) -> bool {
         matches!(self, Self::Reusable(_))
     }
-    fn capture(&mut self, target: &CaptureTarget) -> Result<(capture::Pixels, Duration)> {
+    fn capture(
+        &mut self,
+        target: &CaptureTarget,
+        prefer_dma: bool,
+    ) -> Result<(
+        capture::Pixels,
+        Duration,
+        Option<media_codec::NativePixelBuffer>,
+    )> {
         let Self::Screenshot(connection) = self else {
             if let Self::Reusable(capture) = self {
-                return capture.capture();
+                return capture.capture(prefer_dma);
             }
             unreachable!()
         };
@@ -931,7 +939,7 @@ impl CaptureSource {
             height: image.height(),
             data: image.into_raw().into(),
         };
-        Ok((pixels, start.elapsed()))
+        Ok((pixels, start.elapsed(), None))
     }
 }
 
@@ -956,6 +964,7 @@ fn run_capture(
     let mut batch: Option<CaptureBatch> = None;
     let mut capture_failures = 0;
     let mut persistent_disabled = false;
+    let dma_requested = Arc::new(AtomicBool::new(false));
     while !shared.stopped.load(Ordering::Acquire) {
         let started = Instant::now();
         if batch.as_ref().is_none_or(|batch| {
@@ -1008,8 +1017,10 @@ fn run_capture(
         // Cursor shape/position travel independently. Never burn them into
         // capture, including when the cursor observer is reconnecting.
         let cursor_embedded = false;
-        let captured = current.source.capture(target);
-        let (image, capture_duration) = match captured {
+        let captured = current
+            .source
+            .capture(target, dma_requested.load(Ordering::Relaxed));
+        let (image, capture_duration, native) = match captured {
             Ok(image) => {
                 capture_failures = 0;
                 image
@@ -1037,7 +1048,9 @@ fn run_capture(
         let captured_at = Instant::now();
         current.frames += 1;
         let dimensions = (image.width, image.height);
-        let changed = previous_dimensions != dimensions
+        // Native images carry compositor damage instead of a CPU byte copy.
+        let changed = native.is_some()
+            || previous_dimensions != dimensions
             || previous_pixels.as_ref() != image.data.as_ref()
             || previous_cursor != cursor_embedded;
         previous_cursor = cursor_embedded;
@@ -1050,6 +1063,8 @@ fn run_capture(
         }
         let mut frame = Frame::new(dimensions.0, dimensions.1, previous_pixels.clone());
         frame.captured_at = captured_at;
+        frame.native = native;
+        frame.texture_demand = Some(dma_requested.clone());
         frame.capture_duration = Some(capture_duration);
         frame.cursor_embedded = cursor_embedded;
         publish_frame(shared, frame, changed);

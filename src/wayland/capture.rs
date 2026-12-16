@@ -1,6 +1,8 @@
-//! A single output capture session with one reusable SHM buffer. Unlike the
-//! screenshot path, each frame needs no new source, session, file or mapping.
+//! A single output capture session with reusable SHM and optional DMA-BUF.
+#[path = "dma.rs"]
+mod dma;
 use anyhow::{Context, Result, bail, ensure};
+use media_codec::NativePixelBuffer;
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -95,6 +97,9 @@ struct State {
     topology_changed: bool,
     size: (u32, u32),
     formats: Vec<wl_shm::Format>,
+    render_node: Option<u64>,
+    linear_xrgb: bool,
+    imported: Option<wl_buffer::WlBuffer>,
     constraints: bool,
     stopped: bool,
     ready: bool,
@@ -162,6 +167,8 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
     ) {
         if s.constraints && !matches!(e, ext_image_copy_capture_session_v1::Event::Stopped) {
             s.formats.clear();
+            s.render_node = None;
+            s.linear_xrgb = false;
             s.constraints = false;
         }
         match e {
@@ -171,6 +178,14 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             ext_image_copy_capture_session_v1::Event::ShmFormat {
                 format: WEnum::Value(format),
             } => s.formats.push(format),
+            ext_image_copy_capture_session_v1::Event::DmabufDevice { device } => {
+                s.render_node = device.as_slice().try_into().ok().map(u64::from_ne_bytes);
+            }
+            ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers }
+                if format == NativePixelBuffer::FORMAT =>
+            {
+                s.linear_xrgb |= modifiers.chunks_exact(8).any(|m| m == [0; 8]);
+            }
             ext_image_copy_capture_session_v1::Event::Done => s.constraints = true,
             ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,
             _ => {}
@@ -329,9 +344,11 @@ pub(super) struct Reusable {
     source: ExtImageCaptureSourceV1,
     outputs: Vec<wl_output::WlOutput>,
     buffer: Option<Buffer>,
+    pool: Option<dma::Pool>,
 }
 impl Drop for Reusable {
     fn drop(&mut self) {
+        self.pool.take();
         self.buffer.take();
         self.session.destroy();
         self.source.destroy();
@@ -395,6 +412,7 @@ impl Reusable {
             source,
             outputs,
             buffer: None,
+            pool: globals.bind(&q, 3..=3, ()).ok().map(dma::Pool::new),
         };
         if capture.state.stopped || capture.format().is_none() {
             return Ok(None);
@@ -419,7 +437,10 @@ impl Reusable {
         }
         Ok(())
     }
-    pub fn capture(&mut self) -> Result<(Pixels, Duration)> {
+    pub fn capture(
+        &mut self,
+        prefer_dma: bool,
+    ) -> Result<(Pixels, Duration, Option<NativePixelBuffer>)> {
         for _ in 0..3 {
             self.queue.dispatch_pending(&mut self.state)?;
             self.check_output()?;
@@ -431,11 +452,28 @@ impl Reusable {
             let format = self
                 .format()
                 .context("capture has no supported SHM format")?;
+            let mut slot = None;
+            if prefer_dma && let Some(pool) = &mut self.pool {
+                match pool.next(&mut self.queue, &mut self.state) {
+                    Ok(buffer) => slot = buffer.map(|s| (s.handle.clone(), s.pixels.clone())),
+                    Err(error) => {
+                        tracing::info!(%error,"Wayland DMA-BUF unavailable, retaining shared memory");
+                        self.pool = None;
+                    }
+                }
+                self.check_output()?;
+                if !self.state.constraints
+                    || self.state.size != (width, height)
+                    || self.format() != Some(format)
+                {
+                    continue;
+                }
+            }
             let fresh = self
                 .buffer
                 .as_ref()
                 .is_none_or(|b| b.width != width || b.height != height || b.format != format);
-            if fresh {
+            if fresh && slot.is_none() {
                 self.buffer = Some(Buffer::new(
                     &self.shm,
                     &self.queue.handle(),
@@ -448,7 +486,11 @@ impl Reusable {
             self.state.failed = false;
             self.state.transform = 0;
             let frame = Pending(self.session.create_frame(&self.queue.handle(), ()));
-            frame.0.attach_buffer(&self.buffer.as_ref().unwrap().handle);
+            let handle = slot
+                .as_ref()
+                .map(|s| &s.0)
+                .unwrap_or_else(|| &self.buffer.as_ref().unwrap().handle);
+            frame.0.attach_buffer(handle);
             // We do not maintain accumulated damage between capture requests.
             // The protocol requires full buffer damage in that case, even when
             // the allocation is reused; partial updates can retain black areas.
@@ -459,7 +501,26 @@ impl Reusable {
                 self.check_output()?;
             }
             if self.state.failed {
+                if slot.is_some() {
+                    self.pool = None;
+                }
                 continue;
+            }
+            if let Some((_, pixels)) = slot {
+                let start = Instant::now();
+                if self.state.transform != 0 || pixels.wait_ready().is_err() {
+                    self.pool = None;
+                    continue;
+                }
+                return Ok((
+                    Pixels {
+                        width,
+                        height,
+                        data: Arc::from([]),
+                    },
+                    start.elapsed(),
+                    Some(pixels),
+                ));
             }
             let buffer = self.buffer.as_ref().unwrap();
             // Damage may take minutes. Count only work on the returned pixels.
@@ -470,7 +531,7 @@ impl Reusable {
                 data: buffer.pixels(),
             }
             .oriented(self.state.transform)?;
-            return Ok((pixels, start.elapsed()));
+            return Ok((pixels, start.elapsed(), None));
         }
         bail!("capture buffer constraints did not settle")
     }

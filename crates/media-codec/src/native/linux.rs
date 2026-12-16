@@ -44,7 +44,10 @@ pub(super) fn open(
             encoder.set_bitrate(bps)?;
             bitrate = bps;
         }
-        encoder.encode_nv12(pixels, key)
+        match pixels {
+            Surface::Bytes(input) => encoder.encode_nv12(input, key),
+            Surface::Dma(buffer) => encoder.encode_dmabuf(buffer.video_input()?, key),
+        }
     }))
 }
 
@@ -116,6 +119,9 @@ fn nvidia(
             session.reconfigure(bps)?;
             bitrate = bps;
         }
+        let Surface::Bytes(pixels) = pixels else {
+            anyhow::bail!("NVENC requires packed input")
+        };
         let (mut input, output) = buffers.take().context("NVENC failed to return buffers")?;
         {
             let mut lock = input.lock()?;

@@ -16,6 +16,8 @@ use nv12::convert;
 
 enum Pixels {
     Owned(Arc<[u8]>),
+    #[cfg(target_os = "linux")]
+    Dma(NativePixelBuffer),
     #[cfg(windows)]
     Shared(Arc<worker_protocol::windows_frame::Reader>),
     #[cfg(windows)]
@@ -25,6 +27,8 @@ impl Pixels {
     fn bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Owned(data) => Some(data),
+            #[cfg(target_os = "linux")]
+            Self::Dma(_) => None,
             #[cfg(windows)]
             Self::Shared(frame) => Some(frame.pixels()),
             #[cfg(windows)]
@@ -39,19 +43,20 @@ struct Request {
     reply: oneshot::Sender<Result<EncodedFrame>>,
 }
 pub(crate) struct Native {
+    #[cfg(target_os = "linux")]
+    dma: bool,
     force_key: bool,
     queue: mpsc::SyncSender<Request>,
     settings: EncoderSettings,
     rate: EncoderRate,
 }
-#[cfg(target_os = "linux")]
-type Driver = Box<dyn FnMut(&[u8], u32, bool) -> Result<Vec<u8>>>;
-#[cfg(windows)]
 enum Surface<'a> {
     Bytes(&'a [u8]),
+    #[cfg(target_os = "linux")]
+    Dma(&'a NativePixelBuffer),
+    #[cfg(windows)]
     Texture(&'a OwnedHandle),
 }
-#[cfg(windows)]
 type Driver = Box<dyn FnMut(Surface<'_>, u32, bool) -> Result<Vec<u8>>>;
 
 pub(crate) fn open(
@@ -109,6 +114,14 @@ pub(crate) fn open(
                                     force_key,
                                 );
                             }
+                            #[cfg(target_os = "linux")]
+                            if let Pixels::Dma(buffer) = &req.rgba {
+                                return driver.as_mut().unwrap()(
+                                    Surface::Dma(buffer),
+                                    req.rate.bitrate_bps,
+                                    force_key,
+                                );
+                            }
                             let rgba = req.rgba.bytes().context("missing CPU frame")?;
                             let pixels = if packed {
                                 rgba
@@ -117,7 +130,6 @@ pub(crate) fn open(
                                 convert(rgba, &mut nv12, width as usize, height as usize);
                                 &nv12
                             };
-                            #[cfg(windows)]
                             let pixels = Surface::Bytes(pixels);
                             driver.as_mut().unwrap()(pixels, req.rate.bitrate_bps, force_key)
                         })();
@@ -148,6 +160,8 @@ pub(crate) fn open(
             }
         })?;
     Ok(Box::new(Native {
+        #[cfg(target_os = "linux")]
+        dma: backend == EncoderBackend::Vaapi,
         force_key: false,
         queue: tx,
         settings,
@@ -155,6 +169,31 @@ pub(crate) fn open(
     }))
 }
 impl VideoEncoder for Native {
+    #[cfg(target_os = "linux")]
+    fn accepts_native(&self) -> bool {
+        self.dma
+    }
+    #[cfg(target_os = "linux")]
+    fn encode_native(&mut self, pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(async move {
+            ensure!(
+                self.dimensions() == pixels.dimensions(),
+                "invalid DMA-BUF dimensions"
+            );
+            if self.dma {
+                match self.encode_input(Pixels::Dma(pixels.clone())).await {
+                    Ok(output) => return Ok(output),
+                    Err(_) => {
+                        // Import may fail on another GPU or on a driver without
+                        // VPP. Retry this exact frame using the portable path.
+                        self.dma = false;
+                        self.force_key = true;
+                    }
+                }
+            }
+            self.encode(pixels.rgba()?).await
+        })
+    }
     fn request_keyframe(&mut self) -> bool {
         self.force_key = true;
         true

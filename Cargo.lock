@@ -2124,6 +2124,7 @@ dependencies = [
  "kodecs-nvenc",
  "kodecs-vaapi",
  "libc",
+ "libloading 0.8.9",
  "memmap2",
  "openh264",
  "openh264-sys2",

@@ -1433,9 +1433,9 @@ async fn stream_connection(
                     // Hand the capture thread a hint only after negotiation. WGC
                     // still supplies ordinary pixels for JPEG, resizing and MFTs.
                     let direct_texture = !bootstrap && (h264 || live) && (width,height)==source_size
-                        && selected_backend==Some(EncoderBackend::Nvenc)
+                        && matches!(selected_backend,Some(EncoderBackend::Nvenc | EncoderBackend::Vaapi))
                         && encoder.as_ref().is_some_and(|e|e.accepts_native());
-                    #[cfg(windows)]
+                    #[cfg(any(windows,target_os = "linux"))]
                     if let Some(demand) = &frame.texture_demand {
                         demand.store(direct_texture, Ordering::Relaxed);
                     }
@@ -1481,13 +1481,13 @@ async fn stream_connection(
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
                             let rate = if let Some(link)=rtc.as_ref().filter(|link|link.live) {link.rate(width,height,encoder_fps)} else {encoder_rate(width,height,encoder_fps,target)};
                             if live || h264_dynamic_rate { encoder.set_rate(rate)?; }
-                            #[cfg(any(windows,target_os = "macos"))]
+                            #[cfg(any(windows,target_os = "macos",target_os = "linux"))]
                             let encoded = if native_path && encoder.accepts_native() && let Some(pixels) = frame.native.clone() {
                                 encoder.encode_native(pixels).await?
                             } else {
                                 encoder.encode(match &scaled_pixels { Some(p) => p.clone(), None => frame.rgba_pixels()? }).await?
                             };
-                            #[cfg(not(any(windows,target_os = "macos")))]
+                            #[cfg(not(any(windows,target_os = "macos",target_os = "linux")))]
                             let encoded = encoder.encode(scaled_pixels.as_ref().unwrap_or(&frame.pixels).clone()).await?;
                             // A failed import may have retried this exact frame as
                             // RGBA. Count only successful native submissions.
