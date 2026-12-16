@@ -87,7 +87,7 @@ impl H264Encoder {
                             if initialized {
                                 apply_native_rate(&mut encoder, request.rate)?;
                             } else {
-                                encoder = native_encoder_with_rate(request.rate)?;
+                                encoder = native_encoder_with_rate(width, height, request.rate)?;
                             }
                         }
                         yuv.read_rgba8(RgbaSliceU8::new(
@@ -185,12 +185,17 @@ impl H264Encoder {
 }
 
 fn native_encoder(width: u32, height: u32, fps: u32) -> Result<Encoder> {
-    native_encoder_with_rate(EncoderRate {
-        bitrate_bps: default_bitrate_for_fps(width, height, fps),
-        fps,
-    })
+    native_encoder_with_rate(
+        width,
+        height,
+        EncoderRate {
+            bitrate_bps: default_bitrate_for_fps(width, height, fps),
+            fps,
+        },
+    )
 }
-fn native_encoder_with_rate(rate: EncoderRate) -> Result<Encoder> {
+
+fn native_encoder_with_rate(width: u32, height: u32, rate: EncoderRate) -> Result<Encoder> {
     rate.validate()?;
     let config = EncoderConfig::new()
         .usage_type(UsageType::ScreenContentRealTime)
@@ -205,6 +210,19 @@ fn native_encoder_with_rate(rate: EncoderRate) -> Result<Encoder> {
         .background_detection(false)
         .intra_frame_period(IntraFramePeriod::from_num_frames(120))
         .num_threads(2);
+    // A single slice serializes most of the work even with multiple threads.
+    // The viewer benefits above 1080p. Require at least one bit per 30
+    // pixels at the configured frame rate. Use the opening rate so a brief
+    // bandwidth change never resets the encoder or forces an extra IDR.
+    let pixels = u64::from(width) * u64::from(height);
+    let parallel = pixels > 1920 * 1080
+        && u64::from(rate.bitrate_bps) * 30 >= pixels * u64::from(rate.fps.max(60))
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+    let config = if parallel {
+        config.num_threads(4).max_slice_len(32 * 1024)
+    } else {
+        config
+    };
     Encoder::with_api_config(OpenH264API::from_source(), config)
         .context("initialize native OpenH264 encoder")
 }
