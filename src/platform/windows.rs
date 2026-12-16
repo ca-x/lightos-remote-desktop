@@ -31,6 +31,7 @@ use windows::{
         Security::Authorization::ConvertSidToStringSidW,
         Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
         System::{
+            Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, EXECUTION_STATE, SetThreadExecutionState},
             RemoteDesktop::{
                 ProcessIdToSessionId, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSActive,
                 WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
@@ -86,6 +87,30 @@ pub fn provider() -> Arc<dyn NativePlatform> {
 }
 
 struct WindowsPlatform;
+
+// Windows can stop composing wallpaper while the display is idle even
+// though WGC still delivers the desktop icons. The request is thread-local.
+pub(super) struct DisplayRequest {
+    previous: EXECUTION_STATE,
+}
+
+impl DisplayRequest {
+    pub(super) fn acquire() -> Self {
+        let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
+        if previous.0 == 0 {
+            tracing::warn!("could not keep the Windows display active for capture");
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for DisplayRequest {
+    fn drop(&mut self) {
+        if self.previous.0 != 0 {
+            unsafe { SetThreadExecutionState(self.previous | ES_CONTINUOUS) };
+        }
+    }
+}
 
 use windows_service::lock_screen;
 pub use windows_service::lock_screen::{

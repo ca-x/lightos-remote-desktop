@@ -746,9 +746,19 @@ fn run_capture(
     let mut surface_started = Instant::now();
     #[cfg(windows)]
     let mut stream_produced_frame = false;
+    #[cfg(windows)]
+    let mut display_request = None;
     let mut last_frame = Instant::now();
     while keep_running(shared, cancelled) {
         let current_surface = platform.session_surface(key)?;
+        // Only an active viewer of the unlocked physical desktop may keep
+        // the monitor awake. Probes and virtual desktops never request it.
+        #[cfg(windows)]
+        if current_surface == Some(NativeSurface::Desktop) && !lease.is_virtual() {
+            display_request.get_or_insert_with(super::windows::DisplayRequest::acquire);
+        } else {
+            display_request.take();
+        }
         let mut request = shared.viewport.take();
         if current_surface != Some(NativeSurface::Desktop) {
             if let Some(Request::Resize(_, reply)) = request.take() {
