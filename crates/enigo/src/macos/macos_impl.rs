@@ -450,11 +450,8 @@ impl Keyboard for Enigo {
                 EventField::EVENT_SOURCE_USER_DATA,
                 self.event_source_user_data,
             );
-            // A repeated down belongs to the original press until its sole
-            // key-up. Let Cocoa distinguish it from a fresh physical press.
-            if direction == Direction::Press && self.held.1.contains(&keycode) {
-                event.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, 1);
-            }
+            // Post each down as a regular event. Marking synthetic downs as
+            // native autorepeat opens the accent picker in Cocoa text fields.
             self.add_event_flag(keycode, Direction::Press);
             event.set_flags(self.event_flags);
             event.post(CGEventTapLocation::HID);
