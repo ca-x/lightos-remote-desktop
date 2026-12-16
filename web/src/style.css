@@ -358,6 +358,12 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   --estimate: min(380px, calc(var(--mobile-width, 100vw) * .75 + var(--safe)), calc(var(--room) * .48));
   --deck-height: min(calc(var(--strip) + var(--measured-ime, var(--initial-ime, var(--estimate)))), calc(var(--room) - 64px));
 }
+/* Anchor the strip to the live visual viewport while the IME animates.
+   Keep the deck height (and hence the remote resolution) on the settled
+   measurement so intermediate frames do not reconfigure the display. */
+.touch-desktop.software-keyboard-visible .mobile-shortcuts[data-deck=true][data-system=true][data-panel=keyboard] {
+  top: calc(var(--dock-top, 0px) + max(0px, var(--mobile-height, 100dvh) - var(--strip) - var(--keyboard-inset, 0px)));
+}
 /* Wide split keyboards occupy less space than phone keyboards. Leave room
    for a complete 16:9 desktop on a near-square unfolded screen. */
 @media (min-width: 540px) {

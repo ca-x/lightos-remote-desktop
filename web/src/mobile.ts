@@ -558,7 +558,13 @@ export function createMobileControls(options: MobileOptions) {
         closingTimer = null;
       } else waitForKeyboardClose();
     }
-    requestLayout();
+    // A visual viewport resize is delivered before paint. Place the
+    // toolbar in that same frame, while layout() still debounces any
+    // change to the desktop's reserved keyboard height.
+    if (systemPanel() && focused() && fullFrame.width === window.innerWidth &&
+        fullFrame.height - Math.min(window.innerHeight, visualBounds().height) > 80) {
+      refreshLayout();
+    } else requestLayout();
   }
 
   listen(input, "blur", () => {
