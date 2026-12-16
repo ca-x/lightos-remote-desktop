@@ -259,6 +259,20 @@ impl NativePlatform for MacosPlatform {
         if surface == NativeSurface::LockScreen {
             return Ok(vec![main_display()?]);
         }
+        // With a single active display there is no selection to resolve.
+        // Fetch SCShareableContent only when capture opens, where we still
+        // validate its exact ID and backing size. Keep SCK enumeration for
+        // multiple displays, mirrors and hotplug transitions.
+        let mut online = [0u32; 2];
+        let mut count = 0;
+        if unsafe { CGGetOnlineDisplayList(2, online.as_mut_ptr(), &mut count) } == 0
+            && count == 1
+            && online[0] == unsafe { CGMainDisplayID() }
+            && unsafe { CGDisplayIsActive(online[0]) } == 1
+            && let Ok(output) = display_geometry(online[0], unsafe { CGDisplayBounds(online[0]) })
+        {
+            return Ok(vec![output]);
+        }
         let content = SCShareableContent::get().context("query ScreenCaptureKit displays")?;
         content.displays().iter().map(display_output).collect()
     }
@@ -1211,6 +1225,7 @@ fn dictionary_bool(dictionary: *const c_void, key: &str) -> Option<bool> {
 unsafe extern "C" {
     fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGMainDisplayID() -> u32;
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayIsAsleep(display: u32) -> u32;
     fn CGDisplayIsActive(display: u32) -> u32;
     fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
