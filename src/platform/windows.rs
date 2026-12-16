@@ -164,11 +164,7 @@ pub use windows_service::lock_screen::{
 };
 
 fn locked_console_session() -> bool {
-    current_session_id().is_ok_and(|id| {
-        active_console_session_id() == Some(id)
-            && session_details(id)
-                .is_ok_and(|session| session.active && session.locked && session.logon_time > 0)
-    })
+    current_session_id().is_ok_and(|id| session_details(id).is_ok_and(|s| s.locked_console(id)))
 }
 
 // Windows 11 can keep a locked console on the user's interactive desktop
@@ -519,8 +515,7 @@ impl NativePlatform for WindowsPlatform {
     fn session_key(&self) -> Result<String> {
         let id = current_session_id()?;
         let details = session_details(id)?;
-        let sid = current_user_sid()?;
-        Ok(format!("windows:{id}:{sid}:{}", details.logon_time))
+        details.key(id)
     }
 
     fn session_active(&self) -> Result<bool> {
@@ -528,17 +523,25 @@ impl NativePlatform for WindowsPlatform {
     }
 
     fn session_surface(&self, key: &str) -> Result<Option<NativeSurface>> {
-        ensure!(
-            self.session_key()? == key,
-            "interactive user session changed"
-        );
-        if locked_console_session() && lock_screen::authorized() {
+        // One fresh WTS snapshot per check. Re-querying it independently for
+        // identity, lock state and permissions can mix different sessions and
+        // adds several round trips for every pointer event. Never cache it
+        // across checks. A desktop switch must still fence each injection.
+        let id = current_session_id()?;
+        let session = session_details(id)?;
+        ensure!(session.key(id)? == key, "interactive user session changed");
+        if session.locked_console(id) && lock_screen::authorized() {
             return Ok(Some(NativeSurface::LockScreen));
         }
-        Ok(
-            (self.session_active()? && self.permissions()?.require_granted().is_ok())
-                .then_some(NativeSurface::Desktop),
-        )
+        if id == 0 || !session.active || !session.unlocked {
+            return Ok(None);
+        }
+        process_dpi_ready()?;
+        // windows-capture checks GraphicsCaptureSession::IsSupported as
+        // part of this probe. Avoid a second WinRT call on each input event.
+        let supported = GraphicsCaptureApi::is_cursor_settings_supported()
+            .context("query Windows desktop capture support")?;
+        Ok((supported && input_desktop_is_default()?).then_some(NativeSurface::Desktop))
     }
 
     fn lock_screen_input(&self, command: &crate::backend::InputCommand) -> Option<Result<()>> {
@@ -1073,6 +1076,17 @@ struct SessionDetails {
     unlocked: bool,
     locked: bool,
     logon_time: i64,
+}
+
+impl SessionDetails {
+    fn key(&self, id: u32) -> Result<String> {
+        let sid = current_user_sid()?;
+        Ok(format!("windows:{id}:{sid}:{}", self.logon_time))
+    }
+
+    fn locked_console(&self, id: u32) -> bool {
+        self.active && self.locked && self.logon_time > 0 && active_console_session_id() == Some(id)
+    }
 }
 
 struct PhysicalPixelContext(DPI_AWARENESS_CONTEXT);

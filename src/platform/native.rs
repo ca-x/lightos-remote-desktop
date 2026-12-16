@@ -1327,7 +1327,7 @@ fn run_input(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let active = || {
+            let authorized = || {
                 keep_running(shared, cancelled)
                     && shared.epoch.load(Ordering::Acquire) == epoch
                     && shared.displayed_surface() == surface
@@ -1337,16 +1337,23 @@ fn run_input(
                                 lock_epoch == epoch && surface == Some(NativeSurface::LockScreen)
                             })
                     })
+            };
+            let active = || {
+                authorized()
                     && platform
                         .session_surface(key)
                         .is_ok_and(|current| current == surface)
             };
-            let result = if !active()
+            // Held::apply revalidates the OS surface immediately before
+            // desktop injection. Lock-screen paths can bypass Held::apply,
+            // so keep the extra surface check for those commands.
+            let result = if !authorized()
                 || (locked
-                    && matches!(&command, InputCommand::Text { .. })
-                    && !guard
-                        .as_ref()
-                        .is_some_and(|g| g.lock_screen_epoch == Some(epoch)))
+                    && (!active()
+                        || (matches!(&command, InputCommand::Text { .. })
+                            && !guard
+                                .as_ref()
+                                .is_some_and(|g| g.lock_screen_epoch == Some(epoch)))))
             {
                 Ok(())
             } else if locked {
