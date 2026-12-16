@@ -112,7 +112,7 @@ impl Link {
     }
     pub fn submit(
         &mut self,
-        at: Instant,
+        (captured, at): (Instant, Instant),
         data: Vec<u8>,
         fps: u32,
         size: (u32, u32),
@@ -156,7 +156,7 @@ impl Link {
         // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;
         if !data.is_empty() {
-            self.video.try_send((at, data)).map_err(|_| ())?;
+            self.video.try_send((captured, data)).map_err(|_| ())?;
             self.writable = false;
             self.refresh = false;
         }
@@ -274,7 +274,10 @@ impl Transport {
         config.connect_timeout = Duration::from_secs(5);
         config.initial_bps = 4_000_000;
         config.desired_bps = 24_000_000;
-        let (mut rtc, mut answer) = Session::accept(config, &offer, Instant::now())?;
+        let start = Instant::now();
+        let (mut rtc, mut answer) = Session::accept(config, &offer, start)?;
+        let mut last_video: Option<Instant> = None;
+        let mut last_audio: Option<Instant> = None;
         let selected = rtc.negotiated();
         let h265 = selected.video.codec == Codec::H265;
         let backend = match selected.video.codec {
@@ -349,9 +352,16 @@ impl Transport {
                 _=tokio::time::sleep_until(next.into())=>rtc.handle_timeout(Instant::now())?,
                 next=self.frames.recv(),if writable=>{
                     granted = false;
-                    let Some((at,data))=next else {break};
+                    let Some((captured,data))=next else {break};
+                    // Use the capture clock for live frames. An initial static
+                    // screen or a repeated keyframe needs a fresh timestamp.
+                    let now = Instant::now();
+                    let at = if captured >= start && captured <= now &&
+                        last_video.is_none_or(|prev| captured.saturating_duration_since(prev) >= Duration::from_micros(100)) {
+                        captured
+                    } else { now };
                     match rtc.write_video(selected.video.codec,at,data) {
-                        Ok(())=>{},
+                        Ok(())=>{last_video=Some(at);},
                         Err(Error::Backpressure|Error::KeyframeRequired)=>self.event(Event::Key).await?,
                         Err(error)=>return Err(error.into()),
                     }
@@ -372,7 +382,21 @@ impl Transport {
                 }
                 result=read_audio(&mut audio,&mut opus)=>{
                     if let Ok(len @ 1..=1100)=result && self.current() && !self.state.backend.audio_paused() {
-                        rtc.write_opus(Instant::now(),&opus[..len])?;
+                        // Opus carries 960 samples per packet. Suppress callback
+                        // jitter but preserve real gaps after stalls or drops.
+                        let now = Instant::now();
+                        let sampled = audio.as_ref().and_then(|a|a.captured_at()).unwrap_or(now).clamp(start,now);
+                        let at = match last_audio {
+                            Some(prev) => {
+                                let expected = prev + Duration::from_millis(20);
+                                let drift = expected.max(sampled).duration_since(expected.min(sampled));
+                                if drift <= Duration::from_millis(6) { expected }
+                                else { sampled.max(prev + Duration::from_micros(100)) }
+                            }
+                            None => sampled,
+                        };
+                        rtc.write_opus(at,&opus[..len])?;
+                        last_audio=Some(at);
                         samples+=1;
                     }else{audio.take();self.signal(json!({"type":"rtc_audio_failed"})).await?;}
                 }

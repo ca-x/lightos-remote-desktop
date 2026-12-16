@@ -3,12 +3,14 @@
 type Sample = RTCInboundRtpStreamStats & {
   powerEfficientDecoder?: boolean; decoderImplementation?: string;
   freezeCount?: number; totalFreezesDuration?: number;
+  estimatedPlayoutTimestamp?: number;
 };
 const show = (n?: number, digits=1) => n != null && Number.isFinite(n) ? n.toFixed(digits) : "—";
 export class ReceiverStats {
   private last?: Sample;
+  private lastAudio?: Sample;
   private running = false;
-  private target?: number;
+  private targets = new WeakMap<RTCRtpReceiver, number>();
   private overloaded = 0;
   private capability = "";
   private hint = "";
@@ -35,19 +37,25 @@ export class ReceiverStats {
   bps = 0;
   jitterMs = 0;
   loss=0;
-  async poll(pc: RTCPeerConnection, rtt: number, loss: number, overload: () => void) {
+  async poll(pc: RTCPeerConnection, rtt: number, loss: number, audioEnabled: boolean, overload: () => void) {
     this.loss=Number.isFinite(loss) && loss<1 ? loss : 0;
     if (this.running || document.hidden) return;
     this.running = true;
     try {
       const receiver = pc.getReceivers().find(r=>r.track.kind==="video");
       if (!receiver) return;
-      const report = await receiver.getStats();
+      const report = await pc.getStats();
       if (pc.connectionState === "closed") return;
-      let row: Sample|undefined;
-      report.forEach(item=>{ if (item.type==="inbound-rtp" && (item.kind??item.mediaType)==="video" && (!row || item.bytesReceived>(row.bytesReceived??0))) row=item; });
+      let row: Sample|undefined, audio: Sample|undefined;
+      report.forEach(item=>{
+        if (item.type !== "inbound-rtp") return;
+        const kind = item.kind ?? item.mediaType;
+        if (kind === "video" && (!row || item.bytesReceived > (row.bytesReceived ?? 0))) row = item;
+        if (kind === "audio" && (!audio || item.bytesReceived > (audio.bytesReceived ?? 0))) audio = item;
+      });
       if (!row) return;
-      const v = row, prev = this.last;
+      const v = row, prev = this.last, prevAudio = this.lastAudio;
+      this.lastAudio = audioEnabled ? audio : undefined;
       this.last = v;
       if (!prev || v.ssrc !== prev.ssrc || v.timestamp <= prev.timestamp) return;
       const ms = v.timestamp-prev.timestamp;
@@ -60,19 +68,29 @@ export class ReceiverStats {
       this.bps = (Number(v.bytesReceived)-Number(prev.bytesReceived))*8000/ms;
       this.jitterMs = Number(v.jitter)*1000;
       const power = v.powerEfficientDecoder === true ? "节能解码" : v.powerEfficientDecoder === false ? "非节能解码" : "加速未知";
+      // getStats retains the last inbound audio record while the audio track is muted.
+      const skew = audioEnabled && audio && prevAudio && audio.ssrc === prevAudio.ssrc &&
+        Number(audio.packetsReceived) > Number(prevAudio.packetsReceived) &&
+        typeof v.estimatedPlayoutTimestamp === "number" && typeof audio.estimatedPlayoutTimestamp === "number"
+        ? v.estimatedPlayoutTimestamp - audio.estimatedPlayoutTimestamp : NaN;
       this.details = [
         [v.decoderImplementation || "解码器未知",power+this.hint].join(" · "),
         "解码 " + show(fps) + " FPS · " + show(decode) + " ms · 丢帧 " + show(dropped,0),
         "抖动 " + show(this.jitterMs) + " ms · 缓冲 " + show(buffer) + " ms",
         "浏览器冻结 " + show(v.freezeCount,0) + " 次 · " + show(v.totalFreezesDuration,2) + " s",
+        ...(frames > 0 && Number.isFinite(skew) ? ["音视频播放时差 " + show(skew) + " ms"] : []),
       ].join("\n");
       if (frames>=5 && ms<3000) {
         void this.inspect(pc,report,v,fps);
         const pressured = decode*fps>850 || dropped>Math.max(3,frames/5);
-        if ("jitterBufferTarget" in receiver && Number.isFinite(this.jitterMs)) {
-          const target = pressured ? 0 : Math.min(70,Math.round(this.jitterMs*1.5+Math.min(15,rtt/10)));
-          if (this.target===undefined || Math.abs(target-this.target)>=8) {
-            try { receiver.jitterBufferTarget = target; this.target=target; } catch { /* browser managed */ }
+        if (Number.isFinite(this.jitterMs)) {
+          const stable = rtt < 35 && this.loss < 0.01 && this.jitterMs < 8;
+          const target = pressured || stable ? 0 : Math.min(70,Math.round(this.jitterMs*1.5+Math.min(15,rtt/10)));
+          for (const track of pc.getReceivers()) {
+            if (!("jitterBufferTarget" in track)) continue;
+            const previous = this.targets.get(track);
+            if (previous !== undefined && (target === previous || (target > 0 && Math.abs(target - previous) < 8))) continue;
+            try { track.jitterBufferTarget = target; this.targets.set(track,target); } catch { /* browser managed */ }
           }
         }
         this.overloaded = pressured && dropped>1 && loss<0.01 && this.jitterMs<12 ? this.overloaded+1 : 0;

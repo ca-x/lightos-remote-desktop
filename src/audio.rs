@@ -1,4 +1,3 @@
-#[cfg(any(target_os = "linux", test))]
 use std::time::{Duration, Instant};
 use std::{
     collections::VecDeque,
@@ -16,6 +15,10 @@ use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
 
 pub trait AudioCapture: Send {
+    /// Estimated time of the first PCM sample in the last packet read.
+    fn captured_at(&self) -> Option<Instant> {
+        None
+    }
     fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> BoxFuture<'a, std::io::Result<usize>>;
 }
 
@@ -71,6 +74,9 @@ impl PrivateAudio {
     }
 }
 impl AudioCapture for PrivateAudio {
+    fn captured_at(&self) -> Option<Instant> {
+        self.capture.as_ref()?.captured_at()
+    }
     fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> BoxFuture<'a, std::io::Result<usize>> {
         Box::pin(async move {
             loop {
@@ -113,7 +119,16 @@ impl AudioCaptureFactory for UnavailableAudio {
 mod pulse;
 
 const PACKET_BYTES: usize = 3840;
-type Packet = Arc<[u8]>;
+struct Packet {
+    bytes: Arc<[u8]>,
+    captured_at: Instant,
+}
+impl std::ops::Deref for Packet {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,6 +147,7 @@ struct PacketQueue {
 #[derive(Default)]
 struct QueueState {
     packets: VecDeque<Packet>,
+    last_read: Option<Instant>,
     closed: bool,
 }
 
@@ -153,6 +169,7 @@ impl PacketQueue {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         state.packets.clear();
+        state.last_read = None;
         drop(state);
         self.ready.notify_one();
     }
@@ -267,6 +284,7 @@ impl AudioStream {
             {
                 let mut state = self.packets.state.lock().unwrap();
                 if let Some(packet) = state.packets.pop_front() {
+                    state.last_read = Some(packet.captured_at);
                     buffer[..packet.len()].copy_from_slice(&packet);
                     return Ok(packet.len());
                 }
@@ -280,6 +298,9 @@ impl AudioStream {
 }
 
 impl AudioCapture for AudioStream {
+    fn captured_at(&self) -> Option<Instant> {
+        self.packets.state.lock().unwrap().last_read
+    }
     fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> BoxFuture<'a, std::io::Result<usize>> {
         Box::pin(AudioStream::read(self, buffer))
     }
@@ -339,11 +360,17 @@ impl Packetizer {
         } else {
             PACKET_BYTES
         };
+        let received = Instant::now();
         while !data.is_empty() {
             let length = (packet_bytes - self.pending.len()).min(data.len());
             self.pending.extend_from_slice(&data[..length]);
             data = &data[length..];
             if self.pending.len() == packet_bytes {
+                // Input is interleaved stereo f32 at 48 kHz. Subtract both
+                // the packet and any later samples delivered in this callback.
+                let age =
+                    Duration::from_secs_f64((packet_bytes + data.len()) as f64 / (48000.0 * 8.0));
+                let captured_at = received.checked_sub(age).unwrap_or(received);
                 if let Some(encoder) = self.encoder.as_mut() {
                     for (sample, bytes) in
                         self.samples.iter_mut().zip(self.pending.as_chunks::<4>().0)
@@ -356,12 +383,18 @@ impl Packetizer {
                         };
                     }
                     let length = encoder.encode_float(&self.samples, &mut self.encoded)?;
-                    packets.push(Arc::from(&self.encoded[..length]));
+                    packets.push(Packet {
+                        bytes: Arc::from(&self.encoded[..length]),
+                        captured_at,
+                    });
                     self.pending.clear();
                 } else {
                     let ready =
                         std::mem::replace(&mut self.pending, Vec::with_capacity(PACKET_BYTES));
-                    packets.push(ready.into());
+                    packets.push(Packet {
+                        bytes: ready.into(),
+                        captured_at,
+                    });
                 }
             }
         }
@@ -387,9 +420,15 @@ mod tests {
     #[test]
     fn closed_audio_queue_discards_backlog_and_rejects_late_native_callbacks() {
         let queue = PacketQueue::default();
-        queue.push(Arc::from([7u8; 4]));
+        queue.push(Packet {
+            bytes: Arc::from([7u8; 4]),
+            captured_at: Instant::now(),
+        });
         queue.close();
-        queue.push(Arc::from([9u8; 4]));
+        queue.push(Packet {
+            bytes: Arc::from([9u8; 4]),
+            captured_at: Instant::now(),
+        });
         let state = queue.state.lock().unwrap();
         assert!(state.closed);
         assert!(state.packets.is_empty());

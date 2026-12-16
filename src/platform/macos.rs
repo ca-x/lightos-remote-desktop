@@ -949,6 +949,9 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
 
 struct GuardedAudio(Option<AudioStream>);
 impl AudioCapture for GuardedAudio {
+    fn captured_at(&self) -> Option<Instant> {
+        self.0.as_ref()?.captured_at()
+    }
     fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> BoxFuture<'a, io::Result<usize>> {
         Box::pin(async move {
             if !audio_allowed().unwrap_or(false) {

@@ -150,7 +150,9 @@ export function createClient(options: ClientOptions = {}) {
         send,
         frame(video, codec, backend, width, height, embedded) {
           if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
-          if (!validDimensions(video.videoWidth, video.videoHeight)) throw Error("Invalid RTC frame");
+          const videoWidth = "displayWidth" in video ? video.displayWidth : video.videoWidth;
+          const videoHeight = "displayHeight" in video ? video.displayHeight : video.videoHeight;
+          if (!validDimensions(videoWidth, videoHeight)) throw Error("Invalid RTC frame");
           if (!current.playing) {
             renderSamples.length = 0;
             if(!avcOnly || codec==="H.265")rtcFailure="";
@@ -161,7 +163,7 @@ export function createClient(options: ClientOptions = {}) {
             waitingForBackend = false;
           }
           if (validDimensions(width, height)) frameSourceSizes.set(0, {width, height});
-          resizeCanvas(video.videoWidth,video.videoHeight,0);
+          resizeCanvas(videoWidth,videoHeight,0);
           const drawStart = performance.now();
           drawing?.drawImage(video,0,0,canvas.width,canvas.height);
           cursor.present(embedded);

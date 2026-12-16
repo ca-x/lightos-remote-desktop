@@ -4,7 +4,7 @@ import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
   send: Send;
-  frame(video: HTMLVideoElement, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
+  frame(video: HTMLVideoElement | VideoFrame, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
   failed(retryAVC: boolean): void;
   audioFailed(): void;
 }
@@ -55,9 +55,7 @@ export class DesktopPeer {
         return;
       }
       track.onended = () => this.fail();
-      this.video.srcObject = new MediaStream([track]);
-      this.video.requestVideoFrameCallback(this.draw);
-      void this.video.play().catch(() => this.fail());
+      if (!this.readFrames(track)) this.playVideo(track);
     };
     this.timeout = window.setTimeout(() => this.fail(), 6500);
     void this.offer(audio).catch(() => this.fail());
@@ -77,13 +75,79 @@ export class DesktopPeer {
     if (!this.closed && !this.hooks.send({type:"rtc_offer",id:this.id,sdp:this.pc.localDescription?.sdp,
       video_codec:this.preference})) this.fail();
   }
+  private reader?: ReadableStreamDefaultReader<VideoFrame>;
+  private pending?: VideoFrame;
+  private paint?: number;
+  private show(frame: HTMLVideoElement | VideoFrame) {
+    this.hooks.frame(frame, this.codec, this.backend, this.width, this.height, this.embedded);
+    this.lastFrame = performance.now();
+    this.playing = true;
+    clearTimeout(this.timeout);
+  }
+  private playVideo(track: MediaStreamTrack) {
+    if (this.closed) return;
+    this.video.srcObject = new MediaStream([track]);
+    this.video.requestVideoFrameCallback(this.draw);
+    void this.video.play().catch(() => this.fail());
+  }
+  private stopReader() {
+    if (this.paint !== undefined) cancelAnimationFrame(this.paint);
+    this.paint = undefined;
+    this.pending?.close();
+    this.pending = undefined;
+    void this.reader?.cancel().catch(()=>{});
+    this.reader = undefined;
+  }
+  private readFrames(track: MediaStreamTrack) {
+    // Some browsers expose the track processor only in workers. Keep their
+    // native video callback path, also used if a surface cannot be drawn.
+    const Processor = (window as unknown as {MediaStreamTrackProcessor?: new (
+      opts: {track: MediaStreamTrack; maxBufferSize: number}
+    ) => {readable: ReadableStream<VideoFrame>}}).MediaStreamTrackProcessor;
+    if (!Processor) return false;
+    let reader: ReadableStreamDefaultReader<VideoFrame>;
+    try { reader = new Processor({track,maxBufferSize:1}).readable.getReader(); }
+    catch { return false; }
+    this.reader = reader;
+    const fallback = () => {
+      if (this.reader !== reader || this.closed) return;
+      this.stopReader();
+      this.playVideo(track);
+    };
+    const render = () => {
+      this.paint = undefined;
+      const frame = this.pending;
+      this.pending = undefined;
+      if (!frame) return;
+      try { if (!this.closed && this.reader === reader) this.show(frame); }
+      catch { fallback(); }
+      finally { frame.close(); }
+    };
+    void (async () => {
+      try {
+        while (!this.closed && this.reader === reader) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          if (this.closed || this.reader !== reader) { value.close(); break; }
+          // Only coalesce decoded surfaces, never predictive input packets.
+          this.pending?.close();
+          this.pending = value;
+          if (this.paint === undefined) {
+            // An isolated keypress should not pay an extra display interval.
+            // Only merge bursts that arrive faster than a 120 Hz display.
+            if (!this.playing || (!document.hidden && performance.now() - this.lastFrame >= 8)) render();
+            else this.paint = requestAnimationFrame(render);
+          }
+        }
+      } catch { /* playVideo retries the same authorized track */ }
+      finally { fallback(); reader.releaseLock(); }
+    })();
+    return true;
+  }
   private draw = () => {
     if (this.closed) return;
     try {
-      this.hooks.frame(this.video, this.codec, this.backend, this.width, this.height, this.embedded);
-      this.lastFrame = performance.now();
-      this.playing = true;
-      clearTimeout(this.timeout);
+      this.show(this.video);
       this.video.requestVideoFrameCallback(this.draw);
     } catch { this.fail(); }
   };
@@ -111,7 +175,7 @@ export class DesktopPeer {
         const count = Number(value.packets)-this.packets;
         const ratio = count>0 ? ((retransmits-this.previousRtx)*100/count).toFixed(1)+"%" : "—";
         this.previousRtx = retransmits;
-        void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),()=>{
+        void this.receiverStats.poll(this.pc,Number(value.rtt_ms)||0,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
         });
         this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n丢包 " + loss + " · 重传 " + ratio;
@@ -154,6 +218,7 @@ export class DesktopPeer {
   close(flush = true) {
     if (this.closed) return;
     this.closed = true;
+    this.stopReader();
     this.stopAudio();
     clearTimeout(this.timeout);
     clearTimeout(this.stalled);
