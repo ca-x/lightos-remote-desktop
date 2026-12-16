@@ -171,9 +171,13 @@ function Workspace() {
   const version = document.querySelector<HTMLMetaElement>('meta[name="lightos-version"]')?.content ?? "";
   useLayoutEffect(() => { popover.current = { open, close }; });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let client: ReturnType<typeof createClient> | null = null;
-    const initialization = requestAnimationFrame(() => {
+    // Run once after React commits its persistent controls, before the
+    // next paint. A discarded mount must never take the controller lease.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
       client = createClient({
         translate: translateClient,
         lightBook: inputState.current.showDeck,
@@ -209,9 +213,8 @@ function Workspace() {
         },
       });
       lifecycle.current = client;
-      void client.refreshDesktops();
     });
-    return () => { cancelAnimationFrame(initialization); lifecycle.current = null; client?.destroy(); };
+    return () => { cancelled = true; lifecycle.current = null; client?.destroy(); };
   }, []);
 
   useLayoutEffect(() => {

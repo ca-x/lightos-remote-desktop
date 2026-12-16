@@ -104,7 +104,7 @@ export function createClient(options: ClientOptions = {}) {
   let retries = 0;
   let waitingForFrame = true;
   let retainedFrame = false;
-  let firstFit: { width: number; height: number; timer: Timer; decoded: boolean } | null = null;
+  let firstFit: { width: number; height: number; timer: Timer } | null = null;
   let interruption = 0;
   let failures = 0;
   let retryAt = 0;
@@ -697,7 +697,6 @@ export function createClient(options: ClientOptions = {}) {
     const fit = firstFit;
     if (!fit) return;
     cancelFirstFit();
-    if (fit.decoded) presentFrame();
     if (!nativeViewport) {
       // Let the socket decoder acknowledge the frame before changing codecs.
       const session = generation;
@@ -720,13 +719,10 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function recordFrame(codec: string, started?: number, id?: number | null, rtc = false) {
-    // A JPEG or keyframe from before the resize can already be in flight.
-    // Decode and acknowledge it normally, but keep the loader until the
-    // first new capture. A static or unsupported display must still open.
-    if (firstFit) {
-      firstFit.decoded = true;
-      if (sourceWidth !== firstFit.width || sourceHeight !== firstFit.height) finishFirstFit();
-    } else presentFrame();
+    // A valid image from this controller is usable immediately. Hold only
+    // the codec upgrade during the initial resize, never the visible frame.
+    presentFrame();
+    if (firstFit && (sourceWidth !== firstFit.width || sourceHeight !== firstFit.height)) finishFirstFit();
     if (typeof id === "number") {
       const embedded = frameCursorModes.get(id);
       if (typeof embedded === "boolean") cursor.present(embedded);
@@ -742,7 +738,7 @@ export function createClient(options: ClientOptions = {}) {
       connectionDetails = "";
       renderSamples.length = 0;
     }
-    if (!firstFit && !document.hidden) renderedFrames += 1;
+    if (!document.hidden) renderedFrames += 1;
     if (started !== undefined) {
       renderSamples.push(Math.max(0, performance.now() - started));
       if (renderSamples.length > 120) renderSamples.shift();
@@ -2814,7 +2810,7 @@ export function createClient(options: ClientOptions = {}) {
     if (requestSize(width, height, scaled ? scale : undefined)) {
       if (initial && bounds && waitingForFrame && !retainedFrame &&
           Math.abs(sourceWidth * height / (sourceHeight * width) - 1) > 0.1) {
-        firstFit = { width: sourceWidth, height: sourceHeight, decoded: false, timer: setTimeout(finishFirstFit, 1000) };
+        firstFit = { width: sourceWidth, height: sourceHeight, timer: setTimeout(finishFirstFit, 250) };
       }
       lastDockFrame = dockFrame;
       lastAutoResolution = resolution;

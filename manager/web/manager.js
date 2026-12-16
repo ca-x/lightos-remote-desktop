@@ -538,7 +538,10 @@
     p.connect.hidden = !canConnect;
     if (canConnect) {
       const enter = requestOnConnect ? (zh ? "授权并连接" : "Allow and connect") : state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
-      p.connect.href = requestOnConnect ? "#permission-dialog" : item.can_launch ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
+      // A registered, ready viewer can open through the authorized gateway.
+      // Only a cold host needs the extra launch page and discovery round-trip.
+      const warm = item.can_connect && item.ready && /^[a-f0-9]{32}$/.test(item.id) && item.url === "/desktop/"+item.id+"/";
+      p.connect.href = requestOnConnect ? "#permission-dialog" : item.can_launch && !warm ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
       p.connectLabel.textContent = enter;
       p.connect.ariaLabel = `${enter}: ${item.name}`;
     } else {
@@ -727,7 +730,10 @@
     style.rel = "stylesheet";
     style.href = "/viewer/style.css";
     const loaded = new Promise((resolve,reject) => {style.onload=resolve;style.onerror=reject;});
-    document.head.append(style);
+    const viewer = document.createElement("link");
+    viewer.rel = "modulepreload";
+    viewer.href = "/viewer/app.js";
+    document.head.append(style,viewer);
     const {animateConnection} = await import("/connecting.js");
     const stop = animateConnection(loader);
     await loaded;

@@ -85,9 +85,12 @@ let revision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let failed = false;
 let account = !!meta;
+let initialLoad: Promise<Record<string, unknown> | null> | undefined;
+const initialKeys = new Set<string>();
 
 export function preferenceValue(key: string) {
-  if (account) return current.get(key) ?? null;
+  if (initialLoad) initialKeys.add(key);
+  if (account || initialLoad) return current.get(key) ?? null;
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -105,14 +108,18 @@ if (meta) accept(JSON.parse(meta.content),false);
 
 // A direct link from LightOS uses its own authenticated gateway instead of
 // the remote manager's decorated HTML. An independent viewer stays local.
-export async function loadLightOSPreferences() {
-  try {
-    const response = await fetch(endpoint, {cache:"no-store",signal:AbortSignal.timeout(1800)});
-    if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
-    const values = await response.json();
-    account = true;
-    accept(values,false);
-  } catch { /* LightOS can also run without the optional remote application. */ }
+export function loadLightOSPreferences() {
+  if (account || initialLoad) return;
+  // Fetch concurrently with the first connection. Apply after the viewer's
+  // listeners mount, preserving edits made while the gateway was starting.
+  initialLoad = fetch(endpoint, {cache:"no-store",signal:AbortSignal.timeout(1800)})
+    .then(response => response.ok && response.headers.get("content-type")?.includes("application/json")
+      ? response.json() : null)
+    .catch(() => null);
+}
+
+function useLocalPreferences(key: string, value: string) {
+  try { localStorage.setItem(key,value); } catch { /* storage unavailable */ }
 }
 
 function failure(value: boolean) {
@@ -122,7 +129,7 @@ function failure(value: boolean) {
 }
 
 async function flush() {
-  if (writing || !pending.size) return;
+  if (!account || writing || !pending.size) return;
   clearTimeout(timer);
   writing = true;
   const sent = new Map(pending);
@@ -147,10 +154,7 @@ async function flush() {
 }
 
 export function savePreference(key: string,value: string) {
-  if (!account) {
-    try { localStorage.setItem(key,value); } catch {}
-    return;
-  }
+  if (!account && !initialLoad) return useLocalPreferences(key,value);
   if (current.get(key) === value) return;
   revision++;
   current.set(key,value);
@@ -161,8 +165,28 @@ export function savePreference(key: string,value: string) {
 }
 
 export function watchControlPreferences() {
-  if (!account) return;
+  if (!account && !initialLoad) return;
+  let disposed = false;
+  if (initialLoad) void initialLoad.then(values => {
+    if (disposed) return;
+    initialLoad = undefined;
+    if (values && typeof values === "object" && !Array.isArray(values)) {
+      account = true;
+      accept(values,true);
+      void flush();
+    } else {
+      for (const [key,value] of pending) useLocalPreferences(key,value);
+      pending.clear();
+      // The optional account service isn't installed. Read local choices.
+      for (const key of initialKeys) {
+        const newValue = preferenceValue(key);
+        if (newValue !== null) window.dispatchEvent(new StorageEvent("storage",{key,newValue}));
+      }
+    }
+    initialKeys.clear();
+  });
   const poll = async () => {
+    if (!account) return;
     if (pending.size) { void flush(); return; }
     if (document.hidden || reading || writing) return;
     reading = true;
@@ -181,6 +205,7 @@ export function watchControlPreferences() {
   window.addEventListener("pagehide",flush);
   document.addEventListener("visibilitychange",poll);
   return () => {
+    disposed = true;
     clearInterval(interval);
     window.removeEventListener("online",poll);
     window.removeEventListener("focus",poll);

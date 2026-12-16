@@ -787,6 +787,10 @@ async fn upgrade(
             *owner = Some(BrowserController { cancelled: takeover.clone(), target: selected_target.clone() });
             drop(owner);
             let mut lease = ControllerLease { state: state.clone() };
+            // Probe only the encoders, in parallel with desktop startup. The
+            // authorized controller still owns all capture and frame delivery.
+            let codecs = state.codec_capabilities.clone();
+            tokio::spawn(async move { codecs.capabilities(HardwareEncoders::discover()).await; });
             let cancelled = Arc::new(AtomicBool::new(false));
             let initialize_cancelled = cancelled.clone();
             let (authorization, mut authorization_notice) = tokio::sync::oneshot::channel();
@@ -1044,6 +1048,14 @@ async fn stream_connection(
         }
     }
     let _restore = RestoreDisplay(state.displays.clone());
+    let discovery = state.clone();
+    let desktop_options = tokio::task::spawn_blocking(move || {
+        discovery
+            .host
+            .primary_displays()
+            .map(AppState::primary_options)
+            .unwrap_or_else(|| discovery.desktop_options(discovery.probe_physical(false, None)))
+    });
     let display_capabilities = state.displays.capabilities().await;
     let cursor_scope = state.cursor_hub.start(state.backend.clone());
     let clipboard_cancellation = cursor_scope.cancellation();
@@ -1073,16 +1085,7 @@ async fn stream_connection(
         .filter(|c| c.available)
         .map(|c| c.codec)
         .collect();
-    let discovery = state.clone();
-    let desktop_options = tokio::task::spawn_blocking(move || {
-        discovery
-            .host
-            .primary_displays()
-            .map(AppState::primary_options)
-            .unwrap_or_else(|| discovery.desktop_options(discovery.probe_physical(false, None)))
-    })
-    .await
-    .ok()?;
+    let desktop_options = desktop_options.await.ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
         json!({"type":"ready","rtc":true,"data_channel":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_binary":true,"rich_clipboard":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
@@ -1223,13 +1226,17 @@ async fn stream_connection(
                     let _ = timeout(STREAM_WRITE_TIMEOUT,writer.send(message)).await;
                     break;
                 }
-                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline), if state.codec_capabilities.initialized() && (can_encode || state.backend.paused()) => {
+                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline), if ((!first_video_sent && !live) || state.codec_capabilities.initialized()) && (can_encode || state.backend.paused()) => {
                     if changed.is_err() { break; }
-                    // A frame can win this select before the capability update.
-                    // Select from the completed probe before encoding that frame.
-                    let Some(current_capabilities) = state.codec_capabilities.initialized_snapshot() else { continue; };
-                    codec_capabilities = current_capabilities;
-                    if h264 && !live {
+                    // A cold hardware probe may take seconds. Send one current,
+                    // privacy-checked JPEG without changing the negotiated codec.
+                    // Wait for the real probe before selecting any video encoder.
+                    let bootstrap = match state.codec_capabilities.initialized_snapshot() {
+                        Some(current) => { codec_capabilities = current; false }
+                        None if !first_video_sent && !live => true,
+                        None => continue,
+                    };
+                    if h264 && !live && !bootstrap {
                         let next = choose_h264_backend(backend_preference, &codec_capabilities, &excluded_backends);
                         if next != selected_backend {
                             selected_backend = next;
@@ -1298,7 +1305,7 @@ async fn stream_connection(
                         refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(145));
                     }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
-                    let native_path=(h264 || live) && frame.has_native_pixels() && selected_backend==Some(EncoderBackend::VideoToolbox);
+                    let native_path=!bootstrap && (h264 || live) && frame.has_native_pixels() && selected_backend==Some(EncoderBackend::VideoToolbox);
                     let scaled_pixels = if !native_path && (width, height) != source_size {
                         let mut worker = scaler.take().unwrap_or_else(RgbaScaler::default);
                         let source_frame = frame.clone();
@@ -1316,7 +1323,11 @@ async fn stream_connection(
                         Some(pixels)
                     } else { scaler = None; None };
                     let mut packet = None;
-                    if h264 || live {
+                    if bootstrap && h264 {
+                        // A static screen still needs a keyframe on probe completion.
+                        pacing_tx.send_modify(FrameScheduler::frame_skipped);
+                    }
+                    if !bootstrap && (h264 || live) {
                         // OpenH264 clamps its codec clock to 60 internally. Keep
                         // that compatibility backend's rate readback valid;
                         // hardware encoders retain the configured 120 FPS clock.

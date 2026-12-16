@@ -101,6 +101,10 @@ async function connect() {
       lastLaunch=Date.now();
       const launch = await fetch("/api/hosts/"+id+"/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",signal:AbortSignal.timeout(16000)});
       if (!launch.ok || launch.redirected) throw Error();
+      // The agent may already have reported readiness while the POST ran.
+      // Recheck once immediately, then back off as before if still starting.
+      retry = setTimeout(connect, 0);
+      return;
     }
     if (card.hidden && lastLaunch && Date.now()-lastLaunch<10000) {
       retry=setTimeout(connect,700);
