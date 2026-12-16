@@ -694,12 +694,21 @@ export function createClient(options: ClientOptions = {}) {
   const decodeSamples: number[] = [];
   const refreshSamples: number[] = [];
   let refreshFrame: number | null = null;
+  let pendingSurfaceFrame: {
+    frame: VideoFrame;
+    id: number | null | undefined;
+    started?: number;
+    decoded: number;
+  } | null = null;
   let lastDraw = 0;
+  let drawPending = false;
   let refreshedFrames = 0;
   let decodedFrames = 0;
   let displayedFormat = "";
 
   function resetDisplaySamples() {
+    discardSurface();
+    drawPending = false;
     if (refreshFrame !== null) cancelAnimationFrame(refreshFrame);
     refreshFrame = null;
     renderSamples.length = decodeSamples.length = refreshSamples.length = 0;
@@ -720,8 +729,21 @@ export function createClient(options: ClientOptions = {}) {
   // Count only the newest draw per visible browser refresh opportunity.
   // rAF measures scheduling, not GPU completion or physical scan-out.
   function onRefresh() {
+    if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || switchingDesktop) {
+      discardSurface();
+      drawPending = false;
+      refreshFrame = null;
+      return;
+    }
+    // Keep the handle until the last draw so recordFrame cannot schedule a
+    // second callback for this refresh. A stream change cancels the old one.
+    if (pendingSurfaceFrame) {
+      try { paintSurface(); }
+      catch (error) { refreshFrame = null; fallbackVideo(errorMessage(error)); return; }
+    }
     refreshFrame = null;
-    if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || switchingDesktop) return;
+    if (!drawPending) return;
+    drawPending = false;
     if (refreshedFrames === 0 && openingMarks.has("draw")) markOpening("refresh");
     refreshedFrames++;
     recordDuration(refreshSamples, performance.now() - lastDraw);
@@ -767,11 +789,11 @@ export function createClient(options: ClientOptions = {}) {
     if (lockScreenEpoch === null) preview.frame();
   }
 
-  function recordFrame(codec: string, drawStart: number, id?: number | null, rtc = false, decodeStart?: number) {
+  function recordFrame(codec: string, drawStart: number, id?: number | null, rtc = false, decodeStart?: number, decoded = drawStart) {
     const drawn = performance.now();
     if (waitingForFrame) {
       if (decodeStart !== undefined) markOpening("decodeStart", decodeStart);
-      markOpening("decoded", drawStart);
+      markOpening("decoded", decoded);
       markOpening("draw", drawn);
     }
     // Show this session's first image even while its mode is changing.
@@ -800,8 +822,9 @@ export function createClient(options: ClientOptions = {}) {
     if (!document.hidden) {
       renderedFrames++;
       if (!rtc) decodedFrames++;
-      if (decodeStart !== undefined) recordDuration(decodeSamples, drawStart - decodeStart);
+      if (decodeStart !== undefined) recordDuration(decodeSamples, decoded - decodeStart);
       recordDuration(renderSamples, drawn - drawStart);
+      drawPending = true;
       lastDraw = drawn;
       if (refreshFrame === null) refreshFrame = requestAnimationFrame(onRefresh);
     }
@@ -1818,7 +1841,49 @@ export function createClient(options: ClientOptions = {}) {
     }).finally(() => { if (session === generation && ready) acknowledgeFrame(id); });
   }
 
+  function discardSurface() {
+    pendingSurfaceFrame?.frame.close();
+    pendingSurfaceFrame = null;
+  }
+
+  function paintSurface() {
+    if (!pendingSurfaceFrame) return;
+    const { frame, id, started, decoded } = pendingSurfaceFrame;
+    pendingSurfaceFrame = null;
+    try {
+      const drawStart = performance.now();
+      resizeCanvas(frame.displayWidth, frame.displayHeight, id);
+      drawing?.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      recordFrame("H.264", drawStart, id, false, started, decoded);
+    } finally { frame.close(); }
+  }
+
+  function presentSocketVideo(frame: VideoFrame, id: number | null | undefined, started: number | undefined, decoded: number) {
+    // Preserve the first image, isolated input and geometry changes. If the
+    // decoder has a backlog, wait at most one refresh for a newer surface.
+    const source = typeof id === "number" ? frameSourceSizes.get(id) : undefined;
+    const changed = (source && (source.width !== sourceWidth || source.height !== sourceHeight)) ||
+      frame.displayWidth !== canvas.width || frame.displayHeight !== canvas.height;
+    const backlog = pendingSurfaceFrame || videoFrameIds.size || pendingVideo.length ||
+      (refreshFrame !== null && decoded - lastDraw < 1000 / (viewerHz ?? 60));
+    if (pendingSurfaceFrame) {
+      const old = pendingSurfaceFrame;
+      if (!document.hidden) {
+        decodedFrames++;
+        if (old.started !== undefined) recordDuration(decodeSamples, old.decoded - old.started);
+      }
+      discardSurface();
+    }
+    pendingSurfaceFrame = { frame, id, started, decoded };
+    if (!backlog || waitingForFrame || pendingSurface || firstFit || changed || !displayedFormat.startsWith("H.264/")) {
+      paintSurface();
+    } else if (refreshFrame === null) {
+      refreshFrame = requestAnimationFrame(onRefresh);
+    }
+  }
+
   function closeVideo() {
+    discardSurface();
     cancelTimer(videoTimer);
     videoTimer = null;
     videoToken += 1;
@@ -2005,25 +2070,28 @@ export function createClient(options: ClientOptions = {}) {
       if (!config) { fallbackVideo(`Unsupported H264 profile ${value.codec} at ${value.width}×${value.height}`); return; }
       const decoder = await createDesktopDecoder(config, {
         output(frame) {
+          if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) {
+            frame.close();
+            return;
+          }
+          if (!validDimensions(frame.displayWidth, frame.displayHeight)) {
+            frame.close();
+            fallbackVideo();
+            return;
+          }
           const decoded = performance.now();
-          try {
-            if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) return;
-            cancelTimer(videoTimer);
-            videoTimer = null;
-            if (!validDimensions(frame.displayWidth, frame.displayHeight)) { fallbackVideo(); return; }
-            if(cursorFreeFrame(videoFrameIds.get(frame.timestamp))) {
-              resizeCanvas(frame.displayWidth, frame.displayHeight, videoFrameIds.get(frame.timestamp));
-              drawing?.drawImage(frame, 0, 0, canvas.width, canvas.height);
-              recordFrame("H.264", decoded, videoFrameIds.get(frame.timestamp), false, videoDecodeStarted.get(frame.timestamp));
-            }
-            videoDecodeStarted.delete(frame.timestamp);
-            const id = videoFrameIds.get(frame.timestamp);
-            videoFrameIds.delete(frame.timestamp);
-            updateVideoWatchdog();
-            if (frameAcknowledgements) acknowledgeFrame(id);
-          } catch (error) {
-            fallbackVideo(errorMessage(error));
-          } finally { frame.close(); }
+          const id = videoFrameIds.get(frame.timestamp);
+          const started = videoDecodeStarted.get(frame.timestamp);
+          videoDecodeStarted.delete(frame.timestamp);
+          videoFrameIds.delete(frame.timestamp);
+          updateVideoWatchdog();
+          if (cursorFreeFrame(id)) {
+            try { presentSocketVideo(frame, id, started, decoded); }
+            catch (error) { fallbackVideo(errorMessage(error)); return; }
+          } else frame.close();
+          // Credit means the decoder consumed this packet. Presentation has
+          // its own counters and never withholds credit for a replaced frame.
+          if (frameAcknowledgements) acknowledgeFrame(id);
         },
         error(error) { if (token === videoToken && session === generation && ready) fallbackVideo(error.message); },
       });
@@ -2073,7 +2141,7 @@ export function createClient(options: ClientOptions = {}) {
         videoFrameIds.set(timestamp, id);
         videoDecodeStarted.set(timestamp, performance.now());
         updateVideoWatchdog();
-        videoDecoder.decode(new window.EncodedVideoChunk({ type: view.getUint8(1) === 1 ? "key" : "delta", timestamp, data: new Uint8Array(data, 10) }));
+        videoDecoder.decode(data, timestamp, view.getUint8(1) === 1);
       } catch (error) {
         fallbackVideo(error instanceof Error ? error.message : "Decoder rejected frame");
         return;

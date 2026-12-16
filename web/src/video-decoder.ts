@@ -4,7 +4,9 @@ import workerUrl from "./video-worker.js?url";
 export interface DesktopDecoder {
   readonly state: CodecState;
   readonly decodeQueueSize: number;
-  decode(chunk: EncodedVideoChunk): void;
+  // Ownership of the WebSocket packet passes to the decoder, including its
+  // ten-byte header. The payload is a view, never a second compressed copy.
+  decode(packet: ArrayBuffer, timestamp: number, key: boolean): void;
   close(): void;
   addEventListener(type: "dequeue", listener: () => void): void;
 }
@@ -15,7 +17,18 @@ export async function createDesktopDecoder(config: VideoDecoderConfig, init: Vid
   }
   const decoder = new VideoDecoder(init);
   decoder.configure(config);
-  return decoder;
+  return {
+    get state() { return decoder.state; },
+    get decodeQueueSize() { return decoder.decodeQueueSize; },
+    decode(packet, timestamp, key) {
+      const chunk: EncodedVideoChunkInit & { transfer: ArrayBuffer[] } = {
+        type: key ? "key" : "delta", timestamp, data: new Uint8Array(packet, 10), transfer: [packet],
+      };
+      decoder.decode(new EncodedVideoChunk(chunk));
+    },
+    close() { decoder.close(); },
+    addEventListener(type, listener) { decoder.addEventListener(type, listener); },
+  };
 }
 
 function workerDecoder(config: VideoDecoderConfig, init: VideoDecoderInit): Promise<DesktopDecoder> {
@@ -29,12 +42,10 @@ function workerDecoder(config: VideoDecoderConfig, init: VideoDecoderInit): Prom
     const decoder: DesktopDecoder = {
       get state() { return state; },
       get decodeQueueSize() { return queued; },
-      decode(chunk) {
+      decode(packet, timestamp, key) {
         if (state !== "configured") throw new Error("Video decoder is not configured");
-        const data = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(data);
+        worker.postMessage({ type: "decode", data: new Uint8Array(packet, 10), timestamp, key }, [packet]);
         queued += 1;
-        worker.postMessage({ type: "decode", data: data.buffer, timestamp: chunk.timestamp, key: chunk.type === "key" }, [data.buffer]);
       },
       close() { state = "closed"; queued = 0; clearTimeout(timer); worker.terminate(); },
       addEventListener(type, listener) { events.addEventListener(type, listener); },

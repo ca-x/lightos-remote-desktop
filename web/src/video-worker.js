@@ -20,7 +20,11 @@ self.onmessage = async ({ data }) => {
       self.postMessage({ type: "ready" });
     } else if (data.type === "decode") {
       if (!decoder || decoder.state !== "configured") throw new Error("Decoder not ready");
-      decoder.decode(new EncodedVideoChunk({ type: data.key ? "key" : "delta", timestamp: data.timestamp, data: data.data }));
+      // Older viewers send an ArrayBuffer containing just the payload.
+      const packet = data.data.buffer ?? data.data;
+      decoder.decode(new EncodedVideoChunk({
+        type: data.key ? "key" : "delta", timestamp: data.timestamp, data: data.data, transfer: [packet],
+      }));
     }
   } catch (error) { fail(error); }
 };
