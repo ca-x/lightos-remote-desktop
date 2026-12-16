@@ -45,6 +45,7 @@ unsafe extern "C" {
         capacity: u32,
         written: *mut u32,
     ) -> i32;
+    fn lrd_nv_force_key(ctx: *mut c_void);
     fn lrd_nv_release(ctx: *mut c_void);
 }
 struct Transform(*mut c_void, bool);
@@ -93,10 +94,13 @@ pub(super) fn open(
     let transform = Transform(handle, nv);
     let mut output =
         vec![0; (s.width * s.height * 2).clamp(1024 * 1024, 16 * 1024 * 1024) as usize];
-    Ok(Box::new(move |pixels, bps, _| {
+    Ok(Box::new(move |pixels, bps, force_key| {
         let mut written = 0;
         // The synchronous call consumes one packed RGBA or NV12 image and copies bounded output.
         let hr = unsafe {
+            if nv && force_key {
+                lrd_nv_force_key(transform.handle());
+            }
             match pixels {
                 Surface::Bytes(bytes) => encode(
                     transform.handle(),

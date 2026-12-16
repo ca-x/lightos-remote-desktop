@@ -79,6 +79,10 @@ pub enum RequestPayload<P> {
         handle: u64,
         rate: EncoderRate,
     },
+    // Only exchanged between the Windows host and its own NVENC child.
+    // The frame request that follows may carry pixels or a shared texture.
+    #[cfg(windows)]
+    NextKeyframe,
 }
 pub type Request = RequestPayload<Vec<u8>>;
 pub type RequestRef<'a> = RequestPayload<&'a [u8]>;

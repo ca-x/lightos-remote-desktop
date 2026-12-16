@@ -305,6 +305,8 @@ impl HardwareEncoders {
             worker: None,
             #[cfg(windows)]
             texture_rejected: false,
+            #[cfg(windows)]
+            force_key: false,
         }))
     }
 }
@@ -488,8 +490,20 @@ struct HardwareEncoder {
     worker: Option<Worker>,
     #[cfg(windows)]
     texture_rejected: bool,
+    #[cfg(windows)]
+    force_key: bool,
 }
 impl VideoEncoder for HardwareEncoder {
+    #[cfg(windows)]
+    fn request_keyframe(&mut self) -> bool {
+        if self.factory.native_worker.is_none() || self.backend != EncoderBackend::Nvenc {
+            return false;
+        }
+        // Coalesce PLIs until the next actual encode. Keep the worker and
+        // the registered Direct3D texture alive across a static interval.
+        self.force_key = true;
+        true
+    }
     fn dimensions(&self) -> (u32, u32) {
         (self.settings.width, self.settings.height)
     }
@@ -557,6 +571,20 @@ impl VideoEncoder for HardwareEncoder {
 }
 impl HardwareEncoder {
     async fn ensure_worker(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        if std::mem::take(&mut self.force_key)
+            && let Some(worker) = self.worker.as_mut()
+            && !matches!(
+                worker
+                    .exchange(Request::NextKeyframe, self.factory.deadlines.encode)
+                    .await,
+                Ok(Reply::Ready)
+            )
+        {
+            // A fresh worker always starts with an independent frame.
+            worker.stop().await;
+            self.worker = None;
+        }
         if self.worker.is_none() {
             let frame_size = self.settings.width as usize * self.settings.height as usize * 4;
             let mut worker = Worker::spawn(&self.factory, Some(frame_size))?;

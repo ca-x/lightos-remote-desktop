@@ -279,6 +279,11 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
                         Reply::Ready
                     })
                 }
+                RequestRef::NextKeyframe => {
+                    let encoder = encoder.as_mut().context("missing encoder")?;
+                    ensure!(encoder.request_keyframe(), "keyframe request not supported");
+                    Ok(Reply::Ready)
+                }
                 RequestRef::Texture { handle, rate } => {
                     let encoder = encoder.as_mut().context("missing encoder")?;
                     ensure!(

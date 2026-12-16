@@ -34,6 +34,7 @@ struct Nvidia {
   void *encoder = nullptr;
   uint64_t seq = 0;
   bool packed = false;
+  bool forceKey = false;
   HRESULT start(UINT w, UINT h, UINT fps, UINT bps, bool hevc) {
     static HMODULE library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr,
                                             LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -174,10 +175,11 @@ struct Nvidia {
     pic.outputBitstream = bitstream;
     pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
     pic.inputTimeStamp = seq;
-    if (!seq++)
+    if (!seq++ || forceKey)
       pic.encodePicFlags =
           NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     NV(api.nvEncEncodePicture(encoder, &pic));
+    forceKey = false;
     NV_ENC_LOCK_BITSTREAM lock = {};
     lock.version = NV_ENC_LOCK_BITSTREAM_VER;
     lock.outputBitstream = bitstream;
@@ -204,6 +206,9 @@ struct Nvidia {
   }
 };
 } // namespace
+extern "C" void lrd_nv_force_key(void *e) {
+  static_cast<Nvidia *>(e)->forceKey = true;
+}
 extern "C" void lrd_nv_release(void *e) { delete static_cast<Nvidia *>(e); }
 extern "C" void *lrd_nv_create(bool packed, UINT w, UINT h, UINT fps, UINT rate, bool hevc,
                                HRESULT *hr) {
