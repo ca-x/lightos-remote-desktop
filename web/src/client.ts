@@ -145,6 +145,34 @@ export function createClient(options: ClientOptions = {}) {
   let inputChannels = false;
   let rtcSequence = 0;
 
+  let openingVideo: { timer: Timer; input: boolean } | null = null;
+  function cancelOpeningVideo() {
+    if (openingVideo) cancelTimer(openingVideo.timer);
+    openingVideo = null;
+  }
+
+  function beginVideo() {
+    cancelOpeningVideo();
+    if (videoPreference === "jpeg" || (!remoteWindows && !/^Win/.test(navigator.platform))) {
+      requestPreferredVideo(true);
+      return;
+    }
+    // Cold Edge can block the UI for ~300 ms while starting RTC. The first
+    // NVENC open can also stall the socket. Let JPEG paint first and, if
+    // already interacting, allow one reply before starting both codecs.
+    const session = generation;
+    const start = () => {
+      if (openingVideo !== pending || session !== generation || destroyed || switchingDesktop || !ready) return;
+      // A paused surface must not initiate media. Resume on its own state event.
+      if (!desktopPaused) requestPreferredVideo(true);
+    };
+    const pending = { input: false, timer: setTimeout(() => {
+      if (pending.input || waitingForFrame) pending.timer = setTimeout(start, 240);
+      else start();
+    }, 110) };
+    openingVideo = pending;
+  }
+
   function releasePeer(restoreAudio = false) {
     const old = peer;
     peer = null;
@@ -153,7 +181,7 @@ export function createClient(options: ClientOptions = {}) {
     if (resume) void useSocketAudio(audioContext!, generation);
   }
   function offerPeer(avcOnly = false) {
-    if (!rtcAvailable || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null || videoPreference === "jpeg" ||
+    if (openingVideo !== null || !rtcAvailable || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null || videoPreference === "jpeg" ||
         typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) return;
     releasePeer(true);
     try {
@@ -1081,6 +1109,7 @@ export function createClient(options: ClientOptions = {}) {
     if ((desktopPaused || adjustingDisplay()) &&
         ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
+    if (openingVideo && ["button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) openingVideo.input = true;
     if (socket.bufferedAmount > 262144) {
       message("Connection is too slow; reconnecting to release input safely.");
       closeSocket(socket, 4001, "Input backpressure");
@@ -1166,6 +1195,7 @@ export function createClient(options: ClientOptions = {}) {
     // Keep the last presented image on transient loss only. Clear it on
     // sign-out, ownership changes, switching desktops or a locked screen.
     retainedFrame = retainedFrame && wanted && !switchingDesktop && lockScreenEpoch === null && !desktopPaused;
+    cancelOpeningVideo();
     waitingForFrame = true;
     canvas.inert = retainedFrame;
     setText("encoder-status", "");
@@ -1634,7 +1664,7 @@ export function createClient(options: ClientOptions = {}) {
       configureVideoScale();
       inputChannels = value.data_channel === true;
       rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
-      requestPreferredVideo(true);
+      beginVideo();
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
       if (sequencedFrames && frameAcknowledgements && typeof value.cursor_session === "string" && /^[0-9a-f]{32}$/.test(value.cursor_session)) {
         cursorSession = value.cursor_session;
@@ -1725,7 +1755,8 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
       else {
-        if (!peer) offerPeer(videoPreference === "h264");
+        if (openingVideo && (wasPaused || lockChanged)) beginVideo();
+        else if (!peer) offerPeer(videoPreference === "h264");
         if (cursorSession) cursor.connect(cursorSession, remoteMac && lockScreenEpoch === null);
         else cursor.present(cursorEmbedded);
         if (lockScreenEpoch === null) {
@@ -1963,6 +1994,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function requestPreferredVideo(initial = false) {
+    cancelOpeningVideo();
     // A virtual desktop starts with JPEG. Let it deliver the resized image
     // instead of switching streams twice while the old size is still queued.
     if (firstFit && !nativeViewport) return;
