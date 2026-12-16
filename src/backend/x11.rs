@@ -871,6 +871,7 @@ pub struct Backend {
     workers: Mutex<Vec<JoinHandle<()>>>,
     io_done: Mutex<sync_mpsc::Receiver<()>>,
     clipboard_directory: tempfile::TempDir,
+    desktop_target: XTarget,
 }
 
 impl Backend {
@@ -967,6 +968,7 @@ impl Backend {
             child,
             workers: Mutex::new(Vec::new()),
             io_done: Mutex::new(io_done),
+            desktop_target: target.clone(),
             clipboard_directory: tempfile::Builder::new()
                 .prefix("lrd-x11-clipboard-")
                 .permissions(std::fs::Permissions::from_mode(0o700))
@@ -1206,6 +1208,14 @@ impl DesktopBackend for Backend {
             .try_send(InputCommand::ReleaseSync { done })
             .is_ok()
             && completed.recv_timeout(REQUEST_TIMEOUT).is_ok()
+    }
+    fn file_manager(&self) -> tokio::process::Command {
+        let mut open = crate::uploads::file_manager();
+        open.env("DISPLAY", &self.desktop_target.display)
+            .env("XAUTHORITY", &self.desktop_target.authority)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        open
     }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async move {

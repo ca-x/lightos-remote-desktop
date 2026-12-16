@@ -357,6 +357,9 @@ function Workspace() {
       }
     }}
     onKeyDownCapture={(event) => { event.currentTarget.dataset.input = "keyboard"; document.documentElement.dataset.input = "keyboard"; }}>
+    <div id="upload-stack" className="upload-stack" />
+    <div id="upload-drop" className="upload-drop" hidden>{t("dropUpload")}</div>
+    <input type="file" id="upload-files" multiple hidden /><input type="file" id="upload-directory" multiple hidden />
     <canvas id="desktop" width="1280" height="720" tabIndex={0} aria-label={t("canvas")} />
     <img id="remote-cursor" className="remote-cursor" alt="" aria-hidden="true" hidden />
     {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
@@ -457,6 +460,8 @@ function Workspace() {
               {!mobile && <Menubar.Item className="session-menu-item" onSelect={() => showUtility("keyboard")}>{t("keyboardHelpTitle")}</Menubar.Item>}
             </ToolMenu>
             <ToolMenu edge={edge} id="clipboard-toggle" label={t("clipboardMenu")} icon={<Clipboard size={18} aria-hidden="true" />}>
+              <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("upload-files")}>{t("uploadFiles")}</Menubar.Item>
+              <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("upload-directory")}>{t("uploadDirectory")}</Menubar.Item>
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("paste-local")}>{t("pasteLocal")}</Menubar.Item>
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => { invoke("clipboard-get"); showUtility("clipboard"); }}>{t("getClipboard")}</Menubar.Item>
               <Menubar.Separator className="session-menu-separator" />

@@ -435,6 +435,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/audio", get(upgrade_audio))
         .route("/cursor", get(upgrade_cursor))
+        .route("/upload", get(upgrade_upload))
         .route("/clipboard", get(upgrade_clipboard))
         .route("/desktops", get(desktops));
     mount_desktop(desktop, &state.config.subfolder)
@@ -908,6 +909,23 @@ async fn upgrade_cursor(
         .max_message_size(1024)
         .on_upgrade(move |socket| crate::cursor::connection(socket, lease))
 }
+async fn upgrade_upload(
+    State(state): State<AppState>,
+    Query(request): Query<CursorRequest>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !origin_allowed(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(lease) = state.cursor_hub.attach_upload(&request.session) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    upgrade
+        .max_frame_size(64 * 1024)
+        .max_message_size(64 * 1024)
+        .on_upgrade(move |socket| crate::uploads::connection(socket, lease))
+}
 async fn upgrade_clipboard(
     State(mut state): State<AppState>,
     Query(request): Query<CursorRequest>,
@@ -1062,7 +1080,7 @@ async fn stream_connection(
     .ok()?;
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
+        json!({"type":"ready","rtc":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
 
             .to_string()
             .into(),

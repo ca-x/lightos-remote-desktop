@@ -689,6 +689,9 @@ impl DesktopBackend for GuardedBackend {
             Ok(revision)
         })
     }
+    fn file_manager(&self) -> tokio::process::Command {
+        self.inner.file_manager()
+    }
     fn clipboard_read_png(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         Box::pin(async {
             let generation = self.generation.load(Ordering::Acquire);

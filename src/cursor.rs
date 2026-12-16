@@ -36,6 +36,7 @@ struct Session {
     connected: AtomicBool,
     stop: CancellationToken,
     clipboard_connected: AtomicBool,
+    uploading: AtomicBool,
     clipboard_gate: Arc<crate::clipboard::Gate>,
     clipboard_tx: tokio::sync::mpsc::Sender<crate::clipboard::CopyRequest>,
     clipboard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::clipboard::CopyRequest>>>,
@@ -46,6 +47,32 @@ pub(crate) struct Scope {
 }
 pub(crate) struct Lease {
     session: Arc<Session>,
+}
+pub(crate) struct UploadLease {
+    session: Arc<Session>,
+    epoch: u64,
+}
+impl UploadLease {
+    pub(crate) fn current(&self) -> bool {
+        let backend = &self.session.backend;
+        !self.session.stop.is_cancelled()
+            && !backend.is_stopped()
+            && !backend.paused()
+            && backend.lock_screen_epoch().is_none()
+            && backend.privacy_epoch() == self.epoch
+    }
+    pub(crate) fn cancellation(&self) -> CancellationToken {
+        self.session.stop.clone()
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn backend(&self) -> &dyn DesktopBackend {
+        self.session.backend.as_ref()
+    }
+}
+impl Drop for UploadLease {
+    fn drop(&mut self) {
+        self.session.uploading.store(false, Ordering::Release);
+    }
 }
 pub(crate) struct ClipboardLease {
     session: Arc<Session>,
@@ -127,6 +154,7 @@ impl Hub {
             connected: AtomicBool::new(false),
             stop: CancellationToken::new(),
             clipboard_connected: AtomicBool::new(false),
+            uploading: AtomicBool::new(false),
             clipboard_gate: Arc::default(),
             clipboard_tx,
             clipboard_rx: Mutex::new(Some(clipboard_rx)),
@@ -160,6 +188,23 @@ impl Hub {
         Some(Lease {
             session: session.clone(),
         })
+    }
+    pub(crate) fn attach_upload(&self, token: &str) -> Option<UploadLease> {
+        let current = self.current.lock().ok()?;
+        let session = current.as_ref()?;
+        if session.token != token
+            || session
+                .uploading
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return None;
+        }
+        let lease = UploadLease {
+            session: session.clone(),
+            epoch: session.backend.privacy_epoch(),
+        };
+        lease.current().then_some(lease)
     }
     pub(crate) fn attach_clipboard(&self, token: &str) -> Option<ClipboardLease> {
         let current = self.current.lock().ok()?;

@@ -7,6 +7,7 @@ pub mod backend;
 mod clipboard;
 pub mod config;
 mod cursor;
+mod uploads;
 #[cfg(target_os = "linux")]
 pub mod desktop;
 #[cfg(target_os = "linux")]

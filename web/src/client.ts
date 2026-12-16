@@ -11,6 +11,7 @@ import { createNativeInput } from "./native-input";
 import type { ClientOptions, DesktopChoice, DesktopOutput, Elements, SessionView, ToolbarEdge } from "./types";
 import { createMobileControls, mobileResolution } from "./mobile";
 import { createCursorLayer } from "./cursor";
+import { createUploads } from "./uploads";
 import { createClipboard } from "./clipboard";
 import { captureResolution, sharedDesktopResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
 import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
@@ -311,6 +312,21 @@ export function createClient(options: ClientOptions = {}) {
       void nativeInput.refresh().then(() => captureKeyboard());
     } else mobile?.focusDesktop();
   }
+  let uploadAvailable=false;
+  const uploads=createUploads({
+    signal:listeners.signal, message,
+    token:()=>uploadAvailable && ready && !switchingDesktop && !desktopPaused && !destroyed && lockScreenEpoch===null ? clipboardSession : null,
+    pressure:()=>{
+      const rtt=latestRtt??0;
+      const floor=rttSamples.length ? Math.min(...rttSamples) : 0;
+      const jitter=peer?.receiverStats.jitterMs||0;
+      const loss=peer?.receiverStats.loss||0;
+      const queued=socket?.bufferedAmount??0;
+      if (loss>=.04 || queued>65536 || rtt>Math.max(140,floor+70) || jitter>40 || (pendingPing && performance.now()-pendingPing.started>300))return 2;
+      if (loss>=.015 || queued>8192 || rtt>Math.max(60,floor+25) || jitter>16 || (pipelineMetrics.encode?.p95_ms??0)>28)return 1;
+      return 0;
+    }
+  });
   const clipboard = createClipboard({ send, ready: () => ready && !desktopPaused && lockScreenEpoch === null && !destroyed, session: () => generation,
     images: () => imageClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
 
@@ -393,6 +409,7 @@ export function createClient(options: ClientOptions = {}) {
     desktopMode = mode;
     desktopConfirmed = true;
     selectedOutput = mode === "physical" ? output : null;
+    uploads.reset();
     switchingDesktop = socket !== null;
     cancelTimer(retryTimer);
     retryTimer = null;
@@ -1023,6 +1040,7 @@ export function createClient(options: ClientOptions = {}) {
     lastVideoBounds = null;
     cancelTimer(videoScaleTimer); videoScaleTimer = null;
     clipboard.reset();
+    uploads.reset();uploadAvailable=false;
     clipboardSession=null;clipboardSync=false;
     keyChords = false;
     imageClipboard = false; textClipboard = false; clipboardTextInput = false;
@@ -1318,6 +1336,7 @@ export function createClient(options: ClientOptions = {}) {
     if (clipboard.receive(value)) return;
     if (value.type === "controller_busy" || value.type === "controller_replaced") {
       preview.invalidate(false);
+      uploads.reset();
       const ownership = value.type === "controller_replaced" ? "replaced" : value.takeover_available === true ? "busy" : "unavailable";
       wanted = false;
       takeoverRequested = false;
@@ -1381,6 +1400,7 @@ export function createClient(options: ClientOptions = {}) {
       imageClipboard = value.image_clipboard === true;
       textClipboard = value.text_clipboard === true;
       clipboardTextInput = value.clipboard_text_input === true;
+      uploadAvailable=value.upload===true;
       clipboardSession=typeof value.clipboard_session==="string"&&/^[0-9a-f]{32}$/.test(value.clipboard_session)?value.clipboard_session:null;
       clipboardSync=value.clipboard_sync===true;
       resizeScaleAvailable = value.resize_scale === true;
@@ -1491,6 +1511,7 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        uploads.reset();
         preview.invalidate(desktopPaused || lockScreenEpoch!==null);
         // Pending animation callbacks and pointer captures belong to the
         // previous desktop, just like the frames in its decoder queue.

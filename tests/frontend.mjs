@@ -12,7 +12,10 @@ const cursorSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/curso
 const updatesSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/desktop-updates.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const resolutionSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/resolution.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const mobileSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/mobile.ts", import.meta.url), "utf8")).replace(/^export /gm, "").replace(/^import .* from .*;$/gm, "");
-const clipboardSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/clipboard.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
+const clipboardSource = ["uploads","clipboard"].map(module =>
+  stripTypeScriptTypes(readFileSync(new URL("../web/src/"+module+".ts", import.meta.url), "utf8"))
+    .replace(/^export /gm,"").replace(/^import .*;$/gm,"")
+).join("\n");
 const codecSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/video-codec.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const preferenceSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/preferences.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const geometrySource = stripTypeScriptTypes(readFileSync(new URL("../web/src/picture-geometry.ts", import.meta.url), "utf8")).replace(/^export /gm, "");

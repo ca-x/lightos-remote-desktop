@@ -631,6 +631,24 @@ impl crate::backend::DesktopBackend for Backend {
     fn stop(&self) {
         Backend::stop(self)
     }
+    fn file_manager(&self) -> tokio::process::Command {
+        let mut open = crate::uploads::file_manager();
+        open.env("WAYLAND_DISPLAY", &self.socket_path)
+            .env_remove("DISPLAY");
+        if let Some(runtime) = self.socket_path.parent() {
+            open.env("XDG_RUNTIME_DIR", runtime);
+            let bus = runtime.join("bus");
+            if bus.exists() {
+                open.env(
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    format!("unix:path={}", bus.display()),
+                );
+            } else {
+                open.env_remove("DBUS_SESSION_BUS_ADDRESS");
+            }
+        }
+        open
+    }
     fn clipboard_read(&self) -> futures_util::future::BoxFuture<'_, Result<String>> {
         Box::pin(async move {
             if let Some(clipboard) = &self.native_clipboard {

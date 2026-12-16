@@ -71,6 +71,10 @@ pub struct ClipboardRevision {
 
 pub trait DesktopBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
+    #[cfg(target_os = "linux")]
+    fn file_manager(&self) -> tokio::process::Command {
+        crate::uploads::file_manager()
+    }
     fn paste_keycodes(&self, shift: bool) -> Vec<u32> {
         if shift {
             vec![29, 42, 47]
