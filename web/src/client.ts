@@ -1284,8 +1284,17 @@ export function createClient(options: ClientOptions = {}) {
     let current;
     for (const stage of openingMarks) performance.clearMarks?.("desktop." + stage);
     openingMarks.clear();
-    markOpening("connect");
-    try { current = new WebSocket(url); } catch (error) {
+    const opening = options.opening;
+    try {
+      if (opening?.socket && opening.socket.url === url.href && opening.socket.readyState === WebSocket.CONNECTING) {
+        current = opening.socket;
+        opening.socket = undefined;
+        markOpening("connect", opening.started);
+      } else {
+        markOpening("connect");
+        current = new WebSocket(url);
+      }
+    } catch (error) {
       connectionFailure = `Could not connect: ${errorMessage(error)}`;
       message(connectionFailure);
       scheduleRetry();

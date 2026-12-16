@@ -52,6 +52,7 @@ export interface SessionView {
 }
 
 export interface ClientOptions {
+  opening?: { started: number; socket?: WebSocket };
   lightBook?: boolean;
   touch?: () => TouchPreferences;
   screenControl?: ScreenControlMode;

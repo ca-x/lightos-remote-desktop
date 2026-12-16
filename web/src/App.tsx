@@ -15,7 +15,7 @@ import { isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
-import type { ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
+import type { ClientOptions, ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
 import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
@@ -90,7 +90,9 @@ function ReconnectPanel({ deadline, home, retry }: { deadline:number; home:strin
   </div>;
 }
 
-function Workspace() {
+type AppProps = Pick<ClientOptions, "opening">;
+
+function Workspace({opening}: AppProps) {
   const viewport = useRef<HTMLElement>(null);
   const settingsScroll = useRef<HTMLDivElement>(null);
   const utilityScroll = useRef<HTMLDivElement>(null);
@@ -183,6 +185,7 @@ function Workspace() {
     queueMicrotask(() => {
       if (cancelled) return;
       client = createClient({
+        opening,
         translate: translateClient,
         lightBook: inputState.current.showDeck,
         screenControl: inputState.current.screenControl,
@@ -642,6 +645,6 @@ function Workspace() {
   </main><Scrollbars target={viewport} /></div>;
 }
 
-export default function App() {
-  return <Workspace />;
+export default function App(props: AppProps) {
+  return <Workspace {...props} />;
 }
