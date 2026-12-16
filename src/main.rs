@@ -382,6 +382,34 @@ async fn managed_parent_closed() {
 }
 
 async fn serve(config: Config, stop_event: Option<String>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn lrd_prepare_display_events() -> bool;
+            fn lrd_run_display_events();
+            fn lrd_stop_display_events();
+        }
+        // Only the capture service needs AppKit. Leave the agent, probes and
+        // codec workers headless. The multithreaded runtime owns all I/O.
+        if unsafe { lrd_prepare_display_events() } {
+            struct StopEvents;
+            impl Drop for StopEvents {
+                fn drop(&mut self) {
+                    unsafe { lrd_stop_display_events() };
+                }
+            }
+            let server = tokio::spawn(async move {
+                let _stop = StopEvents;
+                serve_http(config, stop_event).await
+            });
+            unsafe { lrd_run_display_events() };
+            return server.await?;
+        }
+    }
+    serve_http(config, stop_event).await
+}
+
+async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
     config.validate()?;
     #[cfg(target_os = "linux")]
     {

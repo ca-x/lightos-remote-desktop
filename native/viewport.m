@@ -1,6 +1,59 @@
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <stdbool.h>
+
+// After the first display mode query, WindowServer mode lists for newly
+// attached displays can stay empty until AppKit processes display events.
+// A CFRunLoop alone does not drain those events. Keep AppKit on the main
+// thread, without a window or Dock entry. Never wait on the capture thread.
+static BOOL servicingDisplays;
+
+bool lrd_prepare_display_events(void) {
+  @autoreleasepool {
+    if (![NSThread isMainThread])
+      return false;
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (!session)
+      return false;
+    CFRelease(session);
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    [NSApp finishLaunching];
+    servicingDisplays = YES;
+    return true;
+  }
+}
+
+void lrd_run_display_events(void) {
+  while (servicingDisplays) {
+    @autoreleasepool {
+      NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                          untilDate:[NSDate distantFuture]
+                                             inMode:NSDefaultRunLoopMode
+                                            dequeue:YES];
+      if (event && servicingDisplays)
+        [NSApp sendEvent:event];
+    }
+  }
+}
+
+void lrd_stop_display_events(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    servicingDisplays = NO;
+    // Wake nextEvent even if no displays change while shutting down.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:0
+                                   windowNumber:0
+                                        context:nil
+                                        subtype:0
+                                          data1:0
+                                          data2:0]
+             atStart:YES];
+  });
+}
 
 // These runtime classes are optional. An OS without this SPI must still be
 // able to share physical displays. Ownership is limited to one controller.

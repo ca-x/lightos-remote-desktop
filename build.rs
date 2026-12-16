@@ -12,6 +12,7 @@ fn main() {
             println!("cargo:rerun-if-changed=native/permissions.m");
             println!("cargo:rerun-if-changed=native/input-source.m");
             println!("cargo:rustc-link-lib=framework=Carbon");
+            println!("cargo:rustc-link-lib=framework=AppKit");
         }
         Ok("windows") => {
             cc::Build::new()
