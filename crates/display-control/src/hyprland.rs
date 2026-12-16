@@ -18,6 +18,7 @@ const LUA_REQUIRED: &str = "keyword can't work with non-legacy parsers. Use eval
 pub struct HyprlandDisplay {
     wayland: WaylandDisplay,
     ipc: PathBuf,
+    owned: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +65,13 @@ impl HyprlandDisplay {
         Ok(Self {
             wayland: WaylandDisplay::new(socket),
             ipc: runtime.join("hypr").join(signature).join(".socket.sock"),
+            owned: false,
         })
+    }
+
+    pub(crate) fn with_ownership(mut self, owned: bool) -> Self {
+        self.owned = owned;
+        self
     }
 
     async fn request(&self, request: &str) -> Result<String> {
@@ -146,18 +153,30 @@ impl HyprlandDisplay {
                 reply.trim()
             );
         }
+        // A completely idle headless Hyprland can acknowledge the new mode
+        // but defer applying it until the next input event. Allow a normal
+        // update first. Only an owned, single-output session may be refreshed.
+        let mut refresh = self.owned && monitors.len() == 1 && selected.resolution() != resolution;
+        let issued = tokio::time::Instant::now();
         loop {
             let monitors = self.monitors().await?;
             let monitor = monitors
                 .iter()
                 .find(|m| m.name == *name)
                 .context("selected output disconnected")?;
-            if monitor.resolution() == resolution
-                && monitor.x == selected.x
+            let same_layout = monitor.x == selected.x
                 && monitor.y == selected.y
-                && monitor.transform == selected.transform
-            {
+                && monitor.transform == selected.transform;
+            if same_layout && monitor.resolution() == resolution {
                 return Ok(resolution);
+            }
+            refresh &=
+                same_layout && monitors.len() == 1 && monitor.resolution() == selected.resolution();
+            if refresh && issued.elapsed() >= Duration::from_millis(100) {
+                refresh = false;
+                // Older compositors may reject this optional dispatcher.
+                // Always verify the output independently of the IPC reply.
+                let _ = self.request("dispatch forcerendererreload").await;
             }
             sleep(Duration::from_millis(25)).await;
         }

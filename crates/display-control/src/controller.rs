@@ -71,13 +71,17 @@ impl DisplayBackend {
                     .wayland_socket
                     .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?,
             )),
-            Self::Hyprland => Arc::new(HyprlandDisplay::new(
-                target
-                    .wayland_socket
-                    .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?,
-                target.runtime,
-                signature.ok_or_else(|| anyhow::anyhow!("missing selected Hyprland signature"))?,
-            )?),
+            Self::Hyprland => Arc::new(
+                HyprlandDisplay::new(
+                    target
+                        .wayland_socket
+                        .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?,
+                    target.runtime,
+                    signature
+                        .ok_or_else(|| anyhow::anyhow!("missing selected Hyprland signature"))?,
+                )?
+                .with_ownership(owned),
+            ),
             Self::Mutter => Arc::new(MutterDisplay::new(target)),
             Self::Kscreen => Arc::new(KScreenDisplay::new(target)),
             Self::Wlroots => {
