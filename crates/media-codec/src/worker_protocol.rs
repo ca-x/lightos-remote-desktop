@@ -73,6 +73,12 @@ pub enum RequestPayload<P> {
         settings: EncoderSettings,
         handle: u64,
     },
+    // This handle is valid only in the native child of this executable.
+    #[cfg(windows)]
+    Texture {
+        handle: u64,
+        rate: EncoderRate,
+    },
 }
 pub type Request = RequestPayload<Vec<u8>>;
 pub type RequestRef<'a> = RequestPayload<&'a [u8]>;

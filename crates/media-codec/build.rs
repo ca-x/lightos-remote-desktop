@@ -4,6 +4,7 @@ fn main() {
             .cpp(true)
             .file("src/native/mf.cpp")
             .file("src/native/nvidia.cpp")
+            .file("src/native/texture.cpp")
             .flag("/std:c++17")
             .compile("lrd_mf");
         for lib in [
@@ -11,7 +12,7 @@ fn main() {
         ] {
             println!("cargo:rustc-link-lib={lib}");
         }
-        for path in ["mf.cpp", "nvidia.cpp", "nvEncodeAPI.h"] {
+        for path in ["mf.cpp", "nvidia.cpp", "texture.cpp", "nvEncodeAPI.h"] {
             println!("cargo:rerun-if-changed=src/native/{path}");
         }
     }

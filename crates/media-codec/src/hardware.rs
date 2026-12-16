@@ -303,6 +303,8 @@ impl HardwareEncoders {
                 fps: settings.fps,
             },
             worker: None,
+            #[cfg(windows)]
+            texture_rejected: false,
         }))
     }
 }
@@ -484,6 +486,8 @@ struct HardwareEncoder {
     device: Option<wire::EncoderDevice>,
     rate: EncoderRate,
     worker: Option<Worker>,
+    #[cfg(windows)]
+    texture_rejected: bool,
 }
 impl VideoEncoder for HardwareEncoder {
     fn dimensions(&self) -> (u32, u32) {
@@ -497,83 +501,135 @@ impl VideoEncoder for HardwareEncoder {
     fn encode(&mut self, pixels: Arc<[u8]>) -> BoxFuture<'_, Result<EncodedFrame>> {
         Box::pin(async move {
             wire::validate_pixels(self.settings, &pixels)?;
-            if self.worker.is_none() {
-                let frame_size = self.settings.width as usize * self.settings.height as usize * 4;
-                let mut worker = Worker::spawn(&self.factory, Some(frame_size))?;
-                let request = match &self.device {
-                    Some(device) => Request::InitDevice {
-                        device: device.clone(),
-                        settings: self.settings,
-                    },
-                    None => Request::Init {
-                        backend: self.backend,
-                        settings: self.settings,
-                    },
-                };
-                #[cfg(windows)]
-                let request = if self.factory.native_worker.is_some()
-                    && self.device.is_none()
-                    && let Ok((view, handle)) =
-                        wire::windows_frame::Writer::new(&worker.child, frame_size)
-                {
-                    worker.shared = Some(view);
-                    Request::InitShared {
-                        backend: self.backend,
-                        settings: self.settings,
-                        handle,
-                    }
-                } else {
-                    request
-                };
-                let reply = worker
-                    .exchange(request, self.factory.deadlines.init)
-                    .await?;
-                ensure!(
-                    matches!(reply, Reply::Ready | Reply::ReadySharedFrame),
-                    "invalid codec initialization response"
-                );
-                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if matches!(reply, Reply::ReadySharedFrame) {
-                    ensure!(
-                        worker.shared.is_some(),
-                        "worker acknowledged an unavailable shared frame"
-                    );
-                } else {
-                    // Older workers ignore the inherited descriptor. Continue
-                    // sending complete pixels over the compatible v1 protocol.
-                    worker.shared = None;
-                }
-                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-                ensure!(
-                    matches!(reply, Reply::Ready),
-                    "unexpected shared-frame acknowledgement"
-                );
-                self.worker = Some(worker);
-            }
-            let worker = self.worker.as_mut().context("missing native worker")?;
-            match worker
-                .exchange(
-                    Request::Frame {
-                        pixels: &pixels,
-                        rate: self.rate,
-                    },
-                    self.factory.deadlines.encode,
-                )
-                .await?
-            {
-                Reply::Frame { data, key, codec } => {
-                    ensure!(
-                        codec.as_deref().is_none_or(valid_avc_codec),
-                        "invalid native codec profile"
-                    );
-                    Ok(EncodedFrame { data, key, codec })
-                }
-                _ => {
-                    worker.stop().await;
-                    bail!("invalid native encode response");
-                }
-            }
+            self.ensure_worker().await?;
+            self.submit(Request::Frame {
+                pixels: &pixels,
+                rate: self.rate,
+            })
+            .await
         })
+    }
+    #[cfg(windows)]
+    fn accepts_native(&self) -> bool {
+        self.factory.native_worker.is_some()
+            && self.backend == EncoderBackend::Nvenc
+            && !self.texture_rejected
+    }
+    #[cfg(windows)]
+    fn encode_native(
+        &mut self,
+        pixels: crate::NativePixelBuffer,
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(async move {
+            ensure!(
+                self.accepts_native(),
+                "native texture transport unavailable"
+            );
+            self.ensure_worker().await?;
+            let child = &self
+                .worker
+                .as_ref()
+                .context("missing texture worker")?
+                .child;
+            let result = match pixels.duplicate(child) {
+                Ok(handle) => {
+                    self.submit(Request::Texture {
+                        handle,
+                        rate: self.rate,
+                    })
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Ok(encoded) = result {
+                return Ok(encoded);
+            }
+            // Hybrid laptops may capture on an adapter different from NVENC.
+            // Open a new worker for this same frame, then stay on the existing
+            // shared RGBA path. The new worker starts with an IDR.
+            self.texture_rejected = true;
+            if let Some(mut worker) = self.worker.take() {
+                worker.stop().await
+            }
+            self.encode(pixels.rgba()?).await
+        })
+    }
+}
+impl HardwareEncoder {
+    async fn ensure_worker(&mut self) -> Result<()> {
+        if self.worker.is_none() {
+            let frame_size = self.settings.width as usize * self.settings.height as usize * 4;
+            let mut worker = Worker::spawn(&self.factory, Some(frame_size))?;
+            let request = match &self.device {
+                Some(device) => Request::InitDevice {
+                    device: device.clone(),
+                    settings: self.settings,
+                },
+                None => Request::Init {
+                    backend: self.backend,
+                    settings: self.settings,
+                },
+            };
+            #[cfg(windows)]
+            let request = if self.factory.native_worker.is_some()
+                && self.device.is_none()
+                && let Ok((view, handle)) =
+                    wire::windows_frame::Writer::new(&worker.child, frame_size)
+            {
+                worker.shared = Some(view);
+                Request::InitShared {
+                    backend: self.backend,
+                    settings: self.settings,
+                    handle,
+                }
+            } else {
+                request
+            };
+            let reply = worker
+                .exchange(request, self.factory.deadlines.init)
+                .await?;
+            ensure!(
+                matches!(reply, Reply::Ready | Reply::ReadySharedFrame),
+                "invalid codec initialization response"
+            );
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            if matches!(reply, Reply::ReadySharedFrame) {
+                ensure!(
+                    worker.shared.is_some(),
+                    "worker acknowledged an unavailable shared frame"
+                );
+            } else {
+                // Older workers ignore the inherited descriptor. Continue
+                // sending complete pixels over the compatible v1 protocol.
+                worker.shared = None;
+            }
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+            ensure!(
+                matches!(reply, Reply::Ready),
+                "unexpected shared-frame acknowledgement"
+            );
+            self.worker = Some(worker);
+        }
+        Ok(())
+    }
+    async fn submit(&mut self, request: Request<'_>) -> Result<EncodedFrame> {
+        let worker = self.worker.as_mut().context("missing native worker")?;
+        match worker
+            .exchange(request, self.factory.deadlines.encode)
+            .await?
+        {
+            Reply::Frame { data, key, codec } => {
+                ensure!(
+                    codec.as_deref().is_none_or(valid_avc_codec),
+                    "invalid native codec profile"
+                );
+                Ok(EncodedFrame { data, key, codec })
+            }
+            _ => {
+                worker.stop().await;
+                bail!("invalid native encode response");
+            }
+        }
     }
 }
 

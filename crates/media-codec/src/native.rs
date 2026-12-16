@@ -2,6 +2,8 @@
 //! One outstanding input is enough. Never let a stalled driver queue captures.
 use super::*;
 use anyhow::{bail, ensure};
+#[cfg(windows)]
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::{sync::mpsc, time::Duration};
 use tokio::sync::oneshot;
 use worker_protocol::EncoderDevice;
@@ -16,14 +18,17 @@ enum Pixels {
     Owned(Arc<[u8]>),
     #[cfg(windows)]
     Shared(Arc<worker_protocol::windows_frame::Reader>),
+    #[cfg(windows)]
+    Texture(OwnedHandle),
 }
-impl std::ops::Deref for Pixels {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
+impl Pixels {
+    fn bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::Owned(data) => data,
+            Self::Owned(data) => Some(data),
             #[cfg(windows)]
-            Self::Shared(frame) => frame.pixels(),
+            Self::Shared(frame) => Some(frame.pixels()),
+            #[cfg(windows)]
+            Self::Texture(_) => None,
         }
     }
 }
@@ -39,7 +44,15 @@ pub(crate) struct Native {
     settings: EncoderSettings,
     rate: EncoderRate,
 }
+#[cfg(target_os = "linux")]
 type Driver = Box<dyn FnMut(&[u8], u32, bool) -> Result<Vec<u8>>>;
+#[cfg(windows)]
+enum Surface<'a> {
+    Bytes(&'a [u8]),
+    Texture(&'a OwnedHandle),
+}
+#[cfg(windows)]
+type Driver = Box<dyn FnMut(Surface<'_>, u32, bool) -> Result<Vec<u8>>>;
 
 pub(crate) fn open(
     backend: EncoderBackend,
@@ -87,17 +100,29 @@ pub(crate) fn open(
                                     packed,
                                 )?);
                             }
+                            #[cfg(windows)]
+                            if let Pixels::Texture(handle) = &req.rgba {
+                                ensure!(packed, "GPU texture import unavailable");
+                                return driver.as_mut().unwrap()(
+                                    Surface::Texture(handle),
+                                    req.rate.bitrate_bps,
+                                    force_key,
+                                );
+                            }
+                            let rgba = req.rgba.bytes().context("missing CPU frame")?;
                             let pixels = if packed {
-                                &req.rgba[..]
+                                rgba
                             } else {
                                 nv12.resize((width * height) as usize * 3 / 2, 0);
-                                convert(&req.rgba, &mut nv12, width as usize, height as usize);
+                                convert(rgba, &mut nv12, width as usize, height as usize);
                                 &nv12
                             };
+                            #[cfg(windows)]
+                            let pixels = Surface::Bytes(pixels);
                             driver.as_mut().unwrap()(pixels, req.rate.bitrate_bps, force_key)
                         })();
                         match attempt {
-                            Err(_) if first && packed => {
+                            Err(_) if first && packed && req.rgba.bytes().is_some() => {
                                 driver = None;
                                 packed = false;
                             }
@@ -149,10 +174,9 @@ impl VideoEncoder for Native {
 
 impl Native {
     async fn encode_input(&mut self, rgba: Pixels) -> Result<EncodedFrame> {
-        ensure!(
-            rgba.len() == (self.settings.width * self.settings.height * 4) as usize,
-            "invalid RGBA length"
-        );
+        if let Some(bytes) = rgba.bytes() {
+            worker_protocol::validate_pixels(self.settings, bytes)?;
+        }
         let (reply, result) = oneshot::channel();
         if self
             .queue
@@ -214,6 +238,23 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
                         Reply::ReadySharedFrame
                     } else {
                         Reply::Ready
+                    })
+                }
+                RequestRef::Texture { handle, rate } => {
+                    let encoder = encoder.as_mut().context("missing encoder")?;
+                    ensure!(
+                        handle > 0 && handle <= isize::MAX as u64,
+                        "invalid texture handle"
+                    );
+                    // SAFETY: the parent duplicates a new NT handle into this worker for
+                    // exactly one request. It is closed after the driver call or on error.
+                    let texture = unsafe { OwnedHandle::from_raw_handle(handle as usize as _) };
+                    encoder.set_rate(rate)?;
+                    let frame = encoder.encode_input(Pixels::Texture(texture)).await?;
+                    Ok(Reply::Frame {
+                        data: frame.data,
+                        key: frame.key,
+                        codec: frame.codec,
                     })
                 }
                 RequestRef::Frame { pixels, rate } => {

@@ -3,7 +3,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "nvEncodeAPI.h"
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <new>
 #include <windows.h>
 #include <wrl/client.h>
@@ -120,6 +120,30 @@ struct Nvidia {
     bitstream = bs.bitstreamBuffer;
     return S_OK;
   }
+  // The private worker may receive a duplicated read-only NT handle instead
+  // of a CPU image. Copy into the NVENC-registered texture on its own device.
+  HRESULT loadTexture(HANDLE handle) {
+    if (!packed || !handle)
+      return E_INVALIDARG;
+    ComPtr<ID3D11Device1> sharedDevice;
+    ComPtr<ID3D11Texture2D> source;
+    ComPtr<IDXGIKeyedMutex> mutex;
+    DX(device.As(&sharedDevice));
+    DX(sharedDevice->OpenSharedResource1(handle, IID_PPV_ARGS(&source)));
+    D3D11_TEXTURE2D_DESC desc = {};
+    source->GetDesc(&desc);
+    if (desc.Width != init.encodeWidth || desc.Height != init.encodeHeight ||
+        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.ArraySize != 1 ||
+        desc.MipLevels != 1 || desc.SampleDesc.Count != 1)
+      return E_INVALIDARG;
+    DX(source.As(&mutex));
+    if (mutex->AcquireSync(0, 30) != S_OK)
+      return DXGI_ERROR_WAIT_TIMEOUT;
+    gpu->CopyResource(texture.Get(), source.Get());
+    DX(mutex->ReleaseSync(0));
+    return device->GetDeviceRemovedReason();
+  }
+
   HRESULT encode(const BYTE *pixels, UINT bps, BYTE *out, UINT capacity,
                  UINT *written) {
     if (bps != config.rcParams.averageBitRate) {
@@ -129,8 +153,9 @@ struct Nvidia {
       change.reInitEncodeParams = init;
       NV(api.nvEncReconfigureEncoder(encoder, &change));
     }
-    gpu->UpdateSubresource(texture.Get(), 0, nullptr, pixels, init.encodeWidth * (packed ? 4 : 1),
-                           0);
+    if (pixels)
+      gpu->UpdateSubresource(texture.Get(), 0, nullptr, pixels,
+                             init.encodeWidth * (packed ? 4 : 1), 0);
     NV_ENC_MAP_INPUT_RESOURCE map = {};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     map.registeredResource = resource;
@@ -194,4 +219,10 @@ extern "C" void *lrd_nv_create(bool packed, UINT w, UINT h, UINT fps, UINT rate,
 extern "C" HRESULT lrd_nv_encode(void *e, const BYTE *pixels, UINT bps,
                                  BYTE *out, UINT capacity, UINT *written) {
   return static_cast<Nvidia *>(e)->encode(pixels, bps, out, capacity, written);
+}
+extern "C" HRESULT lrd_nv_encode_texture(void *e, HANDLE handle, UINT bps,
+                                         BYTE *out, UINT capacity, UINT *written) {
+  auto encoder = static_cast<Nvidia *>(e);
+  DX(encoder->loadTexture(handle));
+  return encoder->encode(nullptr, bps, out, capacity, written);
 }

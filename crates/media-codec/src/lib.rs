@@ -19,6 +19,10 @@ mod scaling;
 pub mod videotoolbox;
 #[cfg(target_os = "macos")]
 pub use videotoolbox::NativePixelBuffer;
+#[cfg(windows)]
+pub mod texture;
+#[cfg(windows)]
+pub use texture::NativePixelBuffer;
 mod selection;
 pub use scaling::{RgbaScaler, fit_dimensions};
 pub mod worker_protocol;
@@ -93,7 +97,7 @@ pub trait VideoEncoder: Send {
     fn accepts_native(&self) -> bool {
         false
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn encode_native(&mut self, _pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
         Box::pin(async { anyhow::bail!("native pixels are unsupported") })
     }

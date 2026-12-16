@@ -37,6 +37,14 @@ unsafe extern "C" {
         capacity: u32,
         written: *mut u32,
     ) -> i32;
+    fn lrd_nv_encode_texture(
+        ctx: *mut c_void,
+        texture: *mut c_void,
+        rate: u32,
+        output: *mut u8,
+        capacity: u32,
+        written: *mut u32,
+    ) -> i32;
     fn lrd_nv_release(ctx: *mut c_void);
 }
 struct Transform(*mut c_void, bool);
@@ -89,14 +97,28 @@ pub(super) fn open(
         let mut written = 0;
         // The synchronous call consumes one packed RGBA or NV12 image and copies bounded output.
         let hr = unsafe {
-            encode(
-                transform.handle(),
-                pixels.as_ptr(),
-                bps,
-                output.as_mut_ptr(),
-                output.len() as u32,
-                &mut written,
-            )
+            match pixels {
+                Surface::Bytes(bytes) => encode(
+                    transform.handle(),
+                    bytes.as_ptr(),
+                    bps,
+                    output.as_mut_ptr(),
+                    output.len() as u32,
+                    &mut written,
+                ),
+                Surface::Texture(handle) => {
+                    use std::os::windows::io::AsRawHandle;
+                    ensure!(nv && packed, "encoder cannot import a GPU texture");
+                    lrd_nv_encode_texture(
+                        transform.handle(),
+                        handle.as_raw_handle(),
+                        bps,
+                        output.as_mut_ptr(),
+                        output.len() as u32,
+                        &mut written,
+                    )
+                }
+            }
         };
         ensure!(
             hr >= 0 && written as usize <= output.len(),
