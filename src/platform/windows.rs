@@ -392,6 +392,45 @@ impl PermissionProvider for WindowsPlatform {
     }
 }
 
+// Under the per-monitor-aware thread context rcMonitor reports the current
+// physical desktop rectangle, including rotation and negative origins. Read
+// both axes together so a mode change cannot mix two DEVMODE snapshots.
+fn display_geometry(monitor: &Monitor, name: String, description: String) -> Result<DisplayOutput> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        rcMonitor: Default::default(),
+        rcWork: Default::default(),
+        dwFlags: 0,
+    };
+    unsafe { GetMonitorInfoW(HMONITOR(monitor.as_raw_hmonitor()), &mut info).ok()? };
+    let mut xdpi = 96;
+    let mut ydpi = 96;
+    unsafe {
+        GetDpiForMonitor(
+            HMONITOR(monitor.as_raw_hmonitor()),
+            MDT_EFFECTIVE_DPI,
+            &mut xdpi,
+            &mut ydpi,
+        )?
+    };
+    let rect = info.rcMonitor;
+    let width = u32::try_from(i64::from(rect.right) - i64::from(rect.left))?;
+    let height = u32::try_from(i64::from(rect.bottom) - i64::from(rect.top))?;
+    ensure!(
+        width > 0 && height > 0 && xdpi > 0,
+        "invalid Windows display geometry"
+    );
+    Ok(DisplayOutput {
+        name,
+        description,
+        width,
+        height,
+        x: rect.left,
+        y: rect.top,
+        scale: f64::from(xdpi) / 96.0,
+    })
+}
+
 impl NativePlatform for WindowsPlatform {
     fn supports_cursor(&self) -> bool {
         true
@@ -514,39 +553,26 @@ impl NativePlatform for WindowsPlatform {
         };
         for monitor in monitors {
             let name = monitor.device_name().context("read Windows display name")?;
-            let width = monitor.width().context("read Windows display width")?;
-            let height = monitor.height().context("read Windows display height")?;
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                rcMonitor: Default::default(),
-                rcWork: Default::default(),
-                dwFlags: 0,
-            };
-            unsafe { GetMonitorInfoW(HMONITOR(monitor.as_raw_hmonitor()), &mut info).ok()? };
-            let mut xdpi = 96;
-            let mut ydpi = 96;
-            unsafe {
-                GetDpiForMonitor(
-                    HMONITOR(monitor.as_raw_hmonitor()),
-                    MDT_EFFECTIVE_DPI,
-                    &mut xdpi,
-                    &mut ydpi,
-                )?
-            };
-            displays.push(DisplayOutput {
-                name,
-                description: monitor
-                    .name()
-                    .or_else(|_| monitor.device_string())
-                    .unwrap_or_default(),
-                width,
-                height,
-                x: info.rcMonitor.left,
-                y: info.rcMonitor.top,
-                scale: f64::from(xdpi) / 96.0,
-            });
+            let description = monitor
+                .name()
+                .or_else(|_| monitor.device_string())
+                .unwrap_or_default();
+            displays.push(display_geometry(&monitor, name, description)?);
         }
         Ok(displays)
+    }
+
+    fn refresh_display(&self, previous: &DisplayOutput) -> Result<DisplayOutput> {
+        let _dpi = PhysicalPixelContext::enter()?;
+        // This runs during capture and mode changes. Friendly names require a
+        // full CCD path query and belong only in the monitor menu.
+        for monitor in Monitor::enumerate().context("enumerate Windows monitors")? {
+            let name = monitor.device_name().context("read Windows display name")?;
+            if name == previous.name {
+                return display_geometry(&monitor, name, previous.description.clone());
+            }
+        }
+        bail!("selected display disconnected")
     }
 
     fn display_for_surface(
