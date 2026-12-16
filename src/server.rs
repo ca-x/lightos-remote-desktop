@@ -1108,6 +1108,10 @@ async fn stream_connection(
     let video_started = std::time::Instant::now();
     let mut frame_id = 0_u64;
     let mut first_video_sent = false;
+    let mut counts = (Instant::now(), 0u32, 0u32);
+    let mut last_sample = None;
+    let mut refine_deadline = None;
+    let mut refinements = 0;
     let mut encode_samples = LatencySamples::default();
     let mut capture_age_samples = LatencySamples::default();
     let mut capture_encode_samples = LatencySamples::default();
@@ -1124,6 +1128,9 @@ async fn stream_connection(
                 codec = None;
                 applied_rate = None;
                 applied_jpeg_quality = None;
+                last_sample = None;
+                refine_deadline = None;
+                refinements = 0;
                 pacing_tx.send_modify(FrameScheduler::reset);
             };
         }
@@ -1179,7 +1186,7 @@ async fn stream_connection(
                 };
             let mut outgoing_epoch = None;
             let outgoing = tokio::select! {
-                changed = wait_for_video_frame(&mut frames, refresh_requested, frame_deadline), if state.codec_capabilities.initialized() && (can_encode || state.backend.paused()) => {
+                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline), if state.codec_capabilities.initialized() && (can_encode || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A frame can win this select before the capability update.
                     // Select from the completed probe before encoding that frame.
@@ -1237,7 +1244,22 @@ async fn stream_connection(
                     let target = pacing.borrow().target();
                     let encode_started = Instant::now();
                     let captured_at = frame.captured_at;
-                    capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
+                    // A new source frame always supersedes a pending refinement.
+                    // Never keep an old pixel buffer across an epoch or a resize.
+                    // A silent liveness update can replace captured_at without
+                    // publishing new pixels. Only watch notifications re-arm.
+                    let refinement = matches!(changed,Ok(false)) && !refresh_requested;
+                    if matches!(changed,Ok(true)) || last_sample.is_none() {
+                        let moving = last_sample.is_some_and(|t| captured_at.saturating_duration_since(t)<Duration::from_millis(200));
+                        last_sample = Some(captured_at);
+                        counts.1 = counts.1.saturating_add(1);
+                        capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
+                        refinements = if moving && (h264 || live) { 2 } else if moving && target.quality_percent < 100 { 1 } else { 0 };
+                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(95));
+                    } else if refinement {
+                        refinements -= 1;
+                        refine_deadline = (refinements>0).then_some(encode_started+Duration::from_millis(145));
+                    }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}
                     let native_path=(h264 || live) && frame.has_native_pixels() && selected_backend==Some(EncoderBackend::VideoToolbox);
                     let scaled_pixels = if !native_path && (width, height) != source_size {
@@ -1291,7 +1313,7 @@ async fn stream_connection(
                             Ok(encoded) => {
                                 if let Some(link)=rtc.as_mut().filter(|link|link.live) {
                                     encode_samples.record(encode_started.elapsed());
-                                    capture_encode_samples.record(captured_at.elapsed());
+                                    if !refinement { capture_encode_samples.record(captured_at.elapsed()); }
                                     let meta=(source_size.0,source_size.1,cursor_embedded);
                                     if link.metadata!=Some(meta){
                                         link.metadata=Some(meta);
@@ -1299,7 +1321,8 @@ async fn stream_connection(
                                         if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(msg)).await,Ok(Ok(()))){break;}
                                         discard_stale_frame!(frame_epoch);
                                     }
-                                    if link.submit(encode_started,encoded.data,encoder_fps).is_err() {
+                                    if !encoded.data.is_empty() { counts.2=counts.2.saturating_add(1); }
+                                    if link.submit(encode_started,encoded.data,encoder_fps,(width,height),pacing.borrow().strategy()).is_err() {
                                         // An encoded reference frame was lost before transmission.
                                         encoder.take();
                                     }
@@ -1357,7 +1380,7 @@ async fn stream_connection(
                     let packet = match packet {
                         Some(packet) => packet,
                         None => {
-                            let quality = jpeg_quality(state.config.quality, pacing.borrow().target().quality_percent);
+                            let quality = jpeg_quality(state.config.quality, if refinement {100} else {pacing.borrow().target().quality_percent});
                             applied_jpeg_quality = Some(quality);
                             applied_rate = None;
                             #[cfg(test)]
@@ -1388,6 +1411,7 @@ async fn stream_connection(
                         }
                     };
                     discard_stale_frame!(frame_epoch);
+                    counts.2=counts.2.saturating_add(1);
                     frame_id += 1;
                     pacing_tx.send_modify(|flow| flow.sent(frame_id, Instant::now()));
                     if pacing.borrow().sequenced() {
@@ -1397,7 +1421,7 @@ async fn stream_connection(
                         discard_stale_frame!(frame_epoch);
                     }
                     encode_samples.record(encode_started.elapsed());
-                    capture_encode_samples.record(captured_at.elapsed());
+                    if !refinement { capture_encode_samples.record(captured_at.elapsed()); }
                     outgoing_epoch = Some(frame_epoch);
                     Some(Message::Binary(packet.into()))
                 }
@@ -1499,7 +1523,11 @@ async fn stream_connection(
                                 && let Some(id) = value.get("id").and_then(|id| id.as_u64())
                             {
                                 let flow = pacing.borrow();
+                                let elapsed=counts.0.elapsed().as_secs_f64().max(0.001);
                                 let message = Message::Text(json!({"type":"pong","id":id,"video_metrics":{
+                                    "source_fps":f64::from(counts.1)/elapsed,"encode_fps":f64::from(counts.2)/elapsed,
+                                    "hardware":(h264||live) && selected_backend.is_some_and(|b| b.is_hardware()),
+                                    "budget":rtc.as_ref().filter(|link| link.live).map(|link| link.budget),
                                     "ack":flow.ack_summary(),"encode":encode_samples.summary(),"send":send_samples.summary(),
                                     "capture_age":capture_age_samples.summary(),"capture_encode":capture_encode_samples.summary(),
                                     "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
@@ -1507,6 +1535,7 @@ async fn stream_connection(
                                     "qos":flow.qos_summary(),"encoder_backend":selected_backend.map(EncoderBackend::id).unwrap_or("turbojpeg"),"fallback_reason":fallback_reason,"encoder_rate":applied_rate,"jpeg_quality":applied_jpeg_quality
                                 }}).to_string().into());
                                 drop(flow);
+                                counts=(Instant::now(),0,0);
                                 Some(message)
                             } else {
                             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
@@ -1683,6 +1712,25 @@ fn jpeg_quality(configured: u8, percent: u32) -> u8 {
 
 // Wait before reading the latest capture so stale raw frames are discarded.
 // Refreshes (policy changes, native skips) also work without a pixel notification.
+async fn wait_for_capture<T>(
+    frames: &mut watch::Receiver<T>,
+    refresh: bool,
+    deadline: Option<Instant>,
+    refine: Option<Instant>,
+) -> Result<bool, watch::error::RecvError> {
+    if let Some(at) = refine.filter(|_| !refresh) {
+        tokio::select! {
+            biased;
+            result = wait_for_video_frame(frames, false, deadline) => result.map(|_|true),
+            _ = tokio::time::sleep_until(deadline.unwrap_or(at).max(at).into()) => Ok(false),
+        }
+    } else {
+        wait_for_video_frame(frames, refresh, deadline)
+            .await
+            .map(|_| !refresh)
+    }
+}
+
 async fn wait_for_video_frame<T>(
     frames: &mut watch::Receiver<T>,
     refresh: bool,

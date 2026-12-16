@@ -26,6 +26,8 @@ pub(super) struct Link {
     pub writable: bool,
     pub deadline: Instant,
     pub budget: u64,
+    cadence: f64,
+    cost_ms: f64,
     pub metadata: Option<(u32, u32, bool)>,
     video: mpsc::Sender<(Instant, Vec<u8>)>,
     audio: watch::Sender<bool>,
@@ -35,6 +37,20 @@ impl Drop for Link {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+// Only cache probes for this process. A failed real encode still excludes
+// that backend immediately on the current connection.
+async fn hevc_supported(native: &HardwareEncoders, backend: EncoderBackend) -> bool {
+    type Probes = tokio::sync::Mutex<Vec<(EncoderBackend, Instant, bool)>>;
+    static CACHE: Probes = tokio::sync::Mutex::const_new(Vec::new());
+    let mut cache = CACHE.lock().await;
+    cache.retain(|(_, at, ok)| at.elapsed() < Duration::from_secs(if *ok { 60 } else { 8 }));
+    if let Some((_, _, ok)) = cache.iter().find(|(b, _, _)| *b == backend) {
+        return *ok;
+    }
+    let ok = native.probe_format(backend, true).await.is_ok();
+    cache.push((backend, Instant::now(), ok));
+    ok
 }
 impl Link {
     pub fn open(
@@ -71,6 +87,8 @@ impl Link {
             writable: false,
             deadline: Instant::now(),
             budget: 4_000_000,
+            cadence: 0.,
+            cost_ms: 0.,
             metadata: None,
             video,
             audio,
@@ -88,14 +106,37 @@ impl Link {
             bitrate_bps: base.min(budget),
         }
     }
-    pub fn submit(&mut self, at: Instant, data: Vec<u8>, fps: u32) -> Result<(), ()> {
-        let fps = fps.min(match self.budget {
-            0..=500_000 => 8,
-            500_001..=1_200_000 => 15,
-            1_200_001..=2_500_000 => 30,
-            _ => 120,
-        });
-        self.deadline = at + Duration::from_secs_f64(1. / f64::from(fps));
+    pub fn submit(
+        &mut self,
+        at: Instant,
+        data: Vec<u8>,
+        fps: u32,
+        size: (u32, u32),
+        strategy: SchedulingStrategy,
+    ) -> Result<(), ()> {
+        // Keep the encoder clock stable. Only pace admission of raw frames.
+        // The writable grant is still the authoritative RTP backpressure.
+        let weight = match strategy {
+            SchedulingStrategy::QualityFirst => 0.045,
+            SchedulingStrategy::Smooth => 0.018,
+            SchedulingStrategy::LowLatency => 0.027,
+            SchedulingStrategy::Auto => 0.024,
+        };
+        let pixels = f64::from(size.0) * f64::from(size.1);
+        let bits = (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(15_000.);
+        let network = self.budget.saturating_sub(96_000) as f64 * 0.9 / bits;
+        self.cost_ms = self.cost_ms * 0.85 + at.elapsed().as_secs_f64() * 150.;
+        let ceiling = f64::from(fps.max(1));
+        let target = network
+            .min(950. / self.cost_ms.max(1.))
+            .max(6.)
+            .min(ceiling);
+        if self.cadence == 0. || target < self.cadence * 0.65 {
+            self.cadence = target;
+        } else if (self.cadence - target).abs() >= 0.5 {
+            self.cadence += (target - self.cadence) * 0.2;
+        }
+        self.deadline = at + Duration::from_secs_f64(1. / self.cadence);
         // Skipping a raw frame for rate control preserves the reference chain.
         // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;
@@ -202,7 +243,7 @@ impl Transport {
                 {
                     continue;
                 }
-                if native.probe_format(backend, true).await.is_ok() {
+                if hevc_supported(&native, backend).await {
                     hevc = Some(backend);
                     paths.push(VideoPath {
                         codec: Codec::H265,
