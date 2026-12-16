@@ -92,10 +92,10 @@ unsafe extern "system" {
 }
 
 impl VideoTimer {
-    pub(crate) fn on_frame(&mut self, size: usize) {
-        // Small updates fit in a few packets. Keep a short grace period
-        // between bursts to avoid toggling the timer on every delta frame.
-        if size < 8192 {
+    pub(crate) fn on_frame(&mut self, needs_pacing: bool) {
+        // Keep a short grace period across adjacent delta frames. RTP
+        // packets need tighter spacing than whole WebSocket messages.
+        if !needs_pacing {
             self.release_if_idle();
         } else if self.0.is_some() || unsafe { timeBeginPeriod(1) } == 0 {
             self.0 = Some(std::time::Instant::now());

@@ -425,7 +425,8 @@ impl Transport {
                     granted = false;
                     let Some((captured,data))=next else {break};
                     #[cfg(windows)]
-                    video_timer.on_frame(data.len());
+                    // Even a small scroll update often spans multiple paced RTP packets.
+                    video_timer.on_frame(data.len() > 1_150);
                     // Use the capture clock for live frames. An initial static
                     // screen or a repeated keyframe needs a fresh timestamp.
                     let now = Instant::now();

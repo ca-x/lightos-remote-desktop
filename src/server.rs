@@ -1632,7 +1632,7 @@ async fn stream_connection(
                     encode_samples.record(encode_started.elapsed());
                     if !refinement { capture_encode_samples.record(captured_at.elapsed()); }
                     #[cfg(windows)]
-                    socket_timer.on_frame(packet.len());
+                    socket_timer.on_frame(packet.len() >= 8192);
                     outgoing_epoch = Some(frame_epoch);
                     Some(Message::Binary(packet.into()))
                 }
