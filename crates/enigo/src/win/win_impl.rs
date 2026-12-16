@@ -333,7 +333,9 @@ impl Keyboard for Enigo {
         match direction {
             Direction::Press => {
                 debug!("added the key {scan:?} to the held keys");
-                self.held.1.push(scan);
+                if !self.held.1.contains(&scan) {
+                    self.held.1.push(scan);
+                }
                 // TODO: Make it work that they can get released with the key
                 // function as well
             }

@@ -45,6 +45,13 @@ export const KEY_CODES: Readonly<Record<string, number>> = Object.freeze({
   F19: 189, F20: 190, F21: 191, F22: 192, F23: 193, F24: 194,
 });
 
+const repeatableKeys = new Set([
+  ...Object.keys(KEY_CODES).filter(name => /^(Key[A-Z]|Digit\d|Numpad.+|Arrow.+)$/.test(name)),
+  "PageUp", "PageDown", "Home", "End", "Backspace", "Delete", "Space", "Enter", "Tab",
+  "Minus", "Equal", "BracketLeft", "BracketRight", "Semicolon", "Quote", "Backquote",
+  "Backslash", "Comma", "Period", "Slash", "IntlBackslash", "IntlRo", "IntlYen",
+].map(name => KEY_CODES[name]));
+
 export function createClient(options: ClientOptions = {}) {
   const element = <Name extends keyof Elements>(id: Name): Elements[Name] => {
     const node = document.getElementById(id);
@@ -283,9 +290,8 @@ export function createClient(options: ClientOptions = {}) {
   const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput;
   const nativeInput = createNativeInput((code, pressed) => {
     if (!ready || desktopPaused || destroyed || !pointerInsideDesktop || (!document.hasFocus() && !nativeInput.ownsWaylandFocus())) return;
-    if (pressed) {
-      if (!keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
-    } else if (keys.delete(code)) send({ type: "key", code, pressed: false });
+    if (pressed) pressKey(code, keys.has(code));
+    else liftKey(code);
   }, (reason) => {
     keyboardCaptured = false;release();updateKeyboardCapture();
     if (reason === "escape") { remoteInput = false; keyboardCaptureWanted = false; updateKeyboardCapture();setToolsOpen(true);toolHandle.focus(); }
@@ -894,7 +900,7 @@ export function createClient(options: ClientOptions = {}) {
     pendingMove = null;
     clearTrackpadMove();
     send({ type: "release" });
-    keys.clear(); deferredMeta.clear(); localMeta=false;
+    stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false;
     buttons.clear();
     const pointers = [...capturedPointers];
     capturedPointers.clear();
@@ -995,7 +1001,7 @@ export function createClient(options: ClientOptions = {}) {
     sequencedFrames = false;
     pendingFrameId = null;
     closeVideo();
-    keys.clear(); deferredMeta.clear(); localMeta=false;
+    stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false;
     buttons.clear();
     release();
     stopAudio(false);
@@ -1438,7 +1444,7 @@ export function createClient(options: ClientOptions = {}) {
         pendingFrame = null;
         pendingFrameId = null;
         drawing?.clearRect(0, 0, canvas.width, canvas.height);
-        keys.clear(); deferredMeta.clear(); localMeta=false; buttons.clear();
+        stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false; buttons.clear();
       }
       if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
       else {
@@ -2207,12 +2213,82 @@ export function createClient(options: ClientOptions = {}) {
     const delta = pictureScrollDelta(event.deltaX, event.deltaY, pictureRotated);
     send({ type: "scroll", x: bounded(delta.x), y: bounded(delta.y) });
   }, { passive: false });
+  // Android keyboards can omit the physical code, including on keyup.
+  // Never guess a printable key while a local IME is composing.
+  function physicalCode(event: KeyboardEvent) {
+    if (event.code && event.code !== "Unidentified") return event.code;
+    if (event.isComposing || event.keyCode === 229) return "";
+    if (event.keyCode >= 65 && event.keyCode <= 90) return "Key" + String.fromCharCode(event.keyCode);
+    if (event.keyCode >= 48 && event.keyCode <= 57) return "Digit" + String.fromCharCode(event.keyCode);
+    if (/^[a-z]$/i.test(event.key)) return "Key" + event.key.toUpperCase();
+    if (/^[0-9]$/.test(event.key)) return "Digit" + event.key;
+    return event.key === " " ? "Space" : event.key;
+  }
+
+  // Linux compositors and X11 repeat a held key themselves. Synthesized
+  // input on macOS and Windows needs subsequent downs and just one final up.
+  let repeating: { code: number; timer: Timer | null; synthetic: boolean } | null = null;
+  function stopRepeating(code?: number) {
+    if (!repeating || (code !== undefined && code !== repeating.code)) return;
+    cancelTimer(repeating.timer);
+    repeating = null;
+  }
+  function shortcutHeld() {
+    return keys.has(KEY_CODES.ControlLeft) || keys.has(KEY_CODES.ControlRight) ||
+      keys.has(KEY_CODES.AltLeft) || keys.has(KEY_CODES.AltRight) ||
+      keys.has(KEY_CODES.MetaLeft) || keys.has(KEY_CODES.MetaRight);
+  }
+  function repeatKey(code: number) {
+    if (document.hidden || (!document.hasFocus() && !nativeInput.ownsWaylandFocus())) {
+      release();
+      return false;
+    }
+    if (!keys.has(code) || destroyed || desktopPaused || shortcutHeld() ||
+        !send({type: "key", code, pressed: true})) {
+      stopRepeating(code);
+      return false;
+    }
+    return true;
+  }
+  function pressKey(code: number, repeat = false) {
+    if (repeat) {
+      // Prefer the keyboard's repeat cadence if supplied. Once a touch or
+      // capture-only hold has started its own timer, never run both sources.
+      if (repeating?.code === code && !repeating.synthetic) {
+        cancelTimer(repeating.timer);
+        repeating.timer = null;
+        repeatKey(code);
+      }
+      return keys.has(code);
+    }
+    if (keys.has(code)) return true;
+    if (!send({ type: "key", code, pressed: true })) return false;
+    keys.add(code);
+    if ((!remoteMac && !remoteWindows) || code === KEY_CODES.ShiftLeft || code === KEY_CODES.ShiftRight) return true;
+    stopRepeating();
+    if (shortcutHeld() || !repeatableKeys.has(code)) return true;
+    const hold = {code, timer: null as Timer | null, synthetic: false};
+    repeating = hold;
+    const tick = () => {
+      if (repeating !== hold || !repeatKey(code)) return;
+      hold.synthetic = true;
+      hold.timer = setTimeout(tick, 40);
+    };
+    hold.timer = setTimeout(tick, 450);
+    return true;
+  }
+  function liftKey(code: number) {
+    stopRepeating(code);
+    return keys.delete(code) && send({type: "key", code, pressed: false});
+  }
+
   function hardwareKey(event: KeyboardEvent, editable = false) {
     if (!mobile?.isTouch() && !pointerInsideDesktop) return false;
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return true; }
+    const name = physicalCode(event);
     clipboardKeyEvent = null;
     if (!ready || desktopPaused) return false;
-    if ((event.code === "Escape" || mobileEscape(event)) && event.ctrlKey && event.altKey && event.shiftKey) {
+    if ((name === "Escape" || mobileEscape(event)) && event.ctrlKey && event.altKey && event.shiftKey) {
       event.preventDefault();
       release();
       remoteInput = false;
@@ -2222,53 +2298,53 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     }
     if ((remoteInput && !mobile?.isTouch()) || (mobileLandscape && !editable && !event.isComposing && event.keyCode !== 229)) {
-      const code = Object.hasOwn(KEY_CODES, event.code) ? KEY_CODES[event.code] : undefined;
+      const code = Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined;
       if (code === undefined) return false;
       event.preventDefault();syncModifiers(event);
-      if (!event.repeat && !keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
+      pressKey(code, event.repeat);
       return true;
     }
     if (event.isComposing || composing || event.keyCode === 229) return false;
     // A local Command+V must not become a bare Super tap in the remote
     // compositor. Defer Meta until a remote chord/click or a deliberate tap.
-    if ((event.code === "MetaLeft" || event.code === "MetaRight") && !keys.has(KEY_CODES[event.code])) {
+    if ((name === "MetaLeft" || name === "MetaRight") && !keys.has(KEY_CODES[name])) {
       event.preventDefault();
-      deferredMeta.add(KEY_CODES[event.code]);
+      deferredMeta.add(KEY_CODES[name]);
       syncModifiers(event, false);
       return true;
     }
     // The first printable key may start composition after keydown. Only the
     // editable field's committed text is authoritative, even for plain ASCII.
-    if (editable && /^(Shift|Control|Alt)(Left|Right)$/.test(event.code)) return false;
+    if (editable && /^(Shift|Control|Alt)(Left|Right)$/.test(name)) return false;
     if (event.key === "Dead" || event.key === "Process" || event.getModifierState?.("AltGraph")
-      || (event.code === "Space" && (event.ctrlKey || event.metaKey))) {
+      || (name === "Space" && (event.ctrlKey || event.metaKey))) {
       release();
       return false;
     }
     if (editable && event.key?.length === 1 && !event.ctrlKey && !event.metaKey
       && (!event.altKey || appleClipboard)) return false;
     // Browser/Electron paste events carry local text and images even in fullscreen.
-    if ((event.code === "KeyV" && (event.ctrlKey || event.metaKey))
-      || (event.code === "Insert" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey)) {
-      localPasteShift = event.code === "KeyV" && event.shiftKey;
+    if ((name === "KeyV" && (event.ctrlKey || event.metaKey))
+      || (name === "Insert" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey)) {
+      localPasteShift = name === "KeyV" && event.shiftKey;
       release(); localMeta=event.metaKey;
       return false;
     }
     if(appleClipboard&&event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey
-      &&(event.code==="KeyC"||event.code==="KeyX")) {
+      &&(name==="KeyC"||name==="KeyX")) {
       if(event.repeat){event.preventDefault();return true;}
-      if(clipboard.copyKey(KEY_CODES[event.code],undefined,true)) {
-        event.preventDefault();release();localMeta=true;clipboardKeyEvent=KEY_CODES[event.code];return true;
+      if(clipboard.copyKey(KEY_CODES[name],undefined,true)) {
+        event.preventDefault();release();localMeta=true;clipboardKeyEvent=KEY_CODES[name];return true;
       }
     }
     syncModifiers(event);
-    const code = Object.hasOwn(KEY_CODES, event.code) ? KEY_CODES[event.code] : undefined;
+    const code = Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined;
     if (code === undefined) return false;
-    if(!event.repeat&&!keys.has(code)&&(event.ctrlKey||event.metaKey)&&["KeyC","KeyX"].includes(event.code)&&clipboard.copyKey(code)) {
+    if(!event.repeat&&!keys.has(code)&&(event.ctrlKey||event.metaKey)&&["KeyC","KeyX"].includes(name)&&clipboard.copyKey(code)) {
       event.preventDefault();keys.add(code);clipboardKeyEvent=code;return true;
     }
     event.preventDefault();
-    if (!event.repeat && !keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
+    pressKey(code, event.repeat);
     return true;
   }
   // A tablet's focused element can still be the mode switch or the page
@@ -2296,10 +2372,17 @@ export function createClient(options: ClientOptions = {}) {
     if (!keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
   }, { capture: true });
   listen(canvas, "keydown", (event) => { hardwareKey(event); });
+  listen(window, "keydown", (event) => {
+    if (mobile?.isTouch() && !event.defaultPrevented && event.target === document.body &&
+        !options.isToolsOpen?.() && !document.querySelector(".settings-shell.is-open") &&
+        (!lightBookEnabled || element("mobile-shortcuts").dataset.panel === "trackpad")) {
+      hardwareKey(event);
+    }
+  });
   listen(window, "keyup", (event) => {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; }
     const escape = mobileEscape(event);
-    const code = escape ? KEY_CODES.Escape : KEY_CODES[event.code];
+    const code = escape ? KEY_CODES.Escape : KEY_CODES[physicalCode(event)];
     if (escape) {
       // Chrome on Android can consume keydown to exit HTML fullscreen even
       // after keyboard.lock succeeds. Only repair that specific orphaned up.
@@ -2320,10 +2403,7 @@ export function createClient(options: ClientOptions = {}) {
       send({type:"key",code,pressed:true});
       send({type:"key",code,pressed:false});
     }
-    if (keys.delete(code)) {
-      event.preventDefault();
-      send({ type: "key", code, pressed: false });
-    }
+    if (liftKey(code)) event.preventDefault();
     if (document.activeElement === keyboardInput && !mobile?.isTouch() && !keys.size) return;
     if (ready && keyboardFocused() && (mobile?.isTouch() || pointerInsideDesktop) && !(event.code === "KeyV" && (event.ctrlKey || event.metaKey))) syncModifiers(event, false);
   });
@@ -2874,9 +2954,7 @@ export function createClient(options: ClientOptions = {}) {
         release();void clipboard.read();return true;
       }
       if(pressed&&modifier&&(code==="KeyC"||code==="KeyX")&&clipboard.copyKey(value)){keys.add(value);return true;}
-      if (pressed) { if (keys.has(value)) return true; if (send({type:"key",code:value,pressed:true})) { keys.add(value); return true; } }
-      else if (keys.delete(value)) return send({type:"key",code:value,pressed:false});
-      return false;
+      return pressed ? pressKey(value) : liftKey(value);
     },
   });
   const screenTrackpad = createTrackpadInput(canvas, {

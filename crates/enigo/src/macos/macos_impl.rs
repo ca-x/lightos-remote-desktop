@@ -450,6 +450,11 @@ impl Keyboard for Enigo {
                 EventField::EVENT_SOURCE_USER_DATA,
                 self.event_source_user_data,
             );
+            // A repeated down belongs to the original press until its sole
+            // key-up. Let Cocoa distinguish it from a fresh physical press.
+            if direction == Direction::Press && self.held.1.contains(&keycode) {
+                event.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, 1);
+            }
             self.add_event_flag(keycode, Direction::Press);
             event.set_flags(self.event_flags);
             event.post(CGEventTapLocation::HID);
@@ -477,7 +482,9 @@ impl Keyboard for Enigo {
         match direction {
             Direction::Press => {
                 debug!("added the keycode {keycode:?} to the held keys");
-                self.held.1.push(keycode);
+                if !self.held.1.contains(&keycode) {
+                    self.held.1.push(keycode);
+                }
             }
             Direction::Release => {
                 debug!("removed the keycode {keycode:?} from the held keys");
