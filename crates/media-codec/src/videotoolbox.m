@@ -108,6 +108,23 @@ void lrd_vt_submit(Encoder *e,CVPixelBufferRef input,bool key,void *context,Comp
         if(status)finish(pending,status,nil);
     }
 }
+// Only JPEG thumbnails and software paths need a packed snapshot. Keep
+// ScreenCaptureKit's original biplanar buffer for the hardware encoder.
+CVPixelBufferRef lrd_vt_snapshot(CVPixelBufferRef input) {
+    @autoreleasepool {
+        VTPixelTransferSessionRef transfer = NULL;
+        CVPixelBufferRef image = NULL;
+        NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+        OSStatus s = VTPixelTransferSessionCreate(NULL, &transfer);
+        if (!s) s = CVPixelBufferCreate(NULL, CVPixelBufferGetWidth(input),
+            CVPixelBufferGetHeight(input), kCVPixelFormatType_32BGRA,
+            (__bridge CFDictionaryRef)attrs, &image);
+        if (!s) s = VTPixelTransferSessionTransferImage(transfer, input, image);
+        if (transfer) CFRelease(transfer);
+        if (s && image) CVPixelBufferRelease(image);
+        return s ? NULL : image;
+    }
+}
 CVPixelBufferRef lrd_vt_rgba(const uint8_t *rgba,uint32_t width,uint32_t height){
     @autoreleasepool {
         CVPixelBufferRef image=NULL;NSDictionary *attrs=@{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};

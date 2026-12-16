@@ -27,6 +27,7 @@ unsafe extern "C" {
         context: *mut c_void,
         done: extern "C" fn(*mut c_void, i32, *const u8, usize),
     );
+    fn lrd_vt_snapshot(input: *mut c_void) -> *mut c_void;
     fn lrd_vt_rgba(rgba: *const u8, width: u32, height: u32) -> *mut c_void;
     pub fn lrd_capture_age(sample: *mut c_void) -> f64;
 }
@@ -155,6 +156,20 @@ impl VideoEncoder for VideoToolbox {
     }
 }
 pub fn rgba(buffer: &NativePixelBuffer) -> Result<Arc<[u8]>> {
+    let packed;
+    let buffer = if buffer.is_planar() {
+        // SAFETY: the input stays alive during transfer. The returned +1
+        // reference is owned by the new buffer until after the read lock.
+        packed = unsafe { NativePixelBuffer::from_raw(lrd_vt_snapshot(buffer.as_ptr())) }
+            .ok_or_else(|| anyhow::anyhow!("convert native video snapshot to BGRA"))?;
+        &packed
+    } else {
+        buffer
+    };
+    ensure!(
+        buffer.pixel_format() == u32::from_be_bytes(*b"BGRA"),
+        "unexpected native snapshot format"
+    );
     let guard = buffer
         .lock(CVPixelBufferLockFlags::READ_ONLY)
         .map_err(|e| anyhow::anyhow!("lock native snapshot: {e:?}"))?;

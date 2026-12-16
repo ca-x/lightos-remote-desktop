@@ -345,60 +345,19 @@ impl NativePlatform for MacosPlatform {
             .with_display(&display)
             .with_excluding_windows(&[])
             .build()?;
-        let config = SCStreamConfiguration::new()
-            .with_width(output.width)
-            .with_height(output.height)
-            .with_pixel_format(PixelFormat::BGRA)
-            .with_shows_cursor(false)
-            .with_scales_to_fit(false)
-            .with_queue_depth(4)
-            .with_fps(fps);
-        let events = Arc::new(CaptureEvents::default());
-        let mut stream =
-            SCStream::new_with_delegate(&filter, &config, CaptureDelegate(events.clone()))?;
-        let output_events = events.clone();
-        let expected_size = (output.width, output.height);
-        let opened_at = Instant::now();
-        stream.add_output_handler(
-            move |sample: CMSampleBuffer, kind: SCStreamOutputType| {
-                if kind != SCStreamOutputType::Screen {
-                    return;
+        let open = |format| MacCapture::open(&filter, output, fps, session_id, surface, format);
+        // Capture the hardware encoder's native 4:2:0 input when possible.
+        // Keep the existing packed format for lock screens and odd sizes.
+        if surface == NativeSurface::Desktop && output.width % 2 == 0 && output.height % 2 == 0 {
+            match open(PixelFormat::YCbCr_420v) {
+                Ok(capture) => return Ok(Box::new(capture)),
+                Err(error) if capture_allowed(session_id, surface)? => {
+                    tracing::warn!(%error, "ScreenCaptureKit 420v unavailable, retrying BGRA");
                 }
-                if !capture_allowed(session_id, surface).unwrap_or(false) {
-                    output_events.clear_frame();
-                    return;
-                }
-                match sample.frame_status() {
-                    Some(SCFrameStatus::Complete | SCFrameStatus::Started) => {
-                        if let Err(error) = copy_frame(
-                            &sample,
-                            expected_size,
-                            session_id,
-                            surface,
-                            opened_at,
-                            &output_events,
-                        ) {
-                            output_events.fail(format!("ScreenCaptureKit frame: {error:#}"));
-                        }
-                    }
-                    Some(SCFrameStatus::Stopped | SCFrameStatus::Suspended) => {
-                        output_events.fail("ScreenCaptureKit stream stopped or suspended".into());
-                    }
-                    Some(SCFrameStatus::Idle | SCFrameStatus::Blank) => {}
-                    other => output_events.fail(format!("ScreenCaptureKit frame status {other:?}")),
-                }
-            },
-            SCStreamOutputType::Screen,
-        )?;
-        stream
-            .start_capture()
-            .context("start ScreenCaptureKit screen stream")?;
-        Ok(Box::new(MacCapture {
-            stream,
-            events,
-            session_id,
-            surface,
-        }))
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Box::new(open(PixelFormat::BGRA)?))
     }
 
     fn audio(&self) -> Arc<dyn AudioCaptureFactory> {
@@ -623,6 +582,72 @@ struct MacCapture {
     session_id: i64,
     surface: NativeSurface,
 }
+impl MacCapture {
+    fn open(
+        filter: &SCContentFilter,
+        output: &DisplayOutput,
+        fps: u32,
+        session_id: i64,
+        surface: NativeSurface,
+        format: PixelFormat,
+    ) -> Result<Self> {
+        let config = SCStreamConfiguration::new()
+            .with_width(output.width)
+            .with_height(output.height)
+            .with_pixel_format(format)
+            .with_shows_cursor(false)
+            .with_scales_to_fit(false)
+            .with_queue_depth(4)
+            .with_fps(fps);
+        let events = Arc::new(CaptureEvents::default());
+        let mut stream =
+            SCStream::new_with_delegate(filter, &config, CaptureDelegate(events.clone()))?;
+        let output_events = events.clone();
+        let expected_size = (output.width, output.height);
+        let opened_at = Instant::now();
+        stream.add_output_handler(
+            move |sample: CMSampleBuffer, kind: SCStreamOutputType| {
+                if kind != SCStreamOutputType::Screen {
+                    return;
+                }
+                if !capture_allowed(session_id, surface).unwrap_or(false) {
+                    output_events.clear_frame();
+                    return;
+                }
+                match sample.frame_status() {
+                    Some(SCFrameStatus::Complete | SCFrameStatus::Started) => {
+                        if let Err(error) = copy_frame(
+                            &sample,
+                            expected_size,
+                            session_id,
+                            surface,
+                            opened_at,
+                            &output_events,
+                        ) {
+                            output_events.fail(format!("ScreenCaptureKit frame: {error:#}"));
+                        }
+                    }
+                    Some(SCFrameStatus::Stopped | SCFrameStatus::Suspended) => {
+                        output_events.fail("ScreenCaptureKit stream stopped or suspended".into());
+                    }
+                    Some(SCFrameStatus::Idle | SCFrameStatus::Blank) => {}
+                    other => output_events.fail(format!("ScreenCaptureKit frame status {other:?}")),
+                }
+            },
+            SCStreamOutputType::Screen,
+        )?;
+        stream
+            .start_capture()
+            .context("start ScreenCaptureKit screen stream")?;
+        Ok(Self {
+            stream,
+            events,
+            session_id,
+            surface,
+        })
+    }
+}
+
 impl NativeCapture for MacCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
         if !capture_allowed(self.session_id, self.surface).unwrap_or(false) {
