@@ -1481,11 +1481,12 @@ async fn stream_connection(
                         refine_deadline = (refinements>0).then_some((encode_started+Duration::from_millis(95),95));
                     } else if refinement {
                         refinements -= 1;
-                        // After severe bandwidth loss, let the final NVENC pass
-                        // use an idle interval. New captures still supersede it.
-                        let delay = if cfg!(windows) && selected_backend == Some(EncoderBackend::Nvenc)
+                        // On a constrained link, reserve a longer idle interval
+                        // for the final pass. New captures still supersede it.
+                        let delay = if (selected_backend == Some(EncoderBackend::Nvenc)
+                            || (selected_backend == Some(EncoderBackend::VideoToolbox) && state.config.fps > 60))
                             && rtc.as_ref().is_some_and(|link|link.live && link.budget < 3_000_000)
-                        { rtc::NVENC_RECOVERY_MS } else { 80 };
+                        { rtc::RECOVERY_MS } else { 80 };
                         refine_deadline = (refinements>0).then_some((encode_started+Duration::from_millis(u64::from(delay)),delay));
                     }
                     if !live {pacing_tx.send_modify(|flow| flow.frame_started(encode_started));}

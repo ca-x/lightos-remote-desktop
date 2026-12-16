@@ -22,7 +22,7 @@ pub(super) struct Events {
     pub input: input_channel::Sender,
 }
 
-pub(super) const NVENC_RECOVERY_MS: u32 = 220;
+pub(super) const RECOVERY_MS: u32 = 220;
 
 pub(super) struct FrameTiming {
     pub captured: Instant,
@@ -142,15 +142,18 @@ impl Link {
         let base = media_codec::default_bitrate_for_fps(width, height, cap);
         let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
         // Only the two scheduled refinements can spend the preceding idle
-        // interval on detail. NVENC divides its target by the fixed clock.
+        // interval on detail. The hardware codec clock stays fixed.
         // Keep the live frame budget and RTP pacer independent of this hint.
         let bitrate_bps = match refinement {
             Some((EncoderBackend::Vaapi, _)) if cap >= 30 && budget >= 1_000_000 => {
                 base.min(budget * 2)
             }
-            #[cfg(windows)]
-            Some((EncoderBackend::Nvenc, idle_ms)) if cap >= 30 && budget >= 250_000 => {
-                let ceiling = if idle_ms == NVENC_RECOVERY_MS {
+            Some((backend, idle_ms))
+                if budget >= 250_000
+                    && ((backend == EncoderBackend::Nvenc && cap >= 30)
+                        || (backend == EncoderBackend::VideoToolbox && cap > 60)) =>
+            {
+                let ceiling = if idle_ms == RECOVERY_MS {
                     base * 2
                 } else {
                     base
@@ -205,7 +208,15 @@ impl Link {
             // Reserve room for headers and variation between frames. Fall
             // back to the conservative estimate faster than we ease it.
             let sample = (data.len() as f64 * 8.0 * 1.15).clamp(15_000., nominal);
-            let gain = if sample > previous { 0.5 } else { 0.125 };
+            // HEVC scrolls often alternate small updates and larger strips.
+            // Let cheaper frames lower the estimate before the next strip.
+            let gain = if sample > previous {
+                0.5
+            } else if self.hevc && scene == scene::Scene::Scroll {
+                1. / 3.
+            } else {
+                0.125
+            };
             bits = previous + (sample - previous) * gain;
             self.recent_bits = Some((size, scene, bits));
         } else {
