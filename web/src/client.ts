@@ -103,7 +103,7 @@ export function createClient(options: ClientOptions = {}) {
   let retries = 0;
   let waitingForFrame = true;
   let retainedFrame = false;
-  let firstFit: { width: number; height: number; deadline: number; timer: Timer | null } | null = null;
+  let firstFit: { width: number; height: number; timer: Timer; decoded: boolean } | null = null;
   let interruption = 0;
   let failures = 0;
   let retryAt = 0;
@@ -663,8 +663,21 @@ export function createClient(options: ClientOptions = {}) {
     firstFit = null;
   }
 
-  function presentFrame() {
+  function finishFirstFit() {
+    const fit = firstFit;
+    if (!fit) return;
     cancelFirstFit();
+    if (fit.decoded) presentFrame();
+    if (!nativeViewport) {
+      // Let the socket decoder acknowledge the frame before changing codecs.
+      const session = generation;
+      queueMicrotask(() => {
+        if (session === generation && ready && !desktopPaused && !destroyed) requestPreferredVideo(true);
+      });
+    }
+  }
+
+  function presentFrame() {
     canvas.hidden = false;
     retainedFrame = lockScreenEpoch === null;
     if (waitingForFrame) {
@@ -680,9 +693,9 @@ export function createClient(options: ClientOptions = {}) {
     // A JPEG or keyframe from before the resize can already be in flight.
     // Decode and acknowledge it normally, but keep the loader until the
     // first new capture. A static or unsupported display must still open.
-    const fit = firstFit;
-    if (fit && sourceWidth === fit.width && sourceHeight === fit.height && performance.now() < fit.deadline) {
-      fit.timer ??= setTimeout(presentFrame, fit.deadline - performance.now());
+    if (firstFit) {
+      firstFit.decoded = true;
+      if (sourceWidth !== firstFit.width || sourceHeight !== firstFit.height) finishFirstFit();
     } else presentFrame();
     if (typeof id === "number") {
       const embedded = frameCursorModes.get(id);
@@ -1643,6 +1656,9 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function requestPreferredVideo(initial = false) {
+    // A virtual desktop starts with JPEG. Let it deliver the resized image
+    // instead of switching streams twice while the old size is still queued.
+    if (firstFit && !nativeViewport) return;
     const available = frameAcknowledgements && sequencedFrames && serverVideoCodecs.includes("h264") && window.VideoDecoder && window.EncodedVideoChunk;
     if (videoPreference !== "jpeg" && available) {
       requestVideo("h264");
@@ -2685,7 +2701,7 @@ export function createClient(options: ClientOptions = {}) {
     if (requestSize(width, height, scaled ? scale : undefined)) {
       if (initial && bounds && waitingForFrame && !retainedFrame &&
           Math.abs(sourceWidth * height / (sourceHeight * width) - 1) > 0.1) {
-        firstFit = { width: sourceWidth, height: sourceHeight, deadline: performance.now() + 500, timer: null };
+        firstFit = { width: sourceWidth, height: sourceHeight, decoded: false, timer: setTimeout(finishFirstFit, 1000) };
       }
       lastDockFrame = dockFrame;
       lastAutoResolution = resolution;
