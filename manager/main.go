@@ -113,7 +113,7 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 			(target.Kind != "device" || target.Installed)
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].Name < targets[j].Name })
-	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "unavailable": warnings})
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "unavailable": warnings, "viewer_revision": viewer().revision})
 }
 func main() {
 	web, err := fs.Sub(webAssets, "web")
@@ -145,7 +145,7 @@ func main() {
 	mux.HandleFunc("/api/hosts/{id}/{action}", s.hosts.control)
 	mux.HandleFunc("/api/previews/{id}", s.preview)
 	mux.HandleFunc("/desktop/", s.desktop)
-	mux.Handle("GET /viewer/", http.StripPrefix("/viewer/", http.FileServer(http.Dir("/lzcapp/pkg/content/viewer"))))
+	mux.Handle("GET /viewer/", http.StripPrefix("/viewer/", viewerHandler()))
 	mux.HandleFunc("GET /return/lightos", returnToLightOS)
 	mux.Handle("/", http.FileServer(http.FS(web)))
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

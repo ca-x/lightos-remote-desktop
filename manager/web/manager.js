@@ -665,6 +665,7 @@
       const data = await response.json();
       if (!Array.isArray(data.targets)) throw Error("failed");
       if (revision !== controlRevision) { reloadRequested = true; return; }
+      viewerQuery = /^[a-f0-9]{64}$/.test(data.viewer_revision) ? "?v=" + data.viewer_revision : "";
       if (initialControls) await initialControls;
       const targets = data.targets.filter(item => {
         if (!item || typeof item.id !== "string" || typeof item.url !== "string" || typeof item.name !== "string") return false;
@@ -689,7 +690,7 @@
     const requesting = [...cards.values()].some(card => card.target.permissions?.requesting);
     if (Date.now() - refreshedAt >= (transitioning ? 250 : active || requesting ? 1000 : 4000)) void load();
   }
-  let timer, entering = false, controls = {};
+  let timer, entering = false, controls = {}, viewerQuery = "";
   async function loadControls() {
     try {
       const response = await fetch("/api/control-preferences", {cache:"no-store", signal:AbortSignal.timeout(1800)});
@@ -728,17 +729,17 @@
     window.addEventListener("popstate",()=>location.reload(),{once:true});
     const style = document.createElement("link");
     style.rel = "stylesheet";
-    style.href = "/viewer/style.css";
+    style.href = "/viewer/style.css" + viewerQuery;
     const loaded = new Promise((resolve,reject) => {style.onload=resolve;style.onerror=reject;});
     const viewer = document.createElement("link");
     viewer.rel = "modulepreload";
-    viewer.href = "/viewer/app.js";
+    viewer.href = "/viewer/app.js" + viewerQuery;
     document.head.append(style,viewer);
     const {animateConnection} = await import("/connecting.js");
     const stop = animateConnection(loader);
     await loaded;
     previous?.remove();
-    try { await import("/viewer/app.js"); }
+    try { await import(viewer.href); }
     finally { stop(); document.documentElement.classList.remove("entering-desktop"); }
   }
   function startRefresh() {

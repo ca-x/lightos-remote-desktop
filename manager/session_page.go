@@ -26,7 +26,7 @@ func decorateDesktopPage(response *http.Response, user, name string, preview, ma
 	if len(body) > limit {
 		return http.ErrContentLength
 	}
-	text := string(body)
+	text := localViewerLinks(string(body))
 	if head := desktopHeadEnd.FindStringIndex(text); head != nil {
 		index := head[0]
 		// Seed the first layout with the account's current choice. The raw ID
