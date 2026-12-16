@@ -31,6 +31,8 @@ unsafe extern "C" {
     fn lrd_vt_rgba(rgba: *const u8, width: u32, height: u32) -> *mut c_void;
     pub fn lrd_capture_age(sample: *mut c_void) -> f64;
 }
+mod avc;
+
 type Reply = (oneshot::Sender<Result<EncodedFrame>>, bool);
 extern "C" fn completed(context: *mut c_void, status: i32, bytes: *const u8, length: usize) {
     // The native callback consumes the transferred Box exactly once. It never
@@ -44,7 +46,12 @@ extern "C" fn completed(context: *mut c_void, status: i32, bytes: *const u8, len
         let data = if bytes.is_null() || length == 0 {
             Vec::new()
         } else {
-            unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()
+            let packet = unsafe { std::slice::from_raw_parts(bytes, length) };
+            if hevc {
+                packet.to_vec()
+            } else {
+                avc::copy_packet(packet)
+            }
         };
         let (key, codec) = if hevc {
             (crate::hevc_sync(&data), None)
