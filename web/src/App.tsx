@@ -49,9 +49,16 @@ function Choice({ children, value }: { children: React.ReactNode; value: string 
 
 function Submenu({ label, children, disabled = false }: { label: string; children: React.ReactNode; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
   return <Menubar.Sub open={open} onOpenChange={setOpen}>
-    <Menubar.SubTrigger className="session-menu-item" disabled={disabled}>{label}<ChevronRight className="menu-trailing" size={15} aria-hidden="true" /></Menubar.SubTrigger>
-    <Menubar.Portal><Menubar.SubContent className="session-menu" sideOffset={3} collisionPadding={12}><ScrollArea className="menu-scroll-area" contentClassName="menu-scroll-content">{children}</ScrollArea></Menubar.SubContent></Menubar.Portal>
+    <Menubar.SubTrigger className="session-menu-item" disabled={disabled} onPointerLeave={event => {
+      // A flipped submenu can be entered in a single mouse event. Returning
+      // focus to the parent menu here would unmount the item under the pointer.
+      if (event.relatedTarget instanceof Node && panel.current?.contains(event.relatedTarget)) {
+        event.preventDefault();
+      }
+    }}>{label}<ChevronRight className="menu-trailing" size={15} aria-hidden="true" /></Menubar.SubTrigger>
+    <Menubar.Portal><Menubar.SubContent ref={panel} className="session-menu" sideOffset={3} collisionPadding={12}><ScrollArea className="menu-scroll-area" contentClassName="menu-scroll-content">{children}</ScrollArea></Menubar.SubContent></Menubar.Portal>
   </Menubar.Sub>;
 }
 
