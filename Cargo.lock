@@ -2079,7 +2079,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 [[package]]
 name = "lzc-rtc"
 version = "0.1.0"
-source = "git+https://gitee.com/linakesi/lzc-rtc.git?rev=35256319897ab90b02674239f1cfbc701dae6d64#35256319897ab90b02674239f1cfbc701dae6d64"
+source = "git+https://gitee.com/linakesi/lzc-rtc.git?rev=c7428004724b758f14778de0797d27021ae4eb95#c7428004724b758f14778de0797d27021ae4eb95"
 dependencies = [
  "crc",
  "dimpl",
