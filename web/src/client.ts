@@ -14,7 +14,7 @@ import { createCursorLayer } from "./cursor";
 import { createClipboard } from "./clipboard";
 import { captureResolution, sharedDesktopResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
 import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
-import { isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
+import { androidDesktopWindow, isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
 import audioWorkerUrl from "./audio-worker.js?url";
 import audioWorkletUrl from "./audio-worklet.js?url";
 
@@ -132,7 +132,7 @@ export function createClient(options: ClientOptions = {}) {
     if (resume) void useSocketAudio(audioContext!, generation);
   }
   function offerPeer(avcOnly = false) {
-    if (!rtcAvailable || !ready || desktopPaused || switchingDesktop || videoPreference === "jpeg" ||
+    if (!rtcAvailable || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null || videoPreference === "jpeg" ||
         typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) return;
     releasePeer(true);
     try {
@@ -229,6 +229,7 @@ export function createClient(options: ClientOptions = {}) {
   const videoFrameIds = new Map<number, number | null>();
   const videoDecodeStarted = new Map<number, number>();
   let autoResizeTimer: Timer | null = null;
+  let pendingAutoSize = "";
   let editingSize = false;
   function reflectSize(width:number, height:number) {
     if (editingSize) return;
@@ -402,6 +403,19 @@ export function createClient(options: ClientOptions = {}) {
     setText("keyboard-capture", keyboardCaptured ? "释放键盘捕获" : "全屏捕获键盘");
   }
 
+  // Some Android keyboards deliver both a DOM Escape and the host Back
+  // callback. Consume the latter before WebView navigates to the manager.
+  let lastMobileEscape = -Infinity;
+  const androidWindow = androidDesktopWindow(() => {
+    if (destroyed || document.hidden || !mobile?.isTouch()) return false;
+    if (keys.has(KEY_CODES.Escape) || performance.now() - lastMobileEscape < 250) return true;
+    if (options.dismissMobilePanel?.()) return true;
+    if (options.isToolsOpen?.()) { setToolsOpen(false, true); return true; }
+    if (!ready || desktopPaused) return false;
+    if (!composing && !mobile.composing()) sendChord([KEY_CODES.Escape]);
+    return true;
+  });
+
   function nativeDesktopFullscreen() {
     const fullscreen = document.fullscreenElement;
     return fullscreen === viewport || fullscreen === canvas || fullscreen?.contains(canvas) === true;
@@ -418,7 +432,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   async function captureKeyboard() {
-    if (!ready || destroyed || keyboardRequest || keyboardCaptured || !keyboardCaptureWanted || !pointerInsideDesktop || document.hidden || !document.hasFocus() || !keyboardFocused()) return;
+    if (!ready || destroyed || keyboardRequest || keyboardCaptured || !keyboardCaptureWanted || (!pointerInsideDesktop && !(mobile?.isTouch() && nativeDesktopFullscreen())) || document.hidden || !document.hasFocus() || !keyboardFocused()) return;
     if (options.isToolsOpen?.() ?? !element("tool-panel").hidden) return;
     if (remoteInput && nativeInput.available && !mobile?.isTouch()) {
       const token = keyboardToken;keyboardRequest = true;composing = false;
@@ -430,6 +444,7 @@ export function createClient(options: ClientOptions = {}) {
       if (result.ok || !isDesktopFullscreen()) return;
     }
     if (!isDesktopFullscreen()) { setText("keyboard-state", remoteInput ? nativeInput.reason : "使用本地输入法");return; }
+    if (mobile?.isTouch() && !nativeDesktopFullscreen()) return;
     if (!navigator.keyboard?.lock) {
       setText("keyboard-state", "浏览器不支持键盘捕获。系统截走的组合键可用下方通用发送器发送。");
       return;
@@ -438,7 +453,8 @@ export function createClient(options: ClientOptions = {}) {
     keyboardRequest = true;
     try {
       // A fullscreen shortcut lock must leave input-source switching to the viewer.
-      if (remoteInput) await navigator.keyboard.lock();
+      if (mobile?.isTouch()) await navigator.keyboard.lock(["Escape"]);
+      else if (remoteInput) await navigator.keyboard.lock();
       else await navigator.keyboard.lock(["Escape", "Tab", "F1", "F3", "F5", "F11", "F12"]);
       if (token !== keyboardToken || !ready || destroyed || document.hidden || !document.hasFocus() || !isDesktopFullscreen() || !keyboardFocused()) {
         navigator.keyboard.unlock();
@@ -1346,6 +1362,9 @@ export function createClient(options: ClientOptions = {}) {
       if (!audioAvailable) stopAudio(false);
       setText("state", "Connected");
       message(audioAvailable ? `Desktop ready. Audio is ${audioEnabled ? "on" : "off until enabled"}.` : "Desktop ready. Server audio is unavailable.");
+      // Send the initial geometry before codec negotiation. A native resize
+      // would otherwise tear down the first RTC connection immediately.
+      if (nativeViewport || value.resize === true) applyAutoResize(true);
       // Negotiate bounds before starting H.264: a Retina source can exceed the
       // encoder's native dimensions even when the visible stream fits easily.
       configureVideoScale();
@@ -1378,7 +1397,9 @@ export function createClient(options: ClientOptions = {}) {
         desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput
           ? { ...output, width: value.width, height: value.height, scale: value.scale ?? output.scale } : output);
         message(translate("当前桌面") + " · " + value.width + " × " + value.height);
-        scheduleAutoResize();
+        // A rotation can finish while the previous resize is in flight.
+        // Apply the latest geometry before negotiating media again.
+        applyAutoResize();
       }
       updateControls(); publishSessionView();
       if (!peer && !desktopPaused) offerPeer(videoPreference === "h264");
@@ -1556,7 +1577,7 @@ export function createClient(options: ClientOptions = {}) {
   function scheduleVideoScale() {
     if (!ready || !videoScaling) return;
     cancelTimer(videoScaleTimer);
-    videoScaleTimer = setTimeout(() => { videoScaleTimer = null; configureVideoScale(); }, 250);
+    videoScaleTimer = setTimeout(() => { videoScaleTimer = null; configureVideoScale(); }, 90);
   }
 
   function updateEncoderCapabilities(raw: unknown): boolean {
@@ -2184,7 +2205,7 @@ export function createClient(options: ClientOptions = {}) {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return true; }
     clipboardKeyEvent = null;
     if (!ready || desktopPaused) return false;
-    if (event.code === "Escape" && event.ctrlKey && event.altKey && event.shiftKey) {
+    if ((event.code === "Escape" || mobileEscape(event)) && event.ctrlKey && event.altKey && event.shiftKey) {
       event.preventDefault();
       release();
       remoteInput = false;
@@ -2243,10 +2264,31 @@ export function createClient(options: ClientOptions = {}) {
     if (!event.repeat && !keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
     return true;
   }
+  // A tablet's focused element can still be the mode switch or the page
+  // body. Route bare Escape once, independently of the canvas focus.
+  function mobileEscape(event: KeyboardEvent) {
+    return mobile?.isTouch() && (event.code === "Escape" || event.key === "Escape" ||
+      event.key === "Esc" || event.keyCode === 27 || (isAndroidPlatform() && event.key === "BrowserBack"));
+  }
+  listen(window, "keydown", event => {
+    if (!mobileEscape(event) || event.defaultPrevented || event.ctrlKey || event.altKey ||
+        event.shiftKey || event.metaKey || event.isComposing || event.keyCode === 229 ||
+        composing || mobile?.composing()) return;
+    lastMobileEscape = performance.now();
+    if (!ready || desktopPaused || options.isToolsOpen?.() ||
+        document.querySelector('.settings-shell.is-open,[role="menu"][data-state="open"],[role="listbox"]') ||
+        (document.activeElement !== keyboardInput && document.activeElement?.matches("input,textarea,select,[contenteditable=true]"))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat || options.dismissMobilePanel?.()) return;
+    const code = KEY_CODES.Escape;
+    if (!keys.has(code) && send({ type: "key", code, pressed: true })) keys.add(code);
+  }, { capture: true });
   listen(canvas, "keydown", (event) => { hardwareKey(event); });
   listen(window, "keyup", (event) => {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; }
-    const code = KEY_CODES[event.code];
+    const code = mobileEscape(event) ? KEY_CODES.Escape : KEY_CODES[event.code];
+    if (code === KEY_CODES.Escape && mobile?.isTouch()) lastMobileEscape = performance.now();
     if (!event.metaKey && (event.code==="MetaLeft"||event.code==="MetaRight")) localMeta=false;
     if (deferredMeta.delete(code) && !event.metaKey && ready && !desktopPaused && keyboardFocused()) {
       event.preventDefault();
@@ -2367,7 +2409,9 @@ export function createClient(options: ClientOptions = {}) {
         // Include portalled menus and dialogs in the browser fullscreen tree.
         mobile?.hideKeyboard();
         try {
-          await (document.documentElement ?? viewport).requestFullscreen();
+          // WebView's HTML fullscreen consumes Escape before keydown.
+          if (androidWindow?.enter()) fullscreenFallback = true;
+          else await (document.documentElement ?? viewport).requestFullscreen();
         } catch (error) {
           if (!mobile?.isTouch()) throw error;
           fullscreenFallback = true;
@@ -2378,6 +2422,7 @@ export function createClient(options: ClientOptions = {}) {
         const next = mode === "actual" || mode === "manual" ? mode : "fit";
         if (next !== windowMode) lastAutoResolution = lastRequestedSize = null;
         windowMode = next;
+        androidWindow?.exit();
         fullscreenFallback = false;
         mobile?.setFullscreen(false);
         if (document.fullscreenElement) await document.exitFullscreen();
@@ -2455,46 +2500,70 @@ export function createClient(options: ClientOptions = {}) {
     publishSessionView();
   }
   listen(element("restore-display"), "click", () => { void displayMode("actual"); });
-  function scheduleAutoResize() {
-    cancelTimer(autoResizeTimer);
-    autoResizeTimer = null;
-    const measurable = () => ready && resizeAvailable && !desktopPaused && lockScreenEpoch === null &&
+  function canAutoResize() {
+    return ready && resizeAvailable && !desktopPaused && lockScreenEpoch === null &&
       viewportTimeout === null && !mobile?.keyboardActive() && followsWindow() &&
       !document.hidden && viewport.clientWidth > 0 && viewport.clientHeight > 0;
-    if (!measurable()) return;
+  }
+  function scheduleAutoResize() {
+    if (!canAutoResize()) {
+      cancelTimer(autoResizeTimer);
+      autoResizeTimer = null;
+      return;
+    }
+    // ResizeObserver, the visual viewport and panel layout often report the
+    // same frame. Only an actual size change should restart the quiet period.
+    const view = viewerSize();
+    const key = `${view.width}x${view.height}@${window.devicePixelRatio}`;
+    if (autoResizeTimer !== null && pendingAutoSize === key) return;
+    cancelTimer(autoResizeTimer);
+    pendingAutoSize = key;
     autoResizeTimer = setTimeout(() => {
       autoResizeTimer = null;
-      if (!measurable()) return;
-      const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
-      if (viewWidth <= 0 || viewHeight <= 0) return;
-      // The first IME measurement can refine the estimated panel height.
-      // Keep that local adjustment from changing the host's display mode.
-      const dockFrame = lightBookEnabled && bounds && element("mobile-shortcuts").dataset.system === "true"
-        ? `${bounds.width}x${bounds.height}@${window.devicePixelRatio}` : null;
-      if (dockFrame && lastAutoResolution && dockFrame === lastDockFrame) return;
-      const scaled = resizeScaleAvailable;
-      const target = nativeViewport
-        ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
-        : scaled ? (bounds
-        ? mobileResolution(viewWidth, viewHeight, window.devicePixelRatio || 1)
-        : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales)) : {
-        width: Math.max(320, Math.min(3840, Math.floor(viewWidth / 2) * 2)),
-        height: Math.max(200, Math.min(2160, Math.floor(viewHeight / 2) * 2)), scale: 1,
-      };
-      const { width, height, scale } = target;
-      const size = `${width}x${height}`;
-      const resolution = `${size}@${scale}`;
-      if ((nativeViewport || scaled) ? lastAutoResolution === resolution : lastRequestedSize === size || (sourceWidth === width && sourceHeight === height)) return;
-      release();
-      if (requestSize(width, height, scaled ? scale : undefined)) {
-        lastDockFrame = dockFrame;
-        lastAutoResolution = resolution;
-        lastRequestedSize = size;
-        updateCanvasDensity();
-        reflectSize(width, height);
-        message(`适应窗口：${width} × ${height}`);
-      }
-    }, nativeViewport ? 500 : 250);
+      applyAutoResize();
+    }, lastAutoResolution ? 90 : 32);
+  }
+  function applyAutoResize(initial = false) {
+    if (!canAutoResize()) return;
+    const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
+    if (viewWidth <= 0 || viewHeight <= 0) return;
+    // The first IME measurement can refine the estimated panel height.
+    // Keep that local adjustment from changing the host's display mode.
+    const dockFrame = lightBookEnabled && bounds && element("mobile-shortcuts").dataset.system === "true"
+      ? `${bounds.width}x${bounds.height}@${window.devicePixelRatio}` : null;
+    if (dockFrame && lastAutoResolution && dockFrame === lastDockFrame) return;
+    const scaled = resizeScaleAvailable;
+    const target = nativeViewport
+      ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
+      : scaled ? (bounds
+      ? mobileResolution(viewWidth, viewHeight, window.devicePixelRatio || 1)
+      : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales)) : {
+      width: Math.max(320, Math.min(3840, Math.floor(viewWidth / 2) * 2)),
+      height: Math.max(200, Math.min(2160, Math.floor(viewHeight / 2) * 2)), scale: 1,
+    };
+    const { width, height, scale } = target;
+    const size = `${width}x${height}`;
+    const resolution = `${size}@${scale}`;
+    if ((nativeViewport || scaled) ? lastAutoResolution === resolution : lastRequestedSize === size || (sourceWidth === width && sourceHeight === height)) return;
+    // On reconnect the display can already match the requested backing
+    // pixels. Creating a mirror would still blank and restart native capture.
+    if (initial && nativeViewport && sourceWidth === width && sourceHeight === height &&
+        (!remoteMac || scale === initialDisplayScale)) {
+      lastAutoResolution = resolution;
+      lastDockFrame = dockFrame;
+      updateCanvasDensity();
+      return;
+    }
+    if (!initial) release();
+    if (requestSize(width, height, scaled ? scale : undefined)) {
+      lastDockFrame = dockFrame;
+      lastAutoResolution = resolution;
+      lastRequestedSize = size;
+      configureVideoScale();
+      updateCanvasDensity();
+      reflectSize(width, height);
+      message(`适应窗口：${width} × ${height}`);
+    }
   }
   listen(window, "resize", () => { updateCanvasDensity(); scheduleAutoResize(); scheduleVideoScale(); publishSessionView(); });
   function watchPixelRatio() {
@@ -2625,6 +2694,7 @@ export function createClient(options: ClientOptions = {}) {
   function destroy() {
     preview.destroy();
     if (destroyed) return;
+    androidWindow?.dispose();
     mobileLandscape = false;
     viewportObserver?.disconnect();
     screenRotation.dispose();
@@ -2660,12 +2730,14 @@ export function createClient(options: ClientOptions = {}) {
     preview.flush();
     resumeWanted = wanted;
     if (event.persisted) {
+      androidWindow?.exit();
       screenRotation.reset();
       disconnect();
     } else destroy();
   });
   listen(window, "pageshow", (event) => {
     if (!event.persisted || !resumeWanted) return;
+    if (fullscreenFallback) androidWindow?.enter();
     if (mobileLandscape && !landscapeViewport()) screenRotation.toggle();
     wanted = true; updateControls(); connect();
   });

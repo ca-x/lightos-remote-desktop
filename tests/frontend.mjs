@@ -1049,7 +1049,7 @@ test("automatic resolution follows viewport CSS pixels with debounce, even dimen
   app.nodes.viewport.clientHeight = 1079;
   for (let count = 0; count < 10; count++) app.window.fire("resize");
   assert.equal(app.timers.size, 1);
-  assert.equal(app.tick(), 250);
+  assert.equal(app.tick(), 32);
   assert.deepEqual(socket.sent.at(-1), { type: "resize", width: 1918, height: 1078 });
   app.window.fire("resize");
   app.tick();
@@ -1059,7 +1059,7 @@ test("automatic resolution follows viewport CSS pixels with debounce, even dimen
   app.window.fire("resize");
   assert.equal(app.timers.size, 0);
   app.nodes["mode-fit"].fire("click");
-  assert.equal(app.tick(), 250);
+  assert.equal(app.tick(), 32);
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
   app.window.fire("resize");
   app.nodes.connection.fire("click");
@@ -2055,7 +2055,7 @@ test("fit negotiates encoding device pixels while original and quality-first req
   app.nodes["stream-strategy"].fire("change");
   app.window.devicePixelRatio = 1.25;
   app.mediaQueries.find(query => query.media === "(resolution: 2dppx)").fire("change");
-  for (const [id, timer] of [...app.timers]) if (timer.delay === 250) { app.timers.delete(id); timer.callback(); }
+  for (const [id, timer] of [...app.timers]) if (timer.delay === 90) { app.timers.delete(id); timer.callback(); }
   assert.deepEqual(socket.sent.filter(p => p.type === "video_scale").at(-1).max_size, { width: 1600, height: 1000 });
   app.window.fire("resize");
   app.run("client.destroy()");
@@ -2134,7 +2134,7 @@ test("physical picture zoom requests native video and survives encoding-size cha
   app.document.fire("wheel", { target: app.nodes.desktop, ctrlKey: true, deltaY: -100,
     clientX: 110, clientY: 70, stopPropagation() {} });
   const magnification = app.nodes.desktop.style.transform.match(/scale\([^)]+\)/)[0];
-  for (const [id, timer] of [...app.timers]) if (timer.delay === 250) { app.timers.delete(id); timer.callback(); }
+  for (const [id, timer] of [...app.timers]) if (timer.delay === 90) { app.timers.delete(id); timer.callback(); }
   assert.equal(socket.sent.filter(p => p.type === "video_scale").at(-1).max_size, null);
   socket.json({ type: "frame_id", id: 2, source_width: 1280, source_height: 800 });
   socket.binary(jpeg(2)); app.decodes[1].resolve(bitmap(1280, 800)); await flush();
@@ -2226,7 +2226,7 @@ test("rotated mobile fullscreen negotiates landscape encoding bounds while contr
   socket.json({type:"ready",width:1280,height:720,desktop:"virtual",resize:false,frame_ack:true,frame_ids:true,video_scaling:true});
   app.nodes.fullscreen.fire("click");await flush();
   app.nodes["mobile-fullscreen-rotate"].fire("click");await flush();
-  for(const [id,timer] of [...app.timers]) if(timer.delay===250){app.timers.delete(id);timer.callback();}
+  for(const [id,timer] of [...app.timers]) if(timer.delay===90){app.timers.delete(id);timer.callback();}
   assert.equal(app.nodes.viewport.classList.contains("picture-rotated"),true);
   assert.deepEqual(socket.sent.filter(p=>p.type==="video_scale").at(-1).max_size,{width:1688,height:780});
   app.run("client.destroy()");

@@ -787,6 +787,7 @@ export function createMobileControls(options: MobileOptions) {
     },
     isFullscreen: () => touch && fullscreen,
     isTouch: () => touch,
+    composing: () => composing,
     refreshLayout,
     focusDesktop: () => {
       if (touch || !options.ready()) return false;

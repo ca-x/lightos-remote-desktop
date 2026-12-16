@@ -1,6 +1,7 @@
 // Both normal fit and the virtual primary use temporary display settings.
 // Never write a layout to the registry.
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <windows.h>
@@ -67,15 +68,17 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   best.dmPelsWidth = width;
   best.dmPelsHeight = height;
   best.dmDisplayOrientation = orientation;
-  double score = 0.;
   if (ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
-      DISP_CHANGE_SUCCESSFUL) {
+      DISP_CHANGE_SUCCESSFUL)
     best = {};
-    score = 1e30;
-  }
+  struct Candidate {
+    double cost;
+    DEVMODEW mode;
+  };
+  std::vector<Candidate> candidates;
   // Prefer the right aspect and penalize undersized modes more heavily:
   // Windows still applies its desktop DPI after the mode switch.
-  for (DWORD i = 0; score > 0; ++i) {
+  for (DWORD i = 0; !best.dmSize; ++i) {
     DEVMODEW mode = {};
     mode.dmSize = sizeof(mode);
     if (!EnumDisplaySettingsExW(device, i, &mode, 0))
@@ -98,12 +101,20 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
         6 * fabs(x - y) + (x < 0 ? -2 * x : x) + (y < 0 ? -2 * y : y) +
         (mode.dmDisplayFrequency == original.dmDisplayFrequency ? 0. : .03) +
         (mode.dmDisplayFrequency < 50 ? 1. : 0.);
-    if (cost >= score ||
-        ChangeDisplaySettingsExW(device, &mode, nullptr, CDS_TEST, nullptr) !=
-            DISP_CHANGE_SUCCESSFUL)
-      continue;
-    best = mode;
-    score = cost;
+    candidates.push_back({cost, mode});
+  }
+  // CDS_TEST crosses into the display driver. Rank in memory first, keeping
+  // the driver's order for ties, then stop at the first supported mode.
+  std::stable_sort(candidates.begin(), candidates.end(),
+                   [](const Candidate &a, const Candidate &b) {
+                     return a.cost < b.cost;
+                   });
+  for (auto &candidate : candidates) {
+    if (ChangeDisplaySettingsExW(device, &candidate.mode, nullptr, CDS_TEST,
+                                 nullptr) == DISP_CHANGE_SUCCESSFUL) {
+      best = candidate.mode;
+      break;
+    }
   }
   if (!best.dmSize)
     return -3;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Field, Input, Label, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
+import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Home, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import * as Menubar from "@radix-ui/react-menubar";
 import { useTranslation } from "react-i18next";
@@ -152,6 +152,15 @@ function Workspace() {
   const [screenControl, setScreenControl] = useState(() => readPreference(screenControlKey, screenControlModes, "trackpad"));
   const systemKeyboard = mobile && lightBookPreference === "off";
   const inputState = useRef({ showDeck, screenControl, touch, trackpadType });
+  const dismissMobilePanel = useRef<() => boolean>(() => false);
+  dismissMobilePanel.current = () => {
+    if (editingShortcuts) setEditingShortcuts(false);
+    else if (utility) setUtility(null);
+    else if (settingsOpen) setSettingsOpen(false);
+    else if (showDeck && panel === "settings") selectPanel("trackpad");
+    else return false;
+    return true;
+  };
   const displayFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
@@ -187,6 +196,7 @@ function Workspace() {
         onToolbarDock: setEdge,
         onToolbarDirection: setToolDirection,
         isToolsOpen: () => popover.current.open,
+        dismissMobilePanel: () => dismissMobilePanel.current(),
         onToolsOpen(wanted, focus) {
           const trigger = document.getElementById("tools-toggle");
           const canvas = document.getElementById("desktop");
@@ -468,6 +478,7 @@ function Workspace() {
           <div className="toolbar-end">
             <Button id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></Button>
             <Button id="fullscreen" hidden={landscape} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</Button>
+            {landscape && <a className="icon-button toolbar-action" href={homeHref} title={homeLabel} aria-label={homeLabel}><Home size={19} aria-hidden="true"/></a>}
             {landscape && <Button className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></Button>}
           </div>
         </div>

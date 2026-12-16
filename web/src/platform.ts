@@ -19,6 +19,49 @@ export function isDesktopClient() {
   return /\b(?:LazyCatClientDesktop|lzc-client-desktop)\//i.test(navigator.userAgent || "");
 }
 
+interface AndroidWindow {
+  SetFullScreen?: () => void;
+  CancelFullScreen?: () => void;
+}
+
+// The Lazycat WebView exposes the same window controls to both entry pages.
+// Its native Back callback runs before WebView.goBack(), outside the DOM.
+export function androidDesktopWindow(back: () => boolean) {
+  const host = window as Window & {
+    android?: AndroidWindow;
+    android_window?: AndroidWindow;
+    onBackPress?: () => boolean;
+  };
+  const bridge = isAndroidPlatform() && (host.android_window ?? host.android);
+  if (!bridge) return;
+  const previous = host.onBackPress;
+  const handleBack = () => back() || previous?.call(host) === true;
+  host.onBackPress = handleBack;
+  let active = false;
+  const exit = () => {
+    if (!active) return;
+    active = false;
+    try { bridge.CancelFullScreen?.(); } catch { /* Window already gone. */ }
+  };
+  return {
+    enter() {
+      if (!bridge.SetFullScreen || !bridge.CancelFullScreen) return false;
+      try {
+        if (!active) bridge.SetFullScreen();
+        active = true;
+        return true;
+      } catch { return false; }
+    },
+    exit,
+    dispose() {
+      exit();
+      if (host.onBackPress !== handleBack) return;
+      if (previous) host.onBackPress = previous;
+      else delete host.onBackPress;
+    },
+  };
+}
+
 export type TouchFeedback = "selection" | "tap" | "secondary" | "grab" | "release";
 
 export function trackpadClickFeedback(kind: TouchFeedback = "tap") {

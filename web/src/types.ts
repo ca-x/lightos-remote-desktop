@@ -65,6 +65,7 @@ export interface ClientOptions {
   onOwnership?: (state: "busy" | "replaced" | "unavailable" | null) => void;
   onToolsOpen?: (open: boolean, focus: boolean) => void;
   isToolsOpen?: () => boolean;
+  dismissMobilePanel?: () => boolean;
 }
 
 export interface Elements {
