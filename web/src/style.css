@@ -303,6 +303,14 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 @media (prefers-reduced-motion: reduce) { .scrollbar-track, .scrollbar-thumb::before, .custom-select-trigger > svg, .custom-select-options { transition: none; } }
 
 .session-interruption { position: absolute; inset: 0; display: grid; place-items: center; z-index: 16; background: var(--overlay); }
+.viewport-progress { display: none; }
+#desktop[aria-busy="true"]:not([hidden]) + .viewport-progress {
+  display: block; position: absolute; pointer-events: none; z-index: 4;
+  top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 32px); padding: 6px 12px;
+  background: rgb(20 22 26 / 88%); color: #fff; border-radius: 12px;
+  font-size: 13px; line-height: 1.5; text-align: center; overflow-wrap: anywhere;
+}
 .session-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; background: #000; }
 .session-loading canvas { width: 84px; height: 84px; }
 #settings-section :is(p, #restore-display) { margin: 0 0 12px; }

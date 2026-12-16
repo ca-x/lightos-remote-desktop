@@ -279,6 +279,8 @@ export function createClient(options: ClientOptions = {}) {
   let initialDisplayScale = 1;
   let viewportRequest = 0;
   let viewportTimeout: Timer | null = null;
+  let pendingSurface: { width: number; height: number; timer: Timer } | null = null;
+  const adjustingDisplay = () => viewportTimeout !== null || pendingSurface !== null;
   let resizeAvailable = true;
   let switchingDesktop = false;
   let controlRelease = false;
@@ -334,7 +336,7 @@ export function createClient(options: ClientOptions = {}) {
       return 0;
     }
   });
-  const clipboard = createClipboard({ send, ready: () => ready && !desktopPaused && lockScreenEpoch === null && !destroyed, session: () => generation,
+  const clipboard = createClipboard({ send, ready: () => ready && !desktopPaused && !adjustingDisplay() && lockScreenEpoch === null && !destroyed, session: () => generation,
     images: () => imageClipboard, rich:()=>richClipboard, binary:()=>binaryClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
 
   function desktopLabel() {
@@ -724,9 +726,11 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function recordFrame(codec: string, started?: number, id?: number | null, rtc = false) {
-    // A valid image from this controller is usable immediately. Hold only
-    // the codec upgrade during the initial resize, never the visible frame.
+    // Show this session's first image even while its mode is changing.
     presentFrame();
+    if (pendingSurface && sourceWidth === pendingSurface.width && sourceHeight === pendingSurface.height) {
+      finishViewport();
+    }
     if (firstFit && (sourceWidth !== firstFit.width || sourceHeight !== firstFit.height)) finishFirstFit();
     if (typeof id === "number") {
       const embedded = frameCursorModes.get(id);
@@ -989,7 +993,11 @@ export function createClient(options: ClientOptions = {}) {
 
   function send(command: Record<string, unknown>) {
     if (!ready || !socket || socket.readyState !== WebSocket.OPEN) return false;
-    if (desktopPaused && ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
+    // Keep the first frame visible while the host changes mode. Input in
+    // the old coordinate space must never land on the new desktop, including
+    // via SCTP, and must not be queued for replay. Releases still pass.
+    if ((desktopPaused || adjustingDisplay()) &&
+        ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
     if (socket.bufferedAmount > 262144) {
       message("Connection is too slow; reconnecting to release input safely.");
@@ -1562,6 +1570,14 @@ export function createClient(options: ClientOptions = {}) {
       if (typeof value.error === "string" || !validDimensions(value.width, value.height)) {
         viewportFailed(value.error);
       } else {
+        // The acknowledgment describes a captured frame, not necessarily the
+        // one already drawn. Video may be smaller than the desktop, so use
+        // source geometry, not the encoded canvas size, to close this gap.
+        if (sourceWidth !== value.width || sourceHeight !== value.height) {
+          canvas.setAttribute("aria-busy", "true");
+          pendingSurface = { width: value.width, height: value.height,
+            timer: setTimeout(() => viewportFailed(), 5000) };
+        }
         reflectSize(value.width, value.height);
         desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput
           ? { ...output, width: value.width, height: value.height, scale: value.scale ?? output.scale } : output);
@@ -1578,7 +1594,7 @@ export function createClient(options: ClientOptions = {}) {
       const nextLockScreen = value.available ? lockEpoch(value.lock_screen_epoch) : null;
       const lockChanged = lockScreenEpoch !== nextLockScreen;
       lockScreenEpoch = nextLockScreen;
-      if (nativeViewport && lockChanged) {
+      if (nativeViewport && (lockChanged || (desktopPaused && pendingSurface))) {
         finishViewport();
         lastRequestedSize = lastAutoResolution = null;
       }
@@ -2355,6 +2371,7 @@ export function createClient(options: ClientOptions = {}) {
   });
 
   listen(canvas, "pointerdown", (event) => {
+    if (adjustingDisplay()) { event.preventDefault(); return; }
     if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "down")) return;
     if (!ready || event.button < 0 || event.button > 2) return;
     pointerInsideDesktop = true;
@@ -2372,6 +2389,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!buttons.has(event.button) && send({ type: "button", button: event.button, pressed: true })) buttons.add(event.button);
   });
   listen(canvas, "pointermove", (event) => {
+    if (adjustingDisplay()) return;
     if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "move")) return;
     if (!ready) return;
     const last=event.getCoalescedEvents?.().at(-1)??event;
@@ -2491,6 +2509,7 @@ export function createClient(options: ClientOptions = {}) {
       toolHandle.focus();
       return false;
     }
+    if (adjustingDisplay()) { event.preventDefault(); return true; }
     if ((remoteInput && !mobile?.isTouch()) || (mobileLandscape && !editable && !event.isComposing && event.keyCode !== 229)) {
       const code = Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined;
       if (code === undefined) return false;
@@ -2755,12 +2774,19 @@ export function createClient(options: ClientOptions = {}) {
   function finishViewport() {
     cancelTimer(viewportTimeout);
     viewportTimeout = null;
+    if (pendingSurface) {
+      cancelTimer(pendingSurface.timer);
+      pendingSurface = null;
+    }
+    canvas.setAttribute("aria-busy", "false");
   }
   function requestSize(width: number, height: number, scale?: number) {
     if (nativeViewport && (lockScreenEpoch !== null || viewportTimeout !== null)) return false;
     const sent = send({type:"resize", width, height, ...(scale ? {scale} : {}),
       ...(nativeViewport ? {viewport:true, id: ++viewportRequest} : {})});
     if (sent && nativeViewport) {
+      if (pendingSurface) finishViewport();
+      canvas.setAttribute("aria-busy", "true");
       viewportTimeout = setTimeout(() => {
         viewportFailed();
         if (ready && !peer && !desktopPaused) offerPeer(videoPreference === "h264");
@@ -3105,7 +3131,7 @@ export function createClient(options: ClientOptions = {}) {
 
   const trackpadOptions = {
     buttonHeld: () => buttons.size > 0,
-    ready: () => ready && !desktopPaused,
+    ready: () => ready && !desktopPaused && !adjustingDisplay(),
     button(button: number, pressed: boolean) {
       if (!ready || desktopPaused) return false;
       flushTrackpadMove();
@@ -3160,7 +3186,7 @@ export function createClient(options: ClientOptions = {}) {
     fullscreenRotate: element("mobile-fullscreen-rotate"), rotateScreen: toggleLandscape,
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },
     toggleAudio: () => { void toggleAudio(); }, audioAvailable: () => audioAvailable && lockScreenEpoch === null, rotated: () => pictureRotated,
-    ready: () => ready && !desktopPaused, lightBook: () => lightBookEnabled, zoom: pictureZoom, send, text: commitInputText, move, tools: (open) => setToolsOpen(open), translate,
+    ready: () => ready && !desktopPaused && !adjustingDisplay(), lightBook: () => lightBookEnabled, zoom: pictureZoom, send, text: commitInputText, move, tools: (open) => setToolsOpen(open), translate,
     landscape: () => mobileLandscape, directTouch: () => !screenTrackpadEnabled(),
     isToolsOpen: () => options.isToolsOpen?.() ?? !element("tool-panel").hidden,
     hardwareKey: (event) => hardwareKey(event, true), composition: release,

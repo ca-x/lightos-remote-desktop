@@ -90,11 +90,15 @@ test('PC keys and mobile IME commits reach the native editor exactly once', { ti
       const page = await context.newPage();
       page.setDefaultTimeout(10000);
       await page.goto(url);
+      // A preview can precede the native mode change. Use the same
+      // readiness signal as the viewer, without fixed startup sleeps.
+      await page.locator('#desktop[aria-busy="false"]:not([inert])').waitFor({ state: 'visible' });
+      await page.locator('.session-loading').waitFor({ state: 'detached' });
+      checkFocus();
       if (mobile) {
-        await page.locator('#mobile-keyboard').tap();
-        await page.waitForFunction(() => document.activeElement.id === 'mobile-input');
+        await page.locator('#tab-keyboard').tap();
+        await page.locator('#mobile-input:focus').waitFor({ state: 'attached' });
       } else {
-        await page.locator('.connection-dot.online').waitFor({ state: 'attached' });
         await page.locator('#desktop').hover();
         await page.locator('#desktop').focus();
       }
@@ -107,8 +111,6 @@ test('PC keys and mobile IME commits reach the native editor exactly once', { ti
 
   await viewer(false, async page => {
     if (windows) {
-      await page.waitForFunction(() => !document.getElementById('desktop').hidden &&
-        document.getElementById('video-details')?.textContent.includes('×'));
       checkFocus();
       await page.locator('#desktop').click({ timeout: 2800 });
       await until(() => clicked, 'native editor received no mouse press', 3000);
@@ -133,6 +135,7 @@ test('PC keys and mobile IME commits reach the native editor exactly once', { ti
     await expectText('7bcQ!手机 9');
   });
   await viewer(false, async page => {
+    checkFocus();
     await page.keyboard.press('Digit4');
     await expectText('7bcQ!手机 94');
   });

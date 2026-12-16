@@ -7,7 +7,8 @@ import tkinter as tk
 ctypes.windll.user32.SetProcessDPIAware()
 root = tk.Tk()
 root.attributes("-topmost", True)
-root.geometry("640x168+%d+%d" % (root.winfo_screenwidth()//2-320, root.winfo_screenheight()//2-84))
+# The viewer can resize the active monitor before the first click.
+root.attributes("-fullscreen", True)
 root.title("Lazycat Remote keyboard regression")
 field = tk.Entry(root, width=40, font=("", 18))
 field.pack(expand=True, fill="both", padx=10, pady=10)

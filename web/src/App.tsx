@@ -364,6 +364,7 @@ function Workspace() {
     <div id="upload-drop" className="upload-drop" hidden>{t("dropUpload")}</div>
     <input type="file" id="upload-files" multiple hidden /><input type="file" id="upload-directory" multiple hidden />
     <canvas id="desktop" width="1280" height="720" tabIndex={0} aria-label={t("canvas")} />
+    <span className="viewport-progress" role="status">{t("adjustingDisplay")}</span>
     <img id="remote-cursor" className="remote-cursor" alt="" aria-hidden="true" hidden />
     {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
       <canvas ref={loader} width={84} height={84} aria-hidden="true"/>
