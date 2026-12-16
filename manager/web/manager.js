@@ -720,10 +720,12 @@
     input.enterKeyHint = "enter";
     input.setAttribute("aria-label",zh ? "远程桌面键盘输入" : "Remote desktop keyboard input");
     const previous = document.querySelector('link[rel="stylesheet"]');
+    // Discard list scroll while the original document can still scroll.
+    // WKWebView otherwise carries its offset into the keyboard animation.
+    window.scrollTo(0, 0);
     document.documentElement.classList.add("entering-desktop");
     document.body.replaceChildren(root, input);
     document.querySelector('meta[name=viewport]').content = "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual";
-    window.scrollTo(0,0);
     if (controls.lightbook !== "on") input.focus({preventScroll:true});
     const meta = (name,content) => {
       const node = document.createElement("meta");

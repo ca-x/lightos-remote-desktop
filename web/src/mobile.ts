@@ -113,6 +113,7 @@ export function createMobileControls(options: MobileOptions) {
   let fullFrame = { width: Number(input.dataset?.frameWidth) || window.innerWidth,
     height: Number(input.dataset?.frameHeight) || window.innerHeight };
   let keyboardWasVisible = false;
+  let restoredScroll = false;
   // Native IME animations change the window height, sometimes in several
   // steps. Only a width change invalidates the measured panel size.
   let imeWidth = 0;
@@ -262,7 +263,16 @@ export function createMobileControls(options: MobileOptions) {
     const inset = docked()
       ? Math.max(0, bounds.height - Math.min(visual.height, window.innerHeight))
       : Math.max(0, window.innerHeight - visual.height - visual.top);
-    const top = docked() ? Math.max(0, visual.top) : bounds.top;
+    let top = docked() ? Math.max(0, visual.top) : bounds.top;
+    // Restore the non-scrolling desktop once per keyboard presentation. If
+    // the host owns the pan, keep compensating for its remaining offset.
+    // Otherwise WebKit animates the whole desktop back down on blur.
+    if (systemPanel() && focused() && !restoredScroll && inset > 80 &&
+        top > 0 && top <= inset + 1 && window.scrollY > 0) {
+      restoredScroll = true;
+      window.scrollTo(0, 0);
+      top = Math.max(0, visualBounds().top);
+    }
     viewport.classList.toggle("compact-mobile", bounds.height <= 500);
     if (docked() && bounds.width !== imeWidth) {
       imeWidth = bounds.width;
@@ -342,6 +352,16 @@ export function createMobileControls(options: MobileOptions) {
 
   function requestLayout() {
     if ((touch || docked()) && frame === null && !disposed) frame = requestAnimationFrame(layout);
+  }
+
+  function refreshLayout() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    layout();
+  }
+
+  function scroll() {
+    if (systemPanel() && focused() && !restoredScroll && window.scrollY > 0) refreshLayout();
+    else requestLayout();
   }
 
   function hideKeyboard() {
@@ -499,6 +519,7 @@ export function createMobileControls(options: MobileOptions) {
   });
 
   listen(input, "focus", () => {
+    restoredScroll = false;
     keyboardReference = Math.max(window.innerHeight, geometry().height);
     keyboardWasVisible = false;
     if (closingTimer !== null) clearTimeout(closingTimer);
@@ -722,8 +743,8 @@ export function createMobileControls(options: MobileOptions) {
   }
 
   listen(window.visualViewport, "resize", resize);
-  listen(window.visualViewport, "scroll", requestLayout);
-  listen(window, "scroll", requestLayout, { passive: true });
+  listen(window.visualViewport, "scroll", scroll);
+  listen(window, "scroll", scroll, { passive: true });
   listen(window, "resize", resize);
   listen(window, "orientationchange", requestLayout);
   listen(window, "blur", () => { cancelTouches(); cancelRepeat(); sticky.clear(); update(); });
@@ -754,7 +775,7 @@ export function createMobileControls(options: MobileOptions) {
     },
     isFullscreen: () => touch && fullscreen,
     isTouch: () => touch,
-    refreshLayout: () => { if (frame !== null) cancelAnimationFrame(frame); frame = null; layout(); },
+    refreshLayout,
     focusDesktop: () => {
       if (touch || !options.ready()) return false;
       if (!focused()) { resetField(); input.focus({ preventScroll: true }); }
