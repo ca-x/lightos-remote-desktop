@@ -1744,7 +1744,12 @@ export function createClient(options: ClientOptions = {}) {
   function scheduleVideoScale() {
     if (!ready || !videoScaling) return;
     cancelTimer(videoScaleTimer);
-    videoScaleTimer = setTimeout(() => { videoScaleTimer = null; configureVideoScale(); }, 90);
+    videoScaleTimer = setTimeout(() => {
+      videoScaleTimer = null;
+      // The resize timer sends the settled desktop geometry first. Reversing
+      // these messages briefly fits the old desktop into a new orientation.
+      if (autoResizeTimer === null) configureVideoScale();
+    }, 90);
   }
 
   function updateEncoderCapabilities(raw: unknown): boolean {
@@ -2803,6 +2808,7 @@ export function createClient(options: ClientOptions = {}) {
     autoResizeTimer = setTimeout(() => {
       autoResizeTimer = null;
       applyAutoResize();
+      configureVideoScale();
     }, chromeTransition ? 140 : lastAutoResolution ? 90 : 32);
   }
   function applyAutoResize(initial = false) {

@@ -193,7 +193,7 @@ pub(crate) async fn connection(
                     let result = async {
                         let value = serde_json::from_str::<serde_json::Value>(&text)?;
                         anyhow::ensure!(value["type"].as_str().is_some_and(|kind|kind.starts_with("clipboard_")), "unsupported clipboard command");
-                        crate::server::handle_command(&state, &text, &mut audio, None, &mut upload, Some(&stop)).await
+                        crate::server::handle_command(&state, &text, &mut audio, None, &mut upload, Some(&stop), None).await
                     }.await;
                     let successful = result.as_ref().is_ok_and(|message| {
                         match message {

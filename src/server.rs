@@ -1124,7 +1124,7 @@ async fn stream_connection(
     let mut fallback_reason: Option<String> = None;
     let mut h264 = false;
     let mut video_request_id = None;
-    let mut video_bounds = None;
+    let mut video_bounds = VideoBounds::default();
     let mut scaler = None;
     let mut encoder: Option<Box<dyn VideoEncoder>> = None;
     let mut rtc: Option<rtc::Link> = None;
@@ -1163,6 +1163,7 @@ async fn stream_connection(
                 applied_rate = None;
                 applied_jpeg_quality = None;
                 last_sample = None;
+                video_bounds.transition = None;
                 activity = scene::Activity::default();
                 refine_deadline = None;
                 refinements = 0;
@@ -1284,7 +1285,7 @@ async fn stream_connection(
                     let source_size = (frame.width, frame.height);
                     let bounds = {
                         let flow = pacing.borrow();
-                        if flow.sequenced() && flow.strategy() != SchedulingStrategy::QualityFirst { video_bounds } else { None }
+                        if flow.sequenced() && flow.strategy() != SchedulingStrategy::QualityFirst { video_bounds.for_frame(source_size) } else { None }
                     };
                     // A physical display may exceed the video worker's 4K
                     // limits. Fit the original frame once, including in quality
@@ -1612,8 +1613,8 @@ async fn stream_connection(
                             {
                                 match parse_video_bounds(&value) {
                                     Ok(bounds) => {
-                                        if video_bounds != bounds {
-                                            video_bounds = bounds;
+                                        if video_bounds.limit != bounds {
+                                            video_bounds.limit = bounds;
                                             // begin_frame resets pacing if the actual encoded
                                             // dimensions changed. A new bound alone is not a resize.
                                             if let Some(link)=rtc.as_mut().filter(|link|link.live) {
@@ -1666,7 +1667,7 @@ async fn stream_connection(
                                 }
                                 continue;
                             }
-                            match handle_command(&state, &text, &mut audio, audio_source, &mut clipboard_upload,Some(&clipboard_cancellation)).await {
+                            match handle_command(&state, &text, &mut audio, audio_source, &mut clipboard_upload,Some(&clipboard_cancellation),(first_video_sent || live).then_some(&mut video_bounds)).await {
                                 Ok(response) => response,
                                 Err(error) => Some(error_message(&error.to_string())),
                             }
@@ -1780,6 +1781,44 @@ fn encoder_rate(width: u32, height: u32, cap: u32, target: RateTarget) -> Encode
 }
 /// null explicitly restores native encoding. Missing/malformed bounds must not
 /// silently alter a running stream or trigger an unbounded allocation.
+// Display mode switches and capture callbacks are asynchronous. Keep applying
+// the previous video limit to old frames so a rotation does not create a third,
+// short-lived encoder for the old desktop fitted into the new viewport.
+#[derive(Default)]
+pub(crate) struct VideoBounds {
+    limit: Option<(u32, u32)>,
+    transition: Option<ResizeTransition>,
+}
+
+struct ResizeTransition {
+    target: (u32, u32),
+    previous: Option<(u32, u32)>,
+    since: Instant,
+}
+
+impl VideoBounds {
+    fn resizing(&mut self, target: (u32, u32)) {
+        let previous = self.transition.as_ref().map_or(self.limit, |t| t.previous);
+        self.transition = Some(ResizeTransition {
+            target,
+            previous,
+            since: Instant::now(),
+        });
+    }
+
+    fn for_frame(&mut self, source: (u32, u32)) -> Option<(u32, u32)> {
+        if let Some(t) = &self.transition {
+            // Some compositors report logical rather than backing dimensions.
+            // Never block delivery or wait indefinitely for an exact match.
+            if source != t.target && t.since.elapsed() < Duration::from_millis(350) {
+                return t.previous;
+            }
+            self.transition = None;
+        }
+        self.limit
+    }
+}
+
 fn parse_video_bounds(value: &serde_json::Value) -> anyhow::Result<Option<(u32, u32)>> {
     #[derive(Deserialize)]
     struct Bounds {
@@ -2246,6 +2285,7 @@ pub(crate) async fn handle_command(
     source: Option<&str>,
     clipboard_upload: &mut Option<ImageUpload>,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
+    video: Option<&mut VideoBounds>,
 ) -> anyhow::Result<Option<Message>> {
     anyhow::ensure!(text.len() <= 96 * 1024, "control message too large");
     let value: serde_json::Value = serde_json::from_str(text)?;
@@ -2393,6 +2433,9 @@ pub(crate) async fn handle_command(
                 .displays
                 .resize(state.output.as_deref(), resolution, state.config.fps)
                 .await;
+            if let (Some(video), Ok(actual)) = (video, &result) {
+                video.resizing((actual.width, actual.height));
+            }
             if state.uses_viewport() {
                 let mut status = json!({"type":"viewport","id":value["id"]});
                 match result {
