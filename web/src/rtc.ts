@@ -83,6 +83,7 @@ export class DesktopPeer {
   private reader?: ReadableStreamDefaultReader<VideoFrame>;
   private pending?: VideoFrame;
   private paint?: number;
+  private afterPaint?: number;
   private show(frame: HTMLVideoElement | VideoFrame) {
     this.hooks.frame(frame, this.codec, this.backend, this.width, this.height, this.embedded);
     this.lastFrame = performance.now();
@@ -98,6 +99,8 @@ export class DesktopPeer {
   private stopReader() {
     if (this.paint !== undefined) cancelAnimationFrame(this.paint);
     this.paint = undefined;
+    clearTimeout(this.afterPaint);
+    this.afterPaint = undefined;
     this.pending?.close();
     this.pending = undefined;
     void this.reader?.cancel().catch(()=>{});
@@ -124,8 +127,23 @@ export class DesktopPeer {
       const frame = this.pending;
       this.pending = undefined;
       if (!frame) return;
-      try { if (!this.closed && this.reader === reader) this.show(frame); }
-      catch { fallback(); }
+      try {
+        if (this.closed || this.reader !== reader) return;
+        this.show(frame);
+        if (this.closed || this.reader !== reader) return;
+        // The canvas has a new surface for this refresh. A second decode
+        // before the same paint should not overwrite it. Keep just the
+        // newest extra surface and draw it after the browser can commit.
+        this.paint = requestAnimationFrame(() => {
+          this.paint = undefined;
+          if (!this.pending) return;
+          const delay = Math.max(0, 8 - (performance.now() - this.lastFrame));
+          this.afterPaint = window.setTimeout(() => {
+            this.afterPaint = undefined;
+            render();
+          }, delay);
+        });
+      } catch { fallback(); }
       finally { frame.close(); }
     };
     void (async () => {
@@ -137,9 +155,8 @@ export class DesktopPeer {
           // Only coalesce decoded surfaces, never predictive input packets.
           this.pending?.close();
           this.pending = value;
-          if (this.paint === undefined) {
-            // An isolated keypress should not pay an extra display interval.
-            // Only merge bursts that arrive faster than a 120 Hz display.
+          if (this.paint === undefined && this.afterPaint === undefined) {
+            // Render isolated input immediately. Limit hot streams to 120 Hz.
             if (!this.playing || (!document.hidden && performance.now() - this.lastFrame >= 8)) render();
             else this.paint = requestAnimationFrame(render);
           }
