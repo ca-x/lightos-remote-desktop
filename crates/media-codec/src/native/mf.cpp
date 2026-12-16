@@ -14,6 +14,7 @@
 #include <mftransform.h>
 #include <new>
 #include <wrl/client.h>
+#include <wrl/implements.h>
 // clang-format on
 using Microsoft::WRL::ComPtr;
 #define CHECK(expr)                                                            \
@@ -22,6 +23,54 @@ using Microsoft::WRL::ComPtr;
     if (FAILED(result_))                                                       \
       return result_;                                                          \
   } while (false)
+
+// One pending request per transform. A delayed callback owns its result and
+// signal independently of the encoder, even if the caller has timed out.
+class TransformEvent final
+    : public Microsoft::WRL::RuntimeClass<
+          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+          IMFAsyncCallback> {
+  HANDLE signal = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  ComPtr<IMFMediaEvent> received;
+  HRESULT status = E_PENDING;
+  // Touched only by the encoder thread. A timed-out request remains owned
+  // by the source until shutdown. Never consume a late event as the next one.
+  bool outstanding = false;
+
+public:
+  ~TransformEvent() {
+    if (signal)
+      CloseHandle(signal);
+  }
+  STDMETHODIMP GetParameters(DWORD *, DWORD *) override { return E_NOTIMPL; }
+  STDMETHODIMP Invoke(IMFAsyncResult *result) override {
+    ComPtr<IMFMediaEventGenerator> source;
+    IUnknown *state = result ? result->GetStateNoAddRef() : nullptr;
+    HRESULT hr =
+        state ? state->QueryInterface(IID_PPV_ARGS(&source)) : E_POINTER;
+    status = FAILED(hr) ? hr : source->EndGetEvent(result, &received);
+    SetEvent(signal);
+    return S_OK;
+  }
+  HRESULT next(IMFMediaEventGenerator *source, DWORD timeout,
+               ComPtr<IMFMediaEvent> &event) {
+    if (!signal)
+      return E_OUTOFMEMORY;
+    if (outstanding)
+      return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+    CHECK(source->BeginGetEvent(this, source));
+    outstanding = true;
+    DWORD result = WaitForSingleObject(signal, timeout);
+    if (result != WAIT_OBJECT_0)
+      return HRESULT_FROM_WIN32(result == WAIT_TIMEOUT ? WAIT_TIMEOUT
+                                                       : GetLastError());
+    outstanding = false;
+    CHECK(status);
+    event.Swap(received);
+    return event ? S_OK : E_UNEXPECTED;
+  }
+};
+
 struct Encoder {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> gpu;
@@ -30,6 +79,7 @@ struct Encoder {
   ComPtr<IMFActivate> provider;
   ComPtr<IMFTransform> transform;
   ComPtr<IMFMediaEventGenerator> events;
+  ComPtr<TransformEvent> pending;
   ComPtr<ICodecAPI> controls;
   UINT w, h, fps, rate;
   LONGLONG pts = 0;
@@ -76,6 +126,9 @@ struct Encoder {
     CHECK(attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE));
     attrs->SetUINT32(MF_LOW_LATENCY, TRUE);
     CHECK(transform.As(&events));
+    pending = Microsoft::WRL::Make<TransformEvent>();
+    if (!pending)
+      return E_OUTOFMEMORY;
     transform.As(&controls);
     CHECK(
         transform->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
@@ -91,6 +144,8 @@ struct Encoder {
     CHECK(transform->SetOutputType(0, output.Get(), 0));
     CHECK(media(MFVideoFormat_NV12, &in));
     CHECK(transform->SetInputType(0, in.Get(), 0));
+    // Some MFTs reset their average bitrate when the media types are applied.
+    property(CODECAPI_AVEncCommonMeanBitRate, rate);
     // The allocator only recycles a sample after the asynchronous MFT drops
     // its final reference. A driver without a compatible pool uses fresh NV12.
     pool.Reset();
@@ -140,18 +195,18 @@ struct Encoder {
   }
   HRESULT wait(bool wantInput) {
     ULONGLONG until = GetTickCount64() + 1000;
-    while (GetTickCount64() < until) {
+    for (;;) {
       if (wantInput && input) {
         input = false;
         return S_OK;
       }
+      const ULONGLONG now = GetTickCount64();
+      if (now >= until)
+        return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
       ComPtr<IMFMediaEvent> event;
-      HRESULT hr = events->GetEvent(0, &event);
-      if (hr == MF_E_NO_EVENTS_AVAILABLE) {
-        Sleep(1);
-        continue;
-      }
-      CHECK(hr);
+      CHECK(
+          pending->next(events.Get(), static_cast<DWORD>(until - now), event));
+      HRESULT hr;
       CHECK(event->GetStatus(&hr));
       CHECK(hr);
       MediaEventType kind;
@@ -161,7 +216,6 @@ struct Encoder {
       if (kind == METransformHaveOutput && !wantInput)
         return S_OK;
     }
-    return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
   }
   HRESULT reuse(const BYTE *pixels, IMFSample **sample) {
     CHECK(pool->AllocateSample(sample));
@@ -173,8 +227,8 @@ struct Encoder {
     CHECK(dxgi->GetResource(IID_PPV_ARGS(&surface)));
     D3D11_TEXTURE2D_DESC desc = {};
     surface->GetDesc(&desc);
-    if (desc.Format != DXGI_FORMAT_NV12 || desc.Width != w || desc.Height != h ||
-        desc.Usage != D3D11_USAGE_DEFAULT)
+    if (desc.Format != DXGI_FORMAT_NV12 || desc.Width != w ||
+        desc.Height != h || desc.Usage != D3D11_USAGE_DEFAULT)
       return E_FAIL;
     UINT subresource;
     CHECK(dxgi->GetSubresourceIndex(&subresource));
@@ -203,8 +257,8 @@ struct Encoder {
       ComPtr<ID3D11Texture2D> surface;
       CHECK(device->CreateTexture2D(&desc, &data, &surface));
       ComPtr<IMFMediaBuffer> buffer;
-      CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), surface.Get(), 0,
-                                      FALSE, &buffer));
+      CHECK(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), surface.Get(),
+                                      0, FALSE, &buffer));
       CHECK(buffer->SetCurrentLength(w * h * 3 / 2));
       CHECK(MFCreateSample(&sample));
       CHECK(sample->AddBuffer(buffer.Get()));
