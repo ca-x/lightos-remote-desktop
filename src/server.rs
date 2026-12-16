@@ -1049,8 +1049,9 @@ async fn stream_connection(
         }
     }
     let _restore = RestoreDisplay(state.displays.clone());
+    let setup_ms = connection_started.elapsed().as_millis() as u64;
     let discovery = state.clone();
-    let desktop_options = tokio::task::spawn_blocking(move || {
+    let mut menu = tokio::task::spawn_blocking(move || {
         discovery
             .host
             .primary_displays()
@@ -1058,6 +1059,7 @@ async fn stream_connection(
             .unwrap_or_else(|| discovery.desktop_options(discovery.probe_physical(false, None)))
     });
     let display_capabilities = state.displays.capabilities().await;
+    let display_ms = connection_started.elapsed().as_millis() as u64 - setup_ms;
     let cursor_scope = state.cursor_hub.start(state.backend.clone());
     let clipboard_cancellation = cursor_scope.cancellation();
     let (rtc_input, ingress, mut input_ack) = input_channel::pair();
@@ -1086,14 +1088,62 @@ async fn stream_connection(
         .filter(|c| c.available)
         .map(|c| c.codec)
         .collect();
-    let desktop_options = desktop_options.await.ok()?;
+    let codec_ms = connection_started.elapsed().as_millis() as u64 - setup_ms - display_ms;
+    // The selected desktop is already authorized and ready. Discovery of
+    // *other* desktops can involve a slow portal or session bus. Deliver
+    // those choices later without blocking pixels or granting access.
+    let (desktop_options, mut menu_pending) =
+        match timeout(Duration::from_millis(8), &mut menu).await {
+            Ok(Ok(items)) => (items, false),
+            Ok(Err(_)) => (json!([]), false),
+            Err(_) => (json!([]), true),
+        };
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
-    let ready = Message::Text(
-        json!({"type":"ready","rtc":true,"data_channel":true,"viewport":display_capabilities.resize && cfg!(any(windows,target_os="macos")),"lock_screen_epoch":lock_screen_epoch,"key_chords":true,"text_clipboard":true,"clipboard_text_input":state.backend.clipboard_text_input(),"image_clipboard":state.backend.supports_image_clipboard(),"clipboard_sync":state.backend.supports_clipboard_sync(),"upload":true,"clipboard_binary":true,"rich_clipboard":true,"clipboard_session":Some(cursor_scope.token()),"backend_selection":true,"video_request_ids":true,"video_scaling":true,"control_release":true,"resize_scale":display_capabilities.resize_scale,"resize_scales":if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },"cursor_session":if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },"version":env!("CARGO_PKG_VERSION"),"width":width,"height":height,"cursor":if state.backend.cursor_embedded() { "embedded" } else { "default" },"audio":audio_available,"audio_session":audio_session,"audio_codecs":["opus","pcm"],"frame_ack":true,"frame_ids":true,"video_flow_window":12,"metrics":true,"video_codecs":video_codecs,"codec_capabilities":codec_capabilities,"desktop":state.desktop,"desktop_backend":state.backend.kind(),"desktops":desktop_options,"resize":display_capabilities.resize,"resize_reason":display_capabilities.reason,"outputs":state.outputs,"output":state.output})
-
-            .to_string()
-            .into(),
-    );
+    let mut manifest = json!({
+        "type":"ready",
+        "rtc": true,
+        "data_channel": true,
+        "viewport": display_capabilities.resize && cfg!(any(windows,target_os="macos")),
+        "lock_screen_epoch": lock_screen_epoch,
+        "key_chords": true,
+        "text_clipboard": true,
+        "clipboard_text_input": state.backend.clipboard_text_input(),
+        "image_clipboard": state.backend.supports_image_clipboard(),
+        "clipboard_sync": state.backend.supports_clipboard_sync(),
+        "upload": true,
+        "clipboard_binary": true,
+        "rich_clipboard": true,
+        "clipboard_session": Some(cursor_scope.token()),
+        "backend_selection": true,
+        "video_request_ids": true,
+        "video_scaling": true,
+        "control_release": true,
+        "resize_scale": display_capabilities.resize_scale,
+        "resize_scales": if display_capabilities.resize_scale { DisplayMode::SUPPORTED_SCALES.as_slice() } else { &[] },
+        "cursor_session": if state.backend.kind() == BackendKind::Wayland || state.backend.cursor_frames().is_some() { Some(cursor_scope.token()) } else { None },
+        "version": env!("CARGO_PKG_VERSION"),
+        "width": width,
+        "height": height,
+        "cursor": if state.backend.cursor_embedded() { "embedded" } else { "default" },
+        "audio": audio_available,
+        "audio_session": audio_session,
+        "audio_codecs": ["opus","pcm"],
+        "frame_ack": true,
+        "frame_ids": true,
+        "video_flow_window": 12,
+        "metrics": true,
+        "video_codecs": video_codecs,
+        "codec_capabilities": codec_capabilities,
+        "desktop": state.desktop,
+        "desktop_backend": state.backend.kind(),
+        "desktops": desktop_options,
+        "resize": display_capabilities.resize,
+        "resize_reason": display_capabilities.reason,
+        "outputs": state.outputs,
+        "output": state.output
+    });
+    manifest["desktops_pending"] = menu_pending.into();
+    let ready = Message::Text(manifest.to_string().into());
     if !matches!(
         timeout(Duration::from_secs(3), writer.send(ready)).await,
         Ok(Ok(()))
@@ -1103,6 +1153,10 @@ async fn stream_connection(
     tracing::info!(
         connection_id,
         elapsed_ms = connection_started.elapsed().as_millis() as u64,
+        setup_ms,
+        display_ms,
+        codec_ms,
+        menu_pending,
         "desktop ready sent"
     );
     pacing_tx.send_modify(|flow| flow.set_quality_scalable(state.config.quality > 20));
@@ -1223,6 +1277,11 @@ async fn stream_connection(
                 };
             let mut outgoing_epoch = None;
             let outgoing = tokio::select! {
+                choices = &mut menu, if menu_pending => {
+                    menu_pending = false;
+                    let Ok(items) = choices else { continue };
+                    Some(Message::Text(json!({"type":"desktop_choices","desktops":items}).to_string().into()))
+                }
                 outputs = &mut removed => {
                     rtc_events.input.activate(0);
                     rtc.take();

@@ -75,6 +75,9 @@ impl X11Display {
             let text = command::run(
                 &command::executable("xauth")?,
                 &[
+                    // A read-only query must not create a writer lock or
+                    // leave one behind if display discovery times out.
+                    "-i".into(),
                     "-f".into(),
                     path.to_string_lossy().into_owned(),
                     "list".into(),

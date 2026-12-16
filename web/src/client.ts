@@ -114,7 +114,10 @@ export function createClient(options: ClientOptions = {}) {
   let lastServerActivity = 0;
   let connectedAt: number | null = null;
   let connectionFailure = "";
-  let pendingFrame: { data: ArrayBuffer; generation: number; videoToken: number; id: number | null } | null = null;
+  // A codec handover may finish while createImageBitmap is decoding the
+  // opening JPEG. Authorization and lock transitions still invalidate it.
+  let openingEpoch = 0;
+  let pendingFrame: { data: ArrayBuffer; generation: number; videoToken: number; openingEpoch: number; id: number | null } | null = null;
   let decoding = false;
   let audioAvailable = false;
   let audioContext: AudioContext | null = null;
@@ -281,6 +284,7 @@ export function createClient(options: ClientOptions = {}) {
   let controlRelease = false;
   let releasingSocket: WebSocket | null = null;
   let discoveryRequest = 0;
+  let pendingChoices: number | null = null;
   let refreshingDesktops = false;
   let discoveryController: AbortController | null = null;
   let mobile: ReturnType<typeof createMobileControls> | null = null;
@@ -1066,6 +1070,8 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    pendingChoices = null;
+    openingEpoch++;
     cancelFirstFit();
     // Keep the last presented image on transient loss only. Clear it on
     // sign-out, ownership changes, switching desktops or a locked screen.
@@ -1242,7 +1248,7 @@ export function createClient(options: ClientOptions = {}) {
         const kind = new Uint8Array(event.data, 0, 1)[0];
         if (peer?.playing && (kind === 1 || kind === 3)) return;
         if (kind === 1 && event.data.byteLength <= 16777216) {
-          pendingFrame = { data: event.data.slice(1), generation, videoToken, id: pendingFrameId };
+          pendingFrame = { data: event.data.slice(1), generation, videoToken, openingEpoch, id: pendingFrameId };
           pendingFrameId = null;
           void decodeFrames();
         } else if (kind === 2) {
@@ -1485,6 +1491,7 @@ export function createClient(options: ClientOptions = {}) {
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;
       resizeAvailable = (nativeViewport || desktopMode !== "physical") && value.resize !== false;
       desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
+      pendingChoices = value.desktops_pending === true ? discoveryRequest : null;
       populateDesktops(value);
       initialDisplayScale = desktopOutputs.find(output => output.name === selectedOutput)?.scale ?? 1;
       if (value.metrics === true) {
@@ -1535,6 +1542,14 @@ export function createClient(options: ClientOptions = {}) {
       if (document.activeElement === canvas) focusDesktopInput();
       scheduleAutoResize();
       void captureKeyboard();
+    } else if (value.type === "desktop_choices" && ready) {
+      // Never let late discovery replace the output geometry or the user's
+      // more recent manual refresh.
+      if (pendingChoices === discoveryRequest && !refreshingDesktops && Array.isArray(value.desktops)) {
+        populateDesktops({desktops:value.desktops,outputs:desktopOutputs,reason:discoveryReason});
+        updateControls();
+      }
+      pendingChoices = null;
     } else if (value.type === "codec_capabilities") {
       const hadH264 = serverVideoCodecs.includes("h264");
       const backendChanged = updateEncoderCapabilities(value.codec_capabilities);
@@ -1573,6 +1588,7 @@ export function createClient(options: ClientOptions = {}) {
         if (!audioAvailable) stopAudio(false);
       }
       if (desktopPaused || lockChanged) {
+        openingEpoch++;
         peer?.input?.stop(false);
         uploads.reset();
         preview.invalidate(desktopPaused || lockScreenEpoch!==null);
@@ -1662,7 +1678,9 @@ export function createClient(options: ClientOptions = {}) {
         const started = performance.now();
         try {
           bitmap = await createImageBitmap(new Blob([frame.data], { type: "image/jpeg" }));
-          if (frame.generation === generation && frame.videoToken === videoToken && ready && !desktopPaused && !destroyed) {
+          const opening = waitingForFrame && frame.openingEpoch === openingEpoch && !peer?.playing;
+          if (frame.generation === generation && (frame.videoToken === videoToken || opening) &&
+              ready && wanted && !desktopPaused && !switchingDesktop && !destroyed) {
             if(!cursorFreeFrame(frame.id))continue;
             if (!validDimensions(bitmap.width, bitmap.height)) {
               message("Server supplied invalid JPEG dimensions.");
@@ -1869,7 +1887,7 @@ export function createClient(options: ClientOptions = {}) {
   async function configureVideo(value: {codec: string; width: number; height: number; backend?: string; fallback_reason?: string; request_id?: number}) {
     if (videoRequestIds && value.request_id !== videoRequestId) return;
     closeVideo();
-    pendingFrame = null;
+    if (!waitingForFrame) pendingFrame = null;
     waitingForBackend = false;
     activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
     socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";

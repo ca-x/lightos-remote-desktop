@@ -127,7 +127,11 @@ fn auth_cookie(target: &XTarget) -> Result<(Vec<u8>, Vec<u8>)> {
         .build()?;
     let output = runtime.block_on(async {
         tokio::time::timeout(AUTH_TIMEOUT, async {
+            // Read only. xauth otherwise takes a writer lock even for list.
+            // Concurrent capture and RandR probes must not serialize on it.
+            // Never break existing locks or use -i for updates.
             let mut child = tokio::process::Command::new(xauth_program())
+                .arg("-i")
                 .arg("-f")
                 .arg(&target.authority)
                 .arg("list")
