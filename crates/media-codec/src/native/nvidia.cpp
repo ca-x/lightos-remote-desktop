@@ -29,6 +29,11 @@ struct Nvidia {
   NV_ENC_INITIALIZE_PARAMS init = {};
   NV_ENC_CONFIG config = {};
   NV_ENC_REGISTERED_PTR resource = nullptr;
+  // Desktop Duplication normally returns BGRA. Allocate its input only if
+  // actually used. Keep the ordinary RGBA input for CPU fallbacks.
+  ComPtr<ID3D11Texture2D> bgraTexture;
+  NV_ENC_REGISTERED_PTR bgraResource = nullptr;
+  bool bgraFrame = false;
   NV_ENC_OUTPUT_PTR bitstream = nullptr;
   NV_ENC_INPUT_PTR mapped = nullptr;
   void *encoder = nullptr;
@@ -138,13 +143,32 @@ struct Nvidia {
     D3D11_TEXTURE2D_DESC desc = {};
     source->GetDesc(&desc);
     if (desc.Width != init.encodeWidth || desc.Height != init.encodeHeight ||
-        desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM || desc.ArraySize != 1 ||
+        (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+         desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) || desc.ArraySize != 1 ||
         desc.MipLevels != 1 || desc.SampleDesc.Count != 1)
       return E_INVALIDARG;
+    bgraFrame = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (bgraFrame && !bgraResource) {
+      ComPtr<ID3D11Texture2D> input;
+      D3D11_TEXTURE2D_DESC target = {};
+      texture->GetDesc(&target);
+      target.Format = desc.Format;
+      DX(device->CreateTexture2D(&target, nullptr, &input));
+      NV_ENC_REGISTER_RESOURCE reg = {};
+      reg.version = NV_ENC_REGISTER_RESOURCE_VER;
+      reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+      reg.resourceToRegister = input.Get();
+      reg.width = target.Width;
+      reg.height = target.Height;
+      reg.bufferFormat = NV_ENC_BUFFER_FORMAT_ARGB;
+      NV(api.nvEncRegisterResource(encoder, &reg));
+      bgraResource = reg.registeredResource;
+      bgraTexture = input;
+    }
     DX(source.As(&mutex));
     if (mutex->AcquireSync(0, 30) != S_OK)
       return DXGI_ERROR_WAIT_TIMEOUT;
-    gpu->CopyResource(texture.Get(), source.Get());
+    gpu->CopyResource(bgraFrame ? bgraTexture.Get() : texture.Get(), source.Get());
     DX(mutex->ReleaseSync(0));
     return device->GetDeviceRemovedReason();
   }
@@ -163,7 +187,7 @@ struct Nvidia {
                              init.encodeWidth * (packed ? 4 : 1), 0);
     NV_ENC_MAP_INPUT_RESOURCE map = {};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
-    map.registeredResource = resource;
+    map.registeredResource = !pixels && bgraFrame ? bgraResource : resource;
     NV(api.nvEncMapInputResource(encoder, &map));
     mapped = map.mappedResource;
     NV_ENC_PIC_PARAMS pic = {};
@@ -198,6 +222,8 @@ struct Nvidia {
       return;
     if (mapped)
       api.nvEncUnmapInputResource(encoder, mapped);
+    if (bgraResource)
+      api.nvEncUnregisterResource(encoder, bgraResource);
     if (resource)
       api.nvEncUnregisterResource(encoder, resource);
     if (bitstream)

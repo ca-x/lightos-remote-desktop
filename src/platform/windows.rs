@@ -659,33 +659,19 @@ impl NativePlatform for WindowsPlatform {
             .into_iter()
             .find(|monitor| monitor.device_name().ok().as_deref() == Some(output.name.as_str()))
             .context("selected Windows display is unavailable")?;
-        let border = if GraphicsCaptureApi::is_border_settings_supported()? {
-            DrawBorderSettings::WithoutBorder
-        } else {
-            DrawBorderSettings::Default
-        };
-        let update_interval = if GraphicsCaptureApi::is_minimum_update_interval_supported()? {
-            MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps)))
-        } else {
-            MinimumUpdateIntervalSettings::Default
-        };
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let settings = Settings::new(
-            monitor,
-            CursorCaptureSettings::WithoutCursor,
-            border,
-            SecondaryWindowSettings::Default,
-            update_interval,
-            DirtyRegionSettings::Default,
-            ColorFormat::Rgba8,
-            sender,
+        if std::env::var("LIGHTOS_REMOTE_DESKTOP_WINDOWS_CAPTURE").as_deref() == Ok("dxgi") {
+            match duplication::Capture::open(monitor, fps, (output.width, output.height)) {
+                Ok(capture) => return Ok(Box::new(capture)),
+                Err(error) => {
+                    tracing::warn!(%error, "DXGI unavailable on selected output, using WGC")
+                }
+            }
+        }
+        ensure!(
+            session_active()? && monitor.device_name()? == output.name,
+            "selected Windows desktop changed during capture setup"
         );
-        let control = CaptureHandler::start_free_threaded(settings)
-            .context("start Windows screen capture")?;
-        Ok(Box::new(WindowsCapture {
-            receiver,
-            control: Some(control),
-        }))
+        open_wgc(monitor, fps)
     }
 
     fn audio(&self) -> Arc<dyn AudioCaptureFactory> {
@@ -970,6 +956,39 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             .try_send(Err("Windows capture item closed".into()));
         Ok(())
     }
+}
+
+#[path = "windows_duplication.rs"]
+mod duplication;
+
+fn open_wgc(monitor: Monitor, fps: u32) -> Result<Box<dyn NativeCapture>> {
+    let border = if GraphicsCaptureApi::is_border_settings_supported()? {
+        DrawBorderSettings::WithoutBorder
+    } else {
+        DrawBorderSettings::Default
+    };
+    let update_interval = if GraphicsCaptureApi::is_minimum_update_interval_supported()? {
+        MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps)))
+    } else {
+        MinimumUpdateIntervalSettings::Default
+    };
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let settings = Settings::new(
+        monitor,
+        CursorCaptureSettings::WithoutCursor,
+        border,
+        SecondaryWindowSettings::Default,
+        update_interval,
+        DirtyRegionSettings::Default,
+        ColorFormat::Rgba8,
+        sender,
+    );
+    let control =
+        CaptureHandler::start_free_threaded(settings).context("start Windows screen capture")?;
+    Ok(Box::new(WindowsCapture {
+        receiver,
+        control: Some(control),
+    }))
 }
 
 struct WindowsCapture {

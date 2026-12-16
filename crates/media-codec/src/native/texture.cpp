@@ -18,6 +18,7 @@ struct Slot {
   ComPtr<ID3D11DeviceContext> context;
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<IDXGIKeyedMutex> mutex;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   UINT width = 0;
   UINT height = 0;
   HANDLE handle = nullptr;
@@ -43,7 +44,12 @@ struct Slot {
     D3D11_TEXTURE2D_DESC desc = {};
     width = desc.Width = w;
     height = desc.Height = h;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    D3D11_TEXTURE2D_DESC sourceDesc = {};
+    source->GetDesc(&sourceDesc);
+    format = desc.Format = sourceDesc.Format;
+    if (format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+        format != DXGI_FORMAT_B8G8R8A8_UNORM)
+      return false;
     desc.SampleDesc.Count = desc.MipLevels = desc.ArraySize = 1;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
@@ -61,7 +67,7 @@ struct Slot {
     ComPtr<ID3D11Device> owner;
     source->GetDevice(&owner);
     if (owner.Get() != device.Get() || desc.Width != width ||
-        desc.Height != height || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+        desc.Height != height || desc.Format != format ||
         desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1)
       return false;
     if (mutex->AcquireSync(0, 0) != S_OK)
@@ -92,9 +98,17 @@ struct Slot {
     const size_t row = static_cast<size_t>(width) * 4;
     const bool valid = data.pData && data.RowPitch >= row;
     if (valid) {
-      for (size_t y = 0; y < height; ++y)
-        memcpy(rgba + y * row, static_cast<const BYTE *>(data.pData) +
-                                   y * data.RowPitch, row);
+      for (size_t y = 0; y < height; ++y) {
+        BYTE *dst = rgba + y * row;
+        memcpy(dst, static_cast<const BYTE *>(data.pData) + y * data.RowPitch, row);
+        if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+          for (size_t x = 0; x < row; x += 4) {
+            BYTE blue = dst[x];
+            dst[x] = dst[x + 2];
+            dst[x + 2] = blue;
+          }
+        }
+      }
     }
     context->Unmap(staging.Get(), 0);
     return valid;

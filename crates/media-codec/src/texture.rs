@@ -1,4 +1,4 @@
-//! Owned WGC snapshots. An Arc prevents recycling during encode or still-frame
+//! Owned WGC and Desktop Duplication snapshots. An Arc prevents recycling during encode or still-frame
 //! refinement. GPU access across devices is synchronized by an IDXGIKeyedMutex.
 use anyhow::{Context, Result, ensure};
 use std::{ffi::c_void, ptr::NonNull, sync::Arc};
@@ -87,7 +87,7 @@ pub struct TexturePool {
 }
 
 impl TexturePool {
-    /// Copy the current WGC surface before the capture callback returns.
+    /// Copy the current capture surface before the producer reclaims it.
     ///
     /// # Safety
     /// The pointer must be a live ID3D11Texture2D for this callback.
