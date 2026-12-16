@@ -447,10 +447,18 @@ async fn run(
             shared.clipboard.store(enabled, Ordering::Release);
             Ok::<_, anyhow::Error>((path, size, owner, transfer, failure))
         };
-        let (stream, size, mut owners, mut transfers, failure) =
-            timeout(Duration::from_secs(22), start)
-                .await
-                .context("GNOME startup timed out")??;
+        // A resize can retire a PipeWire node before it ever publishes a
+        // frame. Observe the monitor throughout startup, not just after it.
+        let (stream, size, mut owners, mut transfers, failure) = tokio::select! {
+            biased;
+            changed = monitors.next() => {
+                changed.context("GNOME display observer closed during startup")?;
+                *reconfigure = true;
+                return Ok(());
+            }
+            result = timeout(Duration::from_secs(22), start) =>
+                result.context("GNOME startup timed out")??,
+        };
         if let Some(frame) = capture_frames.borrow().clone() {
             frames.send_replace(Some(frame));
         }
@@ -602,7 +610,18 @@ async fn run(
     if let Some(capture) = capture {
         let _ = capture.join();
     }
-    if !*reconfigure {
+    if *reconfigure {
+        // The nested monitor usually announces the size and then its scale.
+        // Avoid opening a capture session for each intermediate configuration.
+        // Stop remains responsive even during a stream of resize events.
+        let settle = async {
+            while let Ok(Some(_)) = timeout(Duration::from_millis(240), monitors.next()).await {}
+        };
+        tokio::select! {
+            _ = timeout(Duration::from_millis(400), settle) => {},
+            _ = cancelled(&shared, &requested) => {},
+        }
+    } else {
         frames.send_replace(None);
         cursors.send_replace(None);
     }

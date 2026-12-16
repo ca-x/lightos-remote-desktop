@@ -111,6 +111,13 @@ impl NestedDisplay {
             // Wait for Mutter to advertise that exact mode before applying
             // scale. This keeps a 2x desktop at its original logical size.
             if devkit && (active.width, active.height) == (mode.width, mode.height) {
+                // Mutter 50 advertises the new mode before its clients have
+                // committed the resized surfaces. Applying 2x immediately can
+                // leave a fullscreen window offset by half the screen. Only
+                // settle a real outer resize. devkit_mode rechecks the output.
+                if size_changed {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                }
                 let supported = crate::MutterDisplay::new(self.target.clone())
                     .devkit_mode(&selected, mode)
                     .await?;
