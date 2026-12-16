@@ -8,7 +8,7 @@ import { createClient } from "./client";
 import "../../manager/web/connection.css";
 import { animateConnection } from "../../manager/web/connecting.js";
 import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
-import { ControlDock, type Panel } from "./ControlDock";
+import { ControlDock, initialPanel, type Panel } from "./ControlDock";
 import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
 import { isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
@@ -114,7 +114,7 @@ function Workspace() {
   const [showDeck, setShowDeck] = useState(mobile);
   const [landscape, setLandscape] = useState(false);
   const [landscapeShortcuts, setLandscapeShortcuts] = useState(false);
-  const [panel, setPanel] = useState<Panel>("trackpad");
+  const [panel, setPanel] = useState<Panel>(initialPanel);
   const lastPanel = useRef<Panel>(panel);
   const [touch, setTouch] = useState(readTouchPreferences);
   const defaultKeyboard = "off";

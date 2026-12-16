@@ -5,9 +5,13 @@ import { LightBook } from "./LightBook";
 import { type MobileShortcut } from "./mobile";
 import { trackpadClickFeedback } from "./platform";
 
-const panels = ["keyboard", "trackpad", "settings"] as const;
-export type Panel = typeof panels[number];
-const icons = [Keyboard, Touchpad, Settings2];
+const panels = [
+  { name: "trackpad", label: "lightbookTrackpad", Icon: Touchpad },
+  { name: "keyboard", label: "keyboardTab", Icon: Keyboard },
+  { name: "settings", label: "settings", Icon: Settings2 },
+] as const;
+export type Panel = typeof panels[number]["name"];
+export const initialPanel = panels[0].name;
 
 const Shortcut = memo(function Shortcut({ item, ready }: { item: MobileShortcut; ready: boolean }) {
   const { t } = useTranslation();
@@ -38,8 +42,7 @@ interface DockProps {
 export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
   const { t } = useTranslation();
   const expanded = active ? keys : landscapeShortcuts;
-  const index = panels.indexOf(panel);
-  const labels = [t("keyboardTab"), t("lightbookTrackpad"), t("settings")];
+  const index = panels.findIndex(item => item.name === panel);
   const toggleLabel = keys ? t("showTabs") : t("showKeys");
   const feedback = () => { if (haptics) trackpadClickFeedback("selection"); };
   return <nav id="mobile-shortcuts" className="mobile-shortcuts" aria-label={t("controlsHome")} data-panels={active || landscapeShortcuts}
@@ -52,21 +55,21 @@ export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, k
       <div className="dock-center">
         <div className="dock-tabs" role="tablist" aria-label={t("controlsHome")} inert={expanded}
           style={{"--tab-index":index} as CSSProperties}>
-          {panels.map((name,i) => {
-            const Icon = icons[i];
-            return <button key={name} id={"tab-"+name} type="button" role="tab" aria-selected={panel===name}
+          {panels.map(({name, label, Icon}, i) => (
+            <button key={name} id={"tab-"+name} type="button" role="tab" aria-selected={panel===name}
               tabIndex={panel===name ? 0 : -1} onKeyDown={event => {
-                const to = event.key==="ArrowLeft" ? (i+2)%3 : event.key==="ArrowRight" ? (i+1)%3 :
-                  event.key==="Home" ? 0 : event.key==="End" ? 2 : -1;
+                const count = panels.length;
+                const to = event.key==="ArrowLeft" ? (i+count-1)%count : event.key==="ArrowRight" ? (i+1)%count :
+                  event.key==="Home" ? 0 : event.key==="End" ? count-1 : -1;
                 if (to < 0) return;
                 event.preventDefault();
-                document.getElementById("tab-"+panels[to])?.focus({preventScroll:true});
-                select(panels[to]);
+                document.getElementById("tab-"+panels[to].name)?.focus({preventScroll:true});
+                select(panels[to].name);
               }}
               aria-controls={"panel-"+name} onClick={() => { if (panel!==name) feedback(); select(name); }}>
-              <Icon aria-hidden="true"/><span>{labels[i]}</span>
-            </button>;
-          })}
+              <Icon aria-hidden="true"/><span>{t(label)}</span>
+            </button>
+          ))}
         </div>
         <div className="dock-shortcuts" inert={!expanded} role="toolbar" aria-label={t("mobileShortcuts")}>
           {shortcuts.map(item => <Shortcut key={item.label} item={item} ready={ready}/>)}
@@ -75,16 +78,16 @@ export function ControlDock({ active, ready, panel, systemKeyboard, shortcuts, k
       <a className="dock-edge" href={homeHref} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>
     </div>
     <div className="dock-content" hidden={!active}>
-      <div className="dock-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard" inert={panel!=="keyboard"}>
-        <button type="button" className="ime-prompt" hidden={!systemKeyboard || !ready} onPointerDown={event=>event.preventDefault()}
-          onClick={()=>select("keyboard")}><Keyboard size={27} strokeWidth={1.5}/>{t("activateIME")}</button>
-        <div className="full-keyboard" hidden={systemKeyboard}><LightBook active={active && !systemKeyboard} ready={ready}/></div>
-      </div>
       <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" inert={panel!=="trackpad"}>
         <div id="lightbook-trackpad" className="lightbook-trackpad" role="application" aria-label={t("lightbookTrackpad")}
           aria-disabled={!ready} title={t("lightbookTrackpadHelp")} tabIndex={active && panel==="trackpad" ? 0 : -1}>
           <Touchpad size={32} strokeWidth={1.35} aria-hidden="true"/>
         </div>
+      </div>
+      <div className="dock-panel" id="panel-keyboard" role="tabpanel" aria-labelledby="tab-keyboard" inert={panel!=="keyboard"}>
+        <button type="button" className="ime-prompt" hidden={!systemKeyboard || !ready} onPointerDown={event=>event.preventDefault()}
+          onClick={()=>select("keyboard")}><Keyboard size={27} strokeWidth={1.5}/>{t("activateIME")}</button>
+        <div className="full-keyboard" hidden={systemKeyboard}><LightBook active={active && !systemKeyboard} ready={ready}/></div>
       </div>
       <div className="dock-panel dock-settings" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" inert={panel!=="settings" || !!editor} data-covered={!!editor}>
         {children}

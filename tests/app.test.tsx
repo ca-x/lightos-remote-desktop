@@ -154,6 +154,7 @@ it("lets a phone choose the full keyboard without leaving the settings panel", a
   render(<App />);
   await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
   const dock = document.getElementById("mobile-shortcuts")!;
+  expect(within(dock).getAllByRole("tab").map(tab => tab.id)).toEqual(["tab-trackpad", "tab-keyboard", "tab-settings"]);
   expect(dock.dataset.panel).toBe("trackpad");
   expect(document.activeElement).not.toBe(document.getElementById("mobile-input"));
   fireEvent.click(document.getElementById("tab-settings")!);
