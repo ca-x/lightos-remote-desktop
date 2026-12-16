@@ -1984,6 +1984,7 @@ dependencies = [
  "bytes",
  "cc",
  "clap",
+ "clipboard-win",
  "configparser",
  "core-foundation-sys",
  "desktop-config",

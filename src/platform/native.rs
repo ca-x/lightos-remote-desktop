@@ -626,8 +626,11 @@ impl DesktopBackend for NativeBackend {
                     Err(arboard::Error::ContentNotAvailable) => {
                         return Ok(super::macos::pasteboard_attachment());
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+                    #[cfg(windows)]
+                    Err(arboard::Error::ContentNotAvailable) => {
+                        drop(board);
+                        return Ok(super::richedit::attachment());
+                    }
                     Err(e) => return Err(e.into()),
                 };
                 ensure!(

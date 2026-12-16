@@ -17,6 +17,8 @@ pub mod linux;
 pub mod macos;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub mod native;
+#[cfg(windows)]
+mod richedit;
 #[cfg(any(windows, target_os = "macos"))]
 mod viewport;
 #[cfg(windows)]
