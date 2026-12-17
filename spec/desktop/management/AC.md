@@ -201,3 +201,18 @@ When 用户关闭防止休眠
 Then 优先恢复开启前的电源设置；设备已自行禁用休眠且没有备份时，恢复常规休眠配置并回读结果
 When 菜单收起、切换到另一张卡片、页面隐藏或关闭
 Then 停止查询原设备的休眠状态，重新展开时读取最新状态
+
+# 场景 18：按账号保存设备卡片顺序
+ID: SC-PERSISTS-DEVICE-CARD-ORDER-PER-ACCOUNT
+Profile: draft
+Gate: required
+Given 当前账号有多张在线卡片，其中两台设备登记为 Mac-mini-ponzS.lan 和 Mac-mini-ponzS.local
+When 用户打开管理页
+Then 两张卡片均显示 Mac-mini-ponzS，仍分别对应原设备
+When 用户从设备名或左侧平台图标拖动卡片并保存成功
+Then 刷新或从另一台设备用同一账号打开管理页时顺序保持一致，其他账号的排序不受影响
+And 新发现的设备排在已排序卡片之后
+When 用户从封面、菜单、版本行或空白区域拖动
+Then 不触发卡片排序
+When 用户再次调整顺序但服务端保存失败
+Then 页面恢复本次拖动前的顺序

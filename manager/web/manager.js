@@ -1,3 +1,5 @@
+import { enableCardOrder } from "./card-order.js";
+
 (() => {
   "use strict";
   const platform = navigator.userAgentData?.platform || navigator.platform || "";
@@ -5,6 +7,7 @@
     || (/\bMac/i.test(platform) && navigator.maxTouchPoints > 1);
   const zh = navigator.language.toLowerCase().startsWith("zh");
   const copy = zh ? {
+    orderHint: "拖动或使用方向键调整设备顺序", orderFailed: "未能保存设备顺序，请重试。",
     title: "懒猫远程", subtitle: "懒猫微服网络保障您的隐私和数据安全。", devices: "在线设备", empty: "暂无在线设备",
     help: "在电脑上登录懒猫微服客户端，即可在这里管理。", loading: "正在获取设备…", connect: "连接桌面", consent: "需本机授权",
     failed: "操作未完成，请刷新设备状态后重试。", login_required: "登录已失效，请重新登录后刷新。", unavailable: "部分桌面来源暂不可用，其他设备仍可使用。",
@@ -43,6 +46,7 @@
     authorizeAt: name => `请在「${name}」电脑的系统窗口中允许屏幕与输入访问。当前页面会显示申请结果。`, authorizationSuccess: "已授权。现在可以连接桌面。", authorizationPending: "正在等待被控电脑确认…", authorizationIncomplete: "授权尚未完成。请处理被控电脑上的系统提示，或重新申请。", authorizationNotSaved: "系统没有保存这次授权，连接桌面时仍需确认。", retryAuthorization: "重新申请", authorizationUpdate: "请先更新这台设备的远程桌面，再使用独立授权入口。", authorizationNotStarted: "申请尚未启动，请稍后重试。",
     permissionHelp: { session_unavailable: "无法定位当前登录的图形桌面。请在这台电脑登录桌面，并从该桌面启动客户端后重新检查。", portal_unavailable: "系统没有可用的桌面共享组件。请检查 xdg-desktop-portal 及与当前桌面匹配的后端是否已安装并可运行。", portal_session_mismatch: "暂时无法连接这台电脑的桌面，会自动重新检查。若持续失败，可点击“重新检查”或提供诊断详情。", portal_input_unavailable: "当前桌面共享组件不支持键盘与鼠标控制，需要支持远程控制的桌面后端。", portal_capture_unavailable: "当前桌面共享组件不支持显示器采集，请检查或更新对应的桌面后端。", portal_cursor_unavailable: "当前桌面共享组件缺少所需的光标支持，请检查或更新对应的桌面后端。", portal_timeout: "桌面共享服务没有及时响应。请重新检查，并确认当前图形会话的桌面共享服务正常运行。", capture_unavailable: "当前图形会话没有可用的屏幕与输入接口。请查看诊断详情，检查会话配置和桌面共享组件。" },
   } : {
+    orderHint: "Drag or use the arrow keys to reorder devices", orderFailed: "Could not save the device order. Please try again.",
     title: "Lazycat Remote", subtitle: "The Lazycat network protects your privacy and data security.", devices: "Online devices", empty: "No online devices",
     help: "Sign in to the Lazycat client on your computer to manage it here.", loading: "Loading devices…", connect: "Connect", consent: "Local consent required",
     failed: "The operation could not be completed. Refresh the device status and try again.", login_required: "Your session expired. Sign in again.", unavailable: "Some desktop sources are unavailable. Other devices remain available.",
@@ -411,13 +415,17 @@
     uninstall.textContent = copy.uninstall;
     menu.append(toggle, power, uninstall);
     actions.append(trigger, menu);
+    identity.setAttribute("role", "group");
+    identity.setAttribute("aria-describedby", "order-hint");
+    identity.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
+    icon.draggable = false;
     icon.alt = ""; identity.append(icon, name);
     const request = element("button", "text-action request-permissions");
     const versionRow = element("div", "version-row"), version = element("p", "runtime-version"), install = element("button", "text-action install-runtime");
     toggle.type = request.type = install.type = "button";
     heading.append(identity, actions); versionRow.append(version, install, request);
     body.append(heading, versionRow); card.append(cover, body);
-    card.parts = { version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, error };
+    card.parts = { identity, version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, error };
     install.addEventListener("click", async () => {
       const { id, installed, enabled } = card.target;
       if (card.target.removing && card.target.deployment?.stage === "failed") {
@@ -592,6 +600,11 @@
     p.error.hidden = !message;
     updatePermissionDialog(item);
   }
+  const order = enableCardOrder(grid, copy, closeMenu, () => {
+    // Ignore any list response that started before this write completed.
+    controlRevision++;
+    void load(true);
+  });
   function render(targets) {
     const visible = targets.filter(item => item.online !== false);
     const ids = new Set(visible.map(item => item.id));
@@ -602,6 +615,7 @@
       if (!card) { card = createCard(item); cards.set(item.id, card); }
       updateCard(card, item);
     }
+    order.sync(visible.map(item => cards.get(item.id)));
     empty.hidden = visible.length > 0; status.textContent = copy.count(visible.length);
   }
   async function act(id, action) {
@@ -801,6 +815,7 @@
     void load(true);
   }
   function stopRefresh() {
+    order.cancel();
     closeMenu();
     pending?.abort();
     permissionRefresh?.controller.abort();

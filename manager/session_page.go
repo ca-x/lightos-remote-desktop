@@ -93,7 +93,7 @@ func writeManagedPage(w http.ResponseWriter, record hostRecord, version string) 
 	// No credentials, transport setup or desktop content are carried by this
 	// document. The start request and WebSocket still require live checks.
 	page := strings.ReplaceAll(viewer().page, "__LIGHTOS_VERSION__", html.EscapeString(version))
-	page = desktopHTML(page, record.owner, record.registration.Name, false, true, !record.desktopReady())
+	page = desktopHTML(page, record.owner, record.registration.displayName(), false, true, !record.desktopReady())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

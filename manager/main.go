@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
 )
@@ -114,7 +113,7 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 			!target.CurrentDevice && !switching && !requesting &&
 			(target.Kind != "device" || target.Installed)
 	}
-	sort.Slice(targets, func(i, j int) bool { return targets[i].Name < targets[j].Name })
+	sortTargets(owner(r), targets)
 	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "unavailable": warnings, "viewer_revision": viewer().revision})
 }
 func main() {
@@ -140,6 +139,7 @@ func main() {
 	s := &server{hosts: newHostRegistry(), sources: sources, runtimes: runtimes}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/targets", s.targets)
+	mux.HandleFunc("/api/target-order", s.hosts.targetOrder)
 	mux.HandleFunc("/api/control-preferences", preferences)
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)

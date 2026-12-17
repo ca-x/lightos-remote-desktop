@@ -74,6 +74,22 @@ func hostID(owner, id string) string {
 	sum := sha256.Sum256([]byte(owner + "\x00" + id))
 	return hex.EncodeToString(sum[:16])
 }
+
+// Local network suffixes belong to discovery, not the card or window title.
+// Keep the registered name intact for storage and device operations.
+func (r hostRegistration) displayName() string {
+	name := strings.TrimSuffix(strings.TrimSpace(r.Name), ".")
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		suffix := name[i+1:]
+		if strings.EqualFold(suffix, "lan") || strings.EqualFold(suffix, "local") {
+			if short := strings.TrimSpace(name[:i]); short != "" {
+				return short
+			}
+		}
+	}
+	return r.Name
+}
+
 func (r hostRecord) isCurrentDevice(device string) bool {
 	return device != "" && (device == r.registration.DeviceID || device == r.manifestDevice)
 }
@@ -105,7 +121,7 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 				state = "temporarily_unavailable"
 			}
 		}
-		target := desktopTarget{agent: r.Agent, Kind: "device", ID: id, Name: r.Name, Platform: r.Platform, URL: "/desktop/" + id + "/", RequiresConsent: r.Desktop.RequiresConsent,
+		target := desktopTarget{agent: r.Agent, Kind: "device", ID: id, Name: r.displayName(), Platform: r.Platform, URL: "/desktop/" + id + "/", RequiresConsent: r.Desktop.RequiresConsent,
 			DeviceID:       r.DeviceID,
 			CurrentDevice:  record.isCurrentDevice(currentDevice),
 			PowerSupported: powerVerifier(record) != "",
@@ -465,7 +481,7 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request, catalog *ru
 				return err
 			}
 			if path == "" || path == "index.html" {
-				return decorateDesktopPage(response, record.owner, host.Name, false, host.ControlService != "")
+				return decorateDesktopPage(response, record.owner, host.displayName(), false, host.ControlService != "")
 			}
 			return nil
 		},

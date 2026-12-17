@@ -13,7 +13,7 @@
   <title>懒猫远程</title>
   <link rel="icon" type="image/png" href="/icon.png" />
   <link rel="stylesheet" href="./style.css" />
-  <script src="./manager.js" defer></script>
+  <script type="module" src="./manager.js"></script>
 </head>
 <body>
   <main>
@@ -23,6 +23,8 @@
     </header>
     <div class="section-heading"><h2 data-text="devices">在线设备</h2><p id="status" role="status" aria-live="polite"></p></div>
     <p id="warning" role="alert" hidden></p>
+    <p id="order-error" role="alert" hidden></p>
+    <p id="order-hint" hidden></p>
     <section id="desktops" aria-label="Remote devices"></section>
     <section id="empty" hidden><div class="empty-icon" aria-hidden="true">▣</div><h2 data-text="empty">暂无设备</h2><p data-text="help">在电脑上登录懒猫微服客户端，即可在这里管理。</p></section>
     <footer data-text="footnote">开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。</footer>

@@ -73,8 +73,8 @@ button:not(:disabled):active { background: var(--hover); }
 .section-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .section-heading h2 { margin: 0; font-size: 14px; font-weight: 550; }
 #status { margin: 0; font-size: 12px; color: var(--muted); }
-#warning { font-size: 12px; line-height: 1.6; padding: 12px 14px; background: var(--surface); border-radius: 10px; color: var(--secondary); }
-#desktops { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 18px; align-items: start; }
+#warning, #order-error { font-size: 12px; line-height: 1.6; padding: 12px 14px; background: var(--surface); border-radius: 10px; color: var(--secondary); }
+#desktops { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 18px; align-items: start; }
 .device-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 13px; background: var(--surface); }
 .cover { aspect-ratio: 16 / 9; position: relative; display: grid; place-items: center; background: var(--preview) center / cover no-repeat; overflow: hidden; border-bottom: 1px solid color-mix(in srgb, var(--ink) 4%, transparent); }
 .cover[data-wallpaper="macos"] { background-image: url("./wallpapers/macos.webp"); }
@@ -99,6 +99,10 @@ button:not(:disabled):active { background: var(--hover); }
 .card-body { display: grid; grid-template-rows: repeat(2, 28px); padding: 12px 16px; }
 .device-heading, .version-row { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .device-identity { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.device-identity[tabindex="0"] { height: 100%; border-radius: 4px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.device-identity:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#desktops.reordering, #desktops.reordering * { cursor: grabbing; }
+.device-card.dragging { position: relative; z-index: 5; pointer-events: none; opacity: .94; border-color: var(--accent); box-shadow: 0 8px 26px rgb(0 0 0 / .18); }
 .platform-icon { display: block; flex: 0 0 19px; width: 19px; height: 19px; object-fit: contain; }
 :root[data-theme="dark"] .platform-icon[data-platform="apple"] { filter: invert(1); }
 .device-name { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 20px; }
