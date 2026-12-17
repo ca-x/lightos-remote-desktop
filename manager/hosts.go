@@ -157,29 +157,41 @@ func ownedDevice(ctx context.Context, uid, id string) (*sdk.APIGateway, *common.
 	return nil, nil, errors.New("device is not online or not owned by this account")
 }
 
-// The PC periodically replaces its entire permission report. Keep the last
-// completed request visible across read-only probes for this same installation.
-func keepWindowsLockResult(record, previous hostRecord) {
+func (record hostRecord) sameWindowsRuntime(previous hostRecord) bool {
 	current := record.registration.Agent
 	prior := previous.registration.Agent
 	hash, _ := current["binary_sha256"].(string)
-	if current["target"] != "win32-x64" || hash == "" || prior["binary_sha256"] != hash ||
-		record.registration.ControlService != previous.registration.ControlService || !previous.until.After(time.Now()) {
+	return record.sameDevice(previous) && current["target"] == "win32-x64" && prior["target"] == "win32-x64" &&
+		hash != "" && prior["binary_sha256"] == hash && record.registration.ControlService == previous.registration.ControlService &&
+		record.registration.ControlPassword == previous.registration.ControlPassword && powerVerifier(record) == powerVerifier(previous)
+}
+
+// The PC periodically replaces its entire permission report. Keep the last
+// completed request visible across read-only probes for this same installation.
+func keepWindowsLockResult(record, previous hostRecord) {
+	if !record.sameWindowsRuntime(previous) || !previous.until.After(time.Now()) {
 		return
 	}
-	p, _ := current["permissions"].(map[string]any)
+	p, _ := record.registration.Agent["permissions"].(map[string]any)
 	if !needsWindowsLockSetup(p) {
 		return
 	}
-	if p["requesting"] == true {
+	if p["requesting"] == true || (p["lock_screen_console_required"] == false && p["lock_screen_request_result"] == "console_required") {
 		delete(p, "lock_screen_request_result")
 		return
 	}
 	if p["lock_screen_request_result"] == nil {
-		last, _ := prior["permissions"].(map[string]any)
+		last, _ := previous.registration.Agent["permissions"].(map[string]any)
 		result, _ := last["lock_screen_request_result"].(string)
 		switch result {
-		case "install_failed", "service_not_ready", "failed", "declined", "unlock_required":
+		case "console_required":
+			// Older reports omit this flag. Only an explicit probe from
+			// the PC can clear the requirement for local confirmation.
+			if p["lock_screen_console_required"] != false {
+				p["lock_screen_request_result"] = result
+			}
+		case "install_failed", "service_not_ready", "failed", "declined", "unlock_required", "submitted",
+			"session_changed", "prompt_failed", "dispatch_failed", "timed_out":
 			p["lock_screen_request_result"] = result
 		}
 	}
@@ -295,6 +307,13 @@ func (h *hostRegistry) register(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+	}
+	// Never let a replacement Windows controller or runtime redeem a
+	// one-use confirmation requested for the previous installation.
+	if exists && previous.registration.Agent["target"] == "win32-x64" && time.Now().Before(h.permissionPrompts[id]) &&
+		(!previous.until.After(time.Now()) || !record.sameWindowsRuntime(previous)) {
+		// A zero deadline cancels the prompt. Only a worker claim removes it.
+		h.permissionPrompts[id] = time.Time{}
 	}
 	if exists && record.sameDevice(previous) {
 		keepWindowsLockResult(record, previous)

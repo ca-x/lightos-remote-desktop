@@ -97,6 +97,8 @@ button:not(:disabled):active { background: var(--hover); }
 :root[data-theme="dark"] .badge[data-state="starting"], :root[data-theme="dark"] .badge[data-state="updating"], :root[data-theme="dark"] .badge[data-state="permission_required"] { --badge-ink: #93c5fd; --badge-fill: rgb(59 130 246 / .22); }
 .cover:not(.has-preview) .badge { color: white; background: rgb(12 18 28 / .68); }
 .device-error { flex: 0 1 auto; min-height: 0; max-width: 100%; max-height: 84px; margin: 0; padding: 7px 9px; border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 11px; line-height: 17px; white-space: pre-line; overflow-wrap: anywhere; overflow-y: auto; overscroll-behavior: contain; pointer-events: auto; user-select: text; -webkit-user-select: text; }
+.lock-setup .preview-notices { bottom: 38px; }
+.lock-setup .device-error { max-height: none; }
 .card-body { display: grid; grid-template-rows: repeat(2, 28px); padding: 12px 16px; }
 .device-heading, .version-row { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .device-identity { display: flex; align-items: center; min-width: 0; gap: 8px; }

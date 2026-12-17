@@ -164,7 +164,7 @@ fn existing_service_owner(binaries: &Path, sid: &str) -> Result<bool> {
     installed_owner(&legacy, sid)
 }
 
-fn console_account_sid(session: u32) -> Result<String> {
+fn session_account_sid(session: u32) -> Result<String> {
     use windows::Win32::{
         Security::{LookupAccountNameW, SID_NAME_USE},
         System::RemoteDesktop::{
@@ -225,7 +225,7 @@ pub(in crate::platform) fn current_console_has_blank_password() -> bool {
     let check = || -> Result<bool> {
         let session = current_session_id()?;
         if active_console_session_id() != Some(session)
-            || current_user_sid()? != console_account_sid(session)?
+            || current_user_sid()? != session_account_sid(session)?
         {
             return Ok(false);
         }
@@ -331,60 +331,116 @@ fn record_install(dir: &Path, sid: &str) -> Result<()> {
     result
 }
 
+// Only the user's own unlocked, interactive logon may approve maintenance.
+// The lock worker and security options remain bound to the physical console.
+fn setup_logon(id: u32, owner: &str) -> Result<i64> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_PROTOCOL_TYPE_RDP, WTSClientProtocolType, WTSFreeMemory, WTSQuerySessionInformationW,
+    };
+    ensure!(
+        id != 0 && current_session_id()? == id,
+        "invalid Windows setup session"
+    );
+    let details = session_details(id)?;
+    ensure!(
+        details.active && details.unlocked && details.logon_time > 0,
+        "Windows desktop is locked or inactive"
+    );
+    if active_console_session_id() != Some(id) {
+        let mut protocol = PWSTR::null();
+        let mut bytes = 0;
+        unsafe {
+            WTSQuerySessionInformationW(None, id, WTSClientProtocolType, &mut protocol, &mut bytes)?
+        };
+        let rdp = !protocol.is_null()
+            && bytes as usize >= size_of::<u16>()
+            && u32::from(unsafe { *protocol.0 }) == WTS_PROTOCOL_TYPE_RDP;
+        unsafe { WTSFreeMemory(protocol.0.cast()) };
+        ensure!(rdp, "not an interactive Windows desktop");
+    }
+    ensure!(
+        session_account_sid(id)? == owner,
+        "Windows login owner changed"
+    );
+    Ok(details.logon_time)
+}
+
+pub(in crate::platform) fn setup_session_available() -> bool {
+    current_session_id()
+        .and_then(|session| setup_logon(session, &current_user_sid()?))
+        .is_ok()
+}
+
 pub(in crate::platform) fn request_setup() -> Result<&'static str> {
+    use windows::Win32::System::RemoteDesktop::WTSSendMessageW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IDNO, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-        MessageBoxW,
+        IDNO, IDTIMEOUT, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST,
+        MB_YESNO, MESSAGEBOX_RESULT, MessageBoxW,
     };
     let updating = authorized();
     if updating && !update_available() {
         return Ok("authorized");
     }
     let session = current_session_id()?;
-    ensure!(
-        active_console_session_id() == Some(session) && console_session_ready(session)?,
-        "Windows lock-screen access must be approved in the active console"
-    );
     let owner = current_user_sid()?;
-    ensure!(
-        console_account_sid(session)? == owner,
-        "Windows console user changed"
-    );
-    // Some administrator policies elevate silently. Always obtain an explicit
-    // answer in the user's interactive session before requesting elevation.
-    let choice = unsafe {
-        MessageBoxW(
-            None,
-            if updating {
-                windows::core::w!(
-                    "是否更新懒猫远程锁屏服务？更新期间锁屏访问会短暂中断，原有授权将保留。"
-                )
-            } else {
-                windows::core::w!(
-                    "是否允许懒猫远程在这台电脑锁屏时继续访问桌面？选择“是”将申请安装锁屏辅助服务。"
-                )
-            },
-            windows::core::w!("懒猫远程 · 锁屏访问"),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
+    let Ok(logon) = setup_logon(session, &owner) else {
+        return Ok("console_required");
+    };
+    let title = windows::core::w!("懒猫远程 · 锁屏访问");
+    let message = if updating {
+        windows::core::w!("是否更新懒猫远程锁屏服务？更新期间锁屏访问会短暂中断，原有授权将保留。")
+    } else {
+        windows::core::w!(
+            "是否允许懒猫远程在这台电脑锁屏时继续访问桌面？选择“是”将申请安装锁屏辅助服务。"
         )
     };
-    if choice == IDNO {
-        return Ok("declined");
+    let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
+    // Address only this process's session. If Windows cannot deliver the
+    // session dialog, use an ordinary dialog on this same desktop, once.
+    let mut choice = MESSAGEBOX_RESULT::default();
+    let sent = unsafe {
+        WTSSendMessageW(
+            None,
+            session,
+            title,
+            (title.len() * 2) as u32,
+            message,
+            (message.len() * 2) as u32,
+            style,
+            60,
+            &mut choice,
+            true,
+        )
+    };
+    if sent.is_err() {
+        if setup_logon(session, &owner).ok() != Some(logon)
+            || !super::super::session_active().unwrap_or(false)
+        {
+            return Ok("session_changed");
+        }
+        choice =
+            unsafe { MessageBoxW(None, message, title, style | MB_SETFOREGROUND | MB_TOPMOST) };
     }
-    ensure!(
-        choice == IDYES,
-        "Windows could not display the lock-screen request"
-    );
-    ensure!(
-        active_console_session_id() == Some(session)
-            && console_session_ready(session)?
-            && console_account_sid(session)? == owner,
-        "Windows console changed before lock-screen approval"
-    );
+    match choice {
+        IDYES => {}
+        IDNO => return Ok("declined"),
+        IDTIMEOUT => return Ok("timed_out"),
+        _ => return Ok("prompt_failed"),
+    }
+    if setup_logon(session, &owner).ok() != Some(logon)
+        || !super::super::session_active().unwrap_or(false)
+    {
+        return Ok("session_changed");
+    }
     let source = std::env::current_exe()?;
     let file = wide(source.as_os_str());
     let operation = wide(OsStr::new("runas"));
-    let command = command_line(&["install-lock-screen-service".into(), owner.into()]);
+    let command = command_line(&[
+        "install-lock-screen-service".into(),
+        owner.into(),
+        session.to_string().into(),
+        logon.to_string().into(),
+    ]);
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -421,7 +477,7 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
         return Ok("install_failed");
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !authorized() {
+    while !authorized() || update_available() {
         if Instant::now() >= deadline {
             return Ok("service_not_ready");
         }
@@ -430,16 +486,10 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
     Ok("authorized")
 }
 
-pub fn install(owner_sid: &str) -> Result<()> {
-    let session = current_session_id()?;
+pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
     ensure!(
-        active_console_session_id() == Some(session) && console_session_ready(session)?,
-        "Windows lock-screen access must be installed by the active console user"
-    );
-    let sid = current_user_sid()?;
-    ensure!(
-        owner_sid == sid || console_account_sid(session).is_ok_and(|current| current == owner_sid),
-        "Windows lock-screen access must belong to the current console user"
+        setup_logon(session, owner_sid)? == logon,
+        "Windows login changed during administrator approval"
     );
     let sid = owner_sid.to_owned();
     let binaries = executable_dir()?;

@@ -58,7 +58,13 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var promptUntil time.Time
+	windowsPrompt := action == "permissions" && record.registration.Agent["target"] == "win32-x64"
 	if action == "permissions" {
+		if windowsPrompt && time.Now().Before(h.permissionPrompts[id]) {
+			h.mu.Unlock()
+			writeFailure(w, http.StatusConflict, "desktop_control_busy")
+			return
+		}
 		h.allowPermissionPrompt(id)
 		promptUntil = h.permissionPrompts[id]
 	}
@@ -121,6 +127,13 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	reply, failure := forwardHostControl(ctx, record, action)
 	if failure != nil {
+		if windowsPrompt {
+			h.mu.Lock()
+			if h.permissionPrompts[id] == promptUntil {
+				delete(h.permissionPrompts, id)
+			}
+			h.mu.Unlock()
+		}
 		writeFailure(w, failure.status, failure.code)
 		return
 	}
@@ -132,8 +145,20 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	if state != nil {
 		h.mu.Lock()
 		if current, exists := h.hosts[id]; exists && current.owner == record.owner && current.registration.ControlService == record.registration.ControlService {
-			current.registration.Agent = state
-			h.hosts[id] = current
+			// A Windows wake can acknowledge "requesting" before the worker
+			// claims the prompt. A heartbeat during that wait may already
+			// contain the final result. Keep it in both the registry and reply.
+			if windowsPrompt && !current.until.Equal(record.until) {
+				if !current.sameWindowsRuntime(record) || !current.until.After(time.Now()) {
+					h.mu.Unlock()
+					writeFailure(w, http.StatusConflict, "device_unavailable")
+					return
+				}
+				reply["state"] = current.registration.Agent
+			} else {
+				current.registration.Agent = state
+				h.hosts[id] = current
+			}
 		}
 		h.mu.Unlock()
 	}
@@ -153,6 +178,29 @@ func needsWindowsLockSetup(permissions map[string]any) bool {
 	return permissions["lock_screen_authorized"] == false && permissions["lock_screen_setup_required"] != false
 }
 
+// Only the authenticated power worker consumes a live one-use prompt.
+// A different deadline means cancellation or a newer request, not delivery.
+func (h *hostRegistry) windowsPromptPending(id string, record hostRecord, until time.Time, reply map[string]any, cancel bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	deadline, pending := h.permissionPrompts[id]
+	current := h.hosts[id]
+	if !pending && current.until.After(time.Now()) && current.sameWindowsRuntime(record) {
+		if powerVerifier(record) != "" {
+			reply["permission_request_delivered"] = true
+		}
+		return false
+	}
+	if deadline == until {
+		if !cancel && time.Now().Before(deadline) && current.until.After(time.Now()) {
+			return true
+		}
+		delete(h.permissionPrompts, id)
+	}
+	reply["permission_request_deferred"] = true
+	return false
+}
+
 // A controller acknowledges the wake even when a read-only probe occupies
 // its worker. With the managed runtime, the claim confirms actual delivery.
 func (h *hostRegistry) deliverWindowsLockRequest(parent context.Context, id string, record hostRecord, until time.Time, reply map[string]any) {
@@ -161,36 +209,29 @@ func (h *hostRegistry) deliverWindowsLockRequest(parent context.Context, id stri
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	nextWake := time.Now().Add(time.Second)
-	for {
+	for h.windowsPromptPending(id, record, until, reply, ctx.Err() != nil) {
 		state, _ := reply["state"].(map[string]any)
 		p, _ := state["permissions"].(map[string]any)
-		h.mu.Lock()
-		pending := h.permissionPrompts[id]
-		h.mu.Unlock()
-		if pending != until || !needsWindowsLockAuthorization(state) ||
+		if !needsWindowsLockAuthorization(state) ||
 			(powerVerifier(record) == "" && p["requesting"] == true) {
 			return
 		}
-		select {
-		case <-ctx.Done():
-			h.mu.Lock()
-			if h.permissionPrompts[id] == until {
-				delete(h.permissionPrompts, id)
-				reply["permission_request_deferred"] = true
+		// Check the one-use prompt after each tick, immediately before
+		// retrying a dropped wake. A consumed prompt must never be rearmed.
+		if p["requesting"] != true && !time.Now().Before(nextWake) && ctx.Err() == nil {
+			authorization, failure := forwardHostControl(ctx, record, "permissions")
+			if failure != nil {
+				h.windowsPromptPending(id, record, until, reply, true)
+				return
 			}
-			h.mu.Unlock()
-			return
-		case <-ticker.C:
-		}
-		if p["requesting"] == true || time.Now().Before(nextWake) {
+			reply["state"] = authorization["state"]
+			nextWake = time.Now().Add(time.Second)
 			continue
 		}
-		// Never re-arm a consumed permission when retrying a dropped wake.
-		authorization, failure := forwardHostControl(ctx, record, "permissions")
-		if state, ok := authorization["state"].(map[string]any); failure == nil && ok {
-			reply["state"] = state
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
 		}
-		nextWake = time.Now().Add(time.Second)
 	}
 }
 

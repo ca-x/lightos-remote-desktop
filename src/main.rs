@@ -48,6 +48,8 @@ enum Action {
     #[command(hide = true)]
     InstallLockScreenService {
         owner: String,
+        session: u32,
+        logon: i64,
     },
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
@@ -152,11 +154,19 @@ async fn main() -> Result<()> {
     match cli.command {
         Action::Agent(options) => lightos_remote_desktop::agent::run(options).await,
         Action::Permissions { request, config } => {
-            let request = if request {
-                lightos_remote_desktop::agent::power::dispatch().await?
+            let dispatch = if request {
+                lightos_remote_desktop::agent::power::dispatch().await
             } else {
-                false
+                Ok(false)
             };
+            #[cfg(target_os = "windows")]
+            let (request, dispatch_failed) = match dispatch {
+                Ok(prompt) => (prompt, false),
+                // A failed claim must never open a consent prompt.
+                Err(_) => (false, true),
+            };
+            #[cfg(not(target_os = "windows"))]
+            let request = dispatch?;
             #[cfg(target_os = "linux")]
             let report = tokio::task::spawn_blocking(move || {
                 lightos_remote_desktop::platform::permissions::report(&config, request)
@@ -165,6 +175,13 @@ async fn main() -> Result<()> {
             #[cfg(not(target_os = "linux"))]
             let report = lightos_remote_desktop::platform::permissions::report(&config, request)?;
             let mut report = serde_json::to_value(report)?;
+            #[cfg(target_os = "windows")]
+            if dispatch_failed
+                && (report["lock_screen_update_available"] == true
+                    || report["lock_screen_setup_required"] == true)
+            {
+                report["lock_screen_request_result"] = serde_json::json!("dispatch_failed");
+            }
             if let Some(verifier) = lightos_remote_desktop::agent::power::verifier() {
                 report["power_verifier"] = serde_json::Value::String(verifier);
             }
@@ -176,9 +193,13 @@ async fn main() -> Result<()> {
         #[cfg(target_os = "windows")]
         Action::ServiceRun => lightos_remote_desktop::platform::windows::run_service(),
         #[cfg(target_os = "windows")]
-        Action::InstallLockScreenService { owner } => {
-            lightos_remote_desktop::platform::windows::install_lock_screen_service(&owner)
-        }
+        Action::InstallLockScreenService {
+            owner,
+            session,
+            logon,
+        } => lightos_remote_desktop::platform::windows::install_lock_screen_service(
+            &owner, session, logon,
+        ),
         #[cfg(target_os = "windows")]
         Action::LockScreenService => {
             lightos_remote_desktop::platform::windows::run_lock_screen_service()

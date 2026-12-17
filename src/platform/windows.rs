@@ -270,6 +270,9 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
     } else {
         update
     };
+    report.lock_screen_console_required = (report.lock_screen_setup_required
+        || report.lock_screen_update_available)
+        && !lock_screen::setup_session_available();
     Ok(report)
 }
 

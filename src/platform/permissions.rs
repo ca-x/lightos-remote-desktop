@@ -25,6 +25,8 @@ pub struct PermissionReport {
     #[cfg(target_os = "windows")]
     pub lock_screen_update_available: bool,
     #[cfg(target_os = "windows")]
+    pub lock_screen_console_required: bool,
+    #[cfg(target_os = "windows")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_screen_request_result: Option<&'static str>,
 }
@@ -51,6 +53,8 @@ impl PermissionReport {
             lock_screen_setup_required: true,
             #[cfg(target_os = "windows")]
             lock_screen_update_available: false,
+            #[cfg(target_os = "windows")]
+            lock_screen_console_required: false,
             #[cfg(target_os = "windows")]
             lock_screen_request_result: None,
         }
