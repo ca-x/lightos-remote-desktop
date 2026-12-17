@@ -3139,16 +3139,24 @@ export function createClient(options: ClientOptions = {}) {
     publishSessionView();
     updateCanvasDensity();
     const mode = isDesktopFullscreen() ? "fullscreen" : windowMode;
-    element("mode-original").setAttribute("aria-pressed", String(mode === "original"));
     element("mode-fit").setAttribute("aria-pressed", String(mode === "fit"));
     element("mode-actual").setAttribute("aria-pressed", String(mode === "actual"));
     element("fullscreen").setAttribute("aria-pressed", String(mode === "fullscreen"));
     setText("display-mode", mode === "actual" && !containCanvas() ? "原始大小 · 按设定分辨率 1:1 显示" : mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : mode !== "fit" ? translate("当前桌面") + " · " + sourceWidth + " × " + sourceHeight : "适应窗口");
     for (const attribute of ["aria-label", "title", "data-tip"]) element("fullscreen").setAttribute(attribute, translate(mode === "fullscreen" ? "退出全屏" : "全屏"));
   }
-  listen(element("mode-fit"), "click", () => { void displayMode("fit"); });
-  listen(element("mode-actual"), "click", () => { void displayMode("actual", true); });
-  listen(element("mode-original"), "click", () => { void displayMode("original", true); });
+  function selectWindowMode(mode: "fit" | "actual") {
+    // On PC either option can be unchecked. With both off, contain the
+    // entire desktop locally without requesting a new host resolution.
+    const selected = followsWindow() ? "fit" : windowMode;
+    if (!isMobilePlatform() && selected === mode) {
+      void displayMode("original", mode === "fit");
+    } else {
+      void displayMode(mode, mode === "actual");
+    }
+  }
+  listen(element("mode-fit"), "click", () => selectWindowMode("fit"));
+  listen(element("mode-actual"), "click", () => selectWindowMode("actual"));
   function finishViewport() {
     cancelTimer(viewportTimeout);
     viewportTimeout = null;

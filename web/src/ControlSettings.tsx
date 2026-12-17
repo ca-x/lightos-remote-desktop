@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Monitor, Smartphone } from "lucide-react";
 import type { ControlState, SessionView } from "./types";
+import { isMobilePlatform } from "./platform";
 import { translateClient } from "./i18n";
 import type { TouchPreferences } from "./preferences";
 
@@ -25,14 +26,15 @@ interface PickerProps {
   label: string;
   options: [ReactNode, ReactNode];
   first: boolean | null;
+  allowReselect?: boolean;
   change: (first: boolean) => void;
 }
-export function Picker({label, options, first, change}: PickerProps) {
+export function Picker({label, options, first, allowReselect, change}: PickerProps) {
   return <div className="choice-row">
     <span>{label}</span>
     <div className="choice-control" role="group" aria-label={label} data-first={first ?? "none"}>
       {options.map((item,i) => <button key={i} type="button" aria-pressed={first===(i===0)}
-        onClick={() => { if (first !== (i===0)) change(i===0); }}>{item}</button>)}
+        onClick={() => { if (allowReselect || first !== (i===0)) change(i===0); }}>{item}</button>)}
     </div>
   </div>;
 }
@@ -101,7 +103,8 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
         </select></label>}
       <Switch label={t("sound")} disabled={!controls.ready || !controls.audioAvailable}
         checked={controls.audioEnabled} onChange={()=>invoke("audio")}/>
-      <Picker label={t("pictureSize")} first={view.mode==="manual" ? null : view.mode==="fit"} options={[t("fit"),t("actual")]}
+      <Picker label={t("pictureSize")} allowReselect={!isMobilePlatform()}
+        first={view.mode==="fit" ? true : view.mode==="actual" ? false : null} options={[t("fit"),t("actual")]}
         change={fit=>invoke(fit?"mode-fit":"mode-actual")}/>
     </section>
     {display}

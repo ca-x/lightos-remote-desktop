@@ -109,7 +109,6 @@ export interface Elements {
   audio: HTMLButtonElement;
   connection: HTMLButtonElement;
   "takeover-connection": HTMLButtonElement;
-  "mode-original": HTMLButtonElement;
   "mode-fit": HTMLButtonElement;
   "mode-actual": HTMLButtonElement;
   fullscreen: HTMLButtonElement;

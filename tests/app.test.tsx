@@ -29,9 +29,11 @@ describe("React shell, menus and dialog lifecycle", () => {
     const view = render(<StrictMode><App /></StrictMode>);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    expect(screen.queryByRole("menuitemradio", { name: "Fit window" })).toBeNull();
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Fit window" })).toBeNull();
     fireEvent.pointerDown(screen.getByRole("menuitem", { name: "Display" }), { button: 0, ctrlKey: false });
-    expect(await screen.findByRole("menuitemradio", { name: "Fit window" })).toBeDefined();
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Fit window", checked: false })).toBeDefined();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Actual size", checked: false })).toBeDefined();
+    expect(screen.queryByText("Show entire desktop")).toBeNull();
     view.unmount();
     expect(destroy).toHaveBeenCalledTimes(1);
   });

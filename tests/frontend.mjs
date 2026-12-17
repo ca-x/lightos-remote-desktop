@@ -1054,7 +1054,7 @@ test("video credit returns after decode, never before, and is session-scoped", a
 test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior window mode", async () => {
   const app = harness();
   const socket = app.ready();
-  assert.equal(app.nodes["mode-original"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
   app.nodes.viewport.clientWidth = 941;
   app.nodes.viewport.clientHeight = 642;
@@ -1086,7 +1086,7 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
   app.nodes["restore-display"].fire("click");
   await flush();
   assert.equal(socket.sent.at(-1).type, "restore_display");
-  assert.equal(app.nodes["mode-original"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
   assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   const restored = socket.sent.length;
@@ -1098,6 +1098,44 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
     timer.callback();
   }
   assert.equal(socket.sent.slice(restored).some(command => command.type === "resize"), false);
+});
+
+test("PC can turn fit off during a pending native resize without cropping or resuming on fullscreen", async () => {
+  const app = harness("/", new Map([["lightos-desktop-video-codec", "jpeg"]]));
+  const socket = app.sockets.at(-1);
+  socket.open();
+  socket.json({ type: "ready", width: 2560, height: 1440, desktop: "physical",
+    desktop_backend: "windows", viewport: true, resize: true });
+  app.nodes.viewport.clientWidth = 941;
+  app.nodes.viewport.clientHeight = 642;
+  app.nodes["mode-fit"].fire("click");
+  app.tick();
+  const pending = socket.sent.find(command => command.type === "resize");
+  assert.equal(pending?.viewport, true);
+  app.nodes["mode-fit"].fire("click");
+  assert.equal(socket.sent.at(-1).type, "restore_display");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+  socket.json({ type: "viewport", id: pending.id, error: "expired request" });
+  app.nodes.viewport.clientWidth = 1200;
+  app.window.fire("resize");
+  app.nodes.fullscreen.fire("click");
+  await flush();
+  assert.equal(app.document.fullscreenElement, app.nodes.viewport);
+  await app.document.exitFullscreen();
+  assert.equal(socket.sent.filter(v => v.type === "resize").length, 1);
+  assert.equal(socket.sent.filter(v => v.type === "restore_display").length, 1);
+  assert.equal(app.nodes.desktop.attributes["aria-busy"], "false");
+  assert.equal(app.timers.size, 0);
+  app.nodes["mode-actual"].fire("click");
+  assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+  app.nodes["mode-actual"].fire("click");
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
+  app.nodes["mode-fit"].fire("click");
+  app.tick();
+  assert.equal(socket.sent.filter(v => v.type === "resize").length, 2);
 });
 
 test("fullscreen temporarily follows browser resolution after actual-size mode, including Escape exit", async () => {

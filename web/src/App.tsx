@@ -452,10 +452,13 @@ function Workspace({opening}: AppProps) {
           {menusMounted && <Menubar.Root value={open ? menu : ""} onValueChange={setMenu} className="session-menubar" aria-label={t("toolbar")}>
             <ToolMenu edge={edge} id="display-menu" label={t("displayMenu")} icon={<Monitor size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label">{t("pictureSize")}</Menubar.Label>
-              <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke("mode-" + value)}>
-                {!mobile && <Choice value="original">{t("wholeDesktop")}</Choice>}
+              {mobile ? <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke("mode-" + value)}>
                 <Choice value="fit">{t("fit")}</Choice><Choice value="actual">{t("actual")}</Choice>
-              </Menubar.RadioGroup>
+              </Menubar.RadioGroup> : (["fit", "actual"] as const).map(mode =>
+                <Menubar.CheckboxItem key={mode} className="session-menu-item" checked={view.mode === mode}
+                  onCheckedChange={() => invoke("mode-" + mode)}>
+                  <span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{t(mode)}
+                </Menubar.CheckboxItem>)}
               <Submenu label={`${t("resolution")} · ${view.width} × ${view.height}`} disabled={noResize}>
                 {controls.desktopMode === "physical" && <Menubar.Item className="session-menu-item" onSelect={() => invoke("restore-display")}>{t("restoreDisplay")}</Menubar.Item>}
                 {controls.desktopMode === "physical" && <Menubar.Separator className="session-menu-separator" />}
@@ -531,7 +534,7 @@ function Workspace({opening}: AppProps) {
     </aside>
     </div>
     <div hidden aria-hidden="true">
-      <button type="button" id="mode-original" /><button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
+      <button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
       <button type="button" id="connection" /><button type="button" id="takeover-connection" />
