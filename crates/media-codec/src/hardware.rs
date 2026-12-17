@@ -269,7 +269,7 @@ impl HardwareEncoders {
             let mut worker = Self::at(std::env::current_exe()?).with_deadlines(self.deadlines);
             worker.native_worker = Some(hevc);
             worker.deadlines.encode = Duration::from_secs(6);
-            return worker.create_compat(backend, settings);
+            worker.create_compat(backend, settings)
         }
         #[cfg(target_os = "linux")]
         return Ok(crate::native::open(

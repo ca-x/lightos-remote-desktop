@@ -7,7 +7,6 @@ pub mod backend;
 mod clipboard;
 pub mod config;
 mod cursor;
-mod uploads;
 #[cfg(target_os = "linux")]
 pub mod desktop;
 #[cfg(target_os = "linux")]
@@ -23,6 +22,7 @@ mod power;
 pub mod server;
 #[cfg(target_os = "linux")]
 pub mod session;
+mod uploads;
 pub mod video;
 mod viewer_input;
 #[cfg(target_os = "linux")]

@@ -107,7 +107,7 @@ impl Capture {
             let stride = buffer.row_pitch();
             let mut pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
             if bgra {
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
             }

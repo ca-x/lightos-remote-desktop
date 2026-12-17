@@ -362,7 +362,10 @@ impl NativePlatform for MacosPlatform {
         let open = |format| MacCapture::open(&filter, output, fps, session_id, surface, format);
         // Capture the hardware encoder's native 4:2:0 input when possible.
         // Keep the existing packed format for lock screens and odd sizes.
-        if surface == NativeSurface::Desktop && output.width % 2 == 0 && output.height % 2 == 0 {
+        if surface == NativeSurface::Desktop
+            && output.width.is_multiple_of(2)
+            && output.height.is_multiple_of(2)
+        {
             match open(PixelFormat::YCbCr_420v) {
                 Ok(capture) => return Ok(Box::new(capture)),
                 Err(error) if capture_allowed(session_id, surface)? => {

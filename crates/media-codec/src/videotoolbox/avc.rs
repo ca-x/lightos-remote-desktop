@@ -92,7 +92,7 @@ fn restrict_reordering(sps: &[u8]) -> Option<Vec<u8>> {
     bits.push(1);
     bits.resize(bits.len().next_multiple_of(8), 0);
     let mut bytes = Vec::with_capacity(bits.len() / 8);
-    for group in bits.chunks_exact(8) {
+    for group in bits.as_chunks::<8>().0 {
         let byte = group.iter().fold(0, |v, bit| (v << 1) | bit);
         if byte <= 3 && bytes.ends_with(&[0, 0]) {
             bytes.push(3);

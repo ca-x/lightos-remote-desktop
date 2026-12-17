@@ -109,7 +109,7 @@ fn bitmap_png(wmf: &[u8]) -> Option<Vec<u8>> {
     }
     let mut rgb = Vec::with_capacity(width * height * 3);
     for row in pixels.rchunks_exact(stride) {
-        for pixel in row[..width * 3].chunks_exact(3) {
+        for pixel in row[..width * 3].as_chunks::<3>().0 {
             rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
         }
     }

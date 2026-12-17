@@ -184,7 +184,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers }
                 if format == NativePixelBuffer::FORMAT =>
             {
-                s.linear_xrgb |= modifiers.chunks_exact(8).any(|m| m == [0; 8]);
+                s.linear_xrgb |= modifiers.as_chunks::<8>().0.contains(&[0; 8]);
             }
             ext_image_copy_capture_session_v1::Event::Done => s.constraints = true,
             ext_image_copy_capture_session_v1::Event::Stopped => s.stopped = true,

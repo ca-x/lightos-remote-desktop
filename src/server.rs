@@ -86,7 +86,7 @@ impl DesktopRequest {
             },
         };
         mode.validate().ok()?;
-        (mode.width % 2 == 0 && mode.height % 2 == 0).then_some(mode)
+        (mode.width.is_multiple_of(2) && mode.height.is_multiple_of(2)).then_some(mode)
     }
 }
 
@@ -1872,7 +1872,13 @@ async fn stream_connection(
                                     "ack":flow.ack_summary(),"encode":encode_samples.summary(),"send":send_samples.summary(),
                                     "capture_age":capture_age_samples.summary(),"capture_encode":capture_encode_samples.summary(),
                                     "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
-                                    "transport":if live {"webrtc"} else {"websocket"},"encoder_pipeline":if selected_backend.is_some_and(|b|b.is_hardware()) {"native"} else if encoder.as_ref().is_some_and(|encoder| encoder.accepts_native()) { "native" } else { "compatibility" },
+                                    "transport":if live {"webrtc"} else {"websocket"},
+                                    "encoder_pipeline":if selected_backend.is_some_and(|b| b.is_hardware())
+                                        || encoder.as_ref().is_some_and(|encoder| encoder.accepts_native()) {
+                                        "native"
+                                    } else {
+                                        "compatibility"
+                                    },
                                     "qos":flow.qos_summary(),"encoder_backend":selected_backend.map(EncoderBackend::id).unwrap_or("turbojpeg"),"fallback_reason":fallback_reason,"encoder_rate":applied_rate,"jpeg_quality":applied_jpeg_quality
                                 }}).to_string().into());
                                 drop(flow);

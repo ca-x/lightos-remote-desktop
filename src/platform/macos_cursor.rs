@@ -38,7 +38,7 @@ pub(super) fn capture(
             .and_then(|cursor| rasterize(cursor, output, bounds).ok());
         let transparent = image
             .as_ref()
-            .is_some_and(|frame| !frame.pixels.chunks_exact(4).any(|px| px[3] != 0));
+            .is_some_and(|frame| frame.pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 0));
         // Keep the last real shape and hotspot across empty images. Only
         // a cold start with no usable image needs the Mac's system arrow.
         let mut frame = match image {

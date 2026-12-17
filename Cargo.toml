@@ -21,7 +21,7 @@ name = "lightos-remoted"
 path = "src/main.rs"
 
 [features]
-portal = ["dep:ashpd", "dep:pipewire", "dep:configparser"]
+portal = ["dep:ashpd", "dep:pipewire", "dep:configparser", "dep:wayland-protocols-plasma"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
 
 [dependencies]
@@ -38,7 +38,6 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
-memmap2 = "0.9"
 opus = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -59,11 +58,12 @@ platform-detect = { path = "crates/platform-detect" }
 desktop-config = { path = "crates/desktop-config" }
 libwayshot = { version = "0.9", default-features = false }
 libpulse-binding = "2.30.1"
+memmap2 = "0.9"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
-wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"], optional = true }
 ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "remote_desktop", "screencast", "clipboard"], optional = true }
 pipewire = { version = "0.10.1", optional = true }
 configparser = { version = "3.3", optional = true }
