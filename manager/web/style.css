@@ -53,14 +53,15 @@ h1 { margin: 0 0 3px; font-size: 22px; line-height: 1.35; letter-spacing: -.035e
 .brand p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .header-actions { display: flex; flex-shrink: 0; align-items: center; gap: 10px; }
 /* The miniature app's close control is centred 22px below the safe area.
-   A wrapping caption must not move the icon, title or theme action down. */
+   The title, gap and first caption line share the same 44px row.
+   Extra caption lines extend down without moving the controls. */
 .native-close-visible header { align-items: flex-start; padding-top: var(--lzc-safe-area-inset-top); }
 .native-close-visible .header-actions { margin-right: 40px; height: 44px; }
 .native-close-visible .header-actions button { width: 44px; height: 44px; }
 .native-close-visible .brand { align-items: flex-start; }
 .native-close-visible .brand > img { width: 36px; height: 36px; margin-top: 4px; }
-.native-close-visible .brand h1 { line-height: 44px; margin: 0; }
-.native-close-visible .brand-caption { margin-top: -5px; }
+.native-close-visible .brand h1 { line-height: 26px; margin: 0 0 2px; }
+.native-close-visible .brand-caption { line-height: 16px; }
 .native-close-visible .brand > div { flex: 1; }
 .entering-desktop, .entering-desktop body { background: #000; overflow: hidden; }
 .entering-desktop #root { position: fixed; inset: 0; display: grid; place-items: center; }
