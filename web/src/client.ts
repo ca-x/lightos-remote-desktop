@@ -1150,6 +1150,7 @@ export function createClient(options: ClientOptions = {}) {
       ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
+      sendCommandSpace: lockScreenEpoch === null && appleClipboard && !mobile?.isTouch() ? sendCommandSpace : undefined,
       switchAppShortcut: remoteMac && isAndroidPlatform() ? "Ctrl+Alt+Tab" : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
@@ -1780,7 +1781,13 @@ export function createClient(options: ClientOptions = {}) {
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
       else preview.invalidate(true);
       updateControls();
-      if (document.activeElement === canvas) focusDesktopInput();
+      // The desktop can become ready underneath a stationary pointer.
+      if (appleClipboard && remoteInput && !mobile?.isTouch() && keyboardCaptureWanted &&
+          document.hasFocus() && !document.hidden && !options.isToolsOpen?.() && canvas.matches?.(":hover") &&
+          (document.activeElement === document.body || document.activeElement === canvas)) {
+        pointerInsideDesktop = true;
+        focusDesktopInput();
+      } else if (document.activeElement === canvas) focusDesktopInput();
       scheduleAutoResize();
       void captureKeyboard();
     } else if (value.type === "desktop_choices" && ready) {
@@ -2803,8 +2810,25 @@ export function createClient(options: ClientOptions = {}) {
 
   function hardwareKey(event: KeyboardEvent, editable = false) {
     if (!mobile?.isTouch() && !pointerInsideDesktop) return false;
-    if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return true; }
     const name = physicalCode(event);
+    // A Mac WebView can deliver Space before the native lease is ready,
+    // and can omit Space-up when Command is held. Complete a single tap.
+    if (appleClipboard && remoteInput && !mobile?.isTouch() && !nativeInput.active() &&
+        name === "Space" && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+        !event.isComposing && event.keyCode !== 229 && lockScreenEpoch === null &&
+        canCaptureKeyboard() && !switchingDesktop) {
+      event.preventDefault();
+      if (!event.repeat && !adjustingDisplay()) {
+        if (nativeInput.acquiring()) sendCommandSpace();
+        else {
+          syncModifiers(event);
+          pressKey(KEY_CODES.Space, false);
+          liftKey(KEY_CODES.Space);
+        }
+      }
+      return true;
+    }
+    if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return true; }
     clipboardKeyEvent = null;
     if (!ready || desktopPaused) return false;
     if ((name === "Escape" || mobileEscape(event)) && event.ctrlKey && event.altKey && event.shiftKey) {
@@ -3351,6 +3375,10 @@ export function createClient(options: ClientOptions = {}) {
       if (send({ type: "security_options" })) return;
     }
     options.onSecurityNotice?.(translate("Ctrl+Alt+Del needs an active, unlocked desktop."));
+  }
+  function sendCommandSpace() {
+    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || switchingDesktop || adjustingDisplay()) return;
+    sendChord([KEY_CODES.MetaLeft, KEY_CODES.Space]);
   }
   function switchApp(reverse = false) {
     if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || switchingDesktop) return;

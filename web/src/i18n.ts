@@ -43,6 +43,7 @@ const en = {
 
   pictureSize: "Picture scale", customResolution: "Custom resolution…", moreDisplaySettings: "Display settings…",
   switchApp: "Switch remote app",
+  sendCommandSpace: "Send ⌘ Space",
   keyboardMenu: "Keyboard", clipboardMenu: "Clipboard", releaseCapture: "Release keyboard capture", keyboardHelpTitle: "Keyboard help…", exitFullscreen: "Exit fullscreen",
   about: "About", aboutDescription: "Protecting your privacy and data security.", developmentBuild: "Development build", license: "License", projectRepository: "Source code", releaseNotes: "Release notes", reportIssue: "Report an issue",
   viewerRate: "Viewer", screenRate: "Screen", frameMeterHint: "Browser FPS (up to 120) and estimated screen refresh rate. Video updates are counted separately.",
@@ -109,6 +110,7 @@ const zh: Record<keyof typeof en, string> = {
 
   pictureSize: "画面缩放", customResolution: "自定义分辨率…", moreDisplaySettings: "显示设置…",
   switchApp: "切换远端应用",
+  sendCommandSpace: "发送 ⌘ 空格",
   keyboardMenu: "键盘", clipboardMenu: "剪贴板", releaseCapture: "释放键盘捕获", keyboardHelpTitle: "键盘使用帮助…", exitFullscreen: "退出全屏",
   about: "关于", aboutDescription: "保障您的隐私和数据安全。", developmentBuild: "开发版本", license: "许可证", projectRepository: "源代码", releaseNotes: "版本记录", reportIssue: "反馈问题",
   viewerRate: "控制端", screenRate: "屏幕", frameMeterHint: "浏览器帧率最高显示 120 FPS，屏幕刷新率按浏览器刷新间隔估算。视频更新单独统计。",

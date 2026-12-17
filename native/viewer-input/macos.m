@@ -9,8 +9,18 @@ static AXUIElementRef window;
 static NSString *title;
 static CFAbsoluteTime pulse;
 static bool held[256];
+static bool commandSpaceDown;
+static bool currentWindow(void) {
+    AXUIElementRef app = AXUIElementCreateApplication(owner);
+    CFTypeRef active = NULL;
+    AXError result = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &active);
+    CFRelease(app);
+    bool same = result == kAXErrorSuccess && active && CFEqual(active, window);
+    if (active) CFRelease(active);
+    return same;
+}
 static bool focused(void){
-    if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=owner)return false;
+    if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=owner || !currentWindow())return false;
     CFTypeRef t=NULL,p=NULL,s=NULL;
     if(AXUIElementCopyAttributeValue(window,kAXTitleAttribute,&t)||AXUIElementCopyAttributeValue(window,kAXPositionAttribute,&p)||AXUIElementCopyAttributeValue(window,kAXSizeAttribute,&s)){if(t)CFRelease(t);if(p)CFRelease(p);if(s)CFRelease(s);return false;}
     CGPoint point;CGSize size;bool ok=AXValueGetValue(p,kAXValueCGPointType,&point)&&AXValueGetValue(s,kAXValueCGSizeType,&size)&&[title isEqualToString:(__bridge NSString*)t];
@@ -18,10 +28,36 @@ static bool focused(void){
     ok=ok&&CGRectContainsPoint(CGRectMake(point.x,point.y,size.width,size.height),cursor);CFRelease(t);CFRelease(p);CFRelease(s);return ok;
 }
 static void emit(unsigned code,bool down){char b[96];int n=snprintf(b,sizeof(b),"{\"type\":\"key\",\"code\":%u,\"pressed\":%s}\n",code,down?"true":"false");if(write(1,b,n)!=n)_exit(0);}
+// A remapped keyboard may post Space with the Command flag but no physical
+// Command transition. Handle only that chord, within the active viewer lease.
+// Do not replay other events posted by applications or change system hotkeys.
+static bool commandSpace(CGEventType type, CGEventRef e, unsigned key) {
+    if (key != 49 || (type != kCGEventKeyDown && type != kCGEventKeyUp)) return false;
+    if (commandSpaceDown) {
+        if (type == kCGEventKeyUp) commandSpaceDown = false;
+        return true;
+    }
+    const CGEventFlags modifiers = kCGEventFlagMaskCommand | kCGEventFlagMaskControl |
+        kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskSecondaryFn;
+    const unsigned space = mac_keys[49], left = mac_keys[55], right = mac_keys[54];
+    if (type != kCGEventKeyDown || held[space] ||
+        (CGEventGetFlags(e) & modifiers) != kCGEventFlagMaskCommand ||
+        CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return false;
+    commandSpaceDown = true;
+    const bool supplyCommand = !held[left] && !held[right];
+    if (supplyCommand) emit(left, true);
+    emit(space, true);
+    emit(space, false);
+    if (supplyCommand) emit(left, false);
+    return true;
+}
 static CGEventRef event(CGEventTapProxy proxy,CGEventType type,CGEventRef e,void *ctx){
     if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput){CFRunLoopStop(CFRunLoopGetMain());return e;}
-    if(!focused()||CGEventGetIntegerValueField(e,kCGEventSourceUnixProcessID)!=0)return e;
-    unsigned k=(unsigned)CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode),code=k<128?mac_keys[k]:0;
+    if (!focused()) return e;
+    unsigned k = (unsigned)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    if (commandSpace(type, e, k)) return NULL;
+    if (CGEventGetIntegerValueField(e, kCGEventSourceUnixProcessID) != 0) return e;
+    unsigned code = k < 128 ? mac_keys[k] : 0;
     if(!code)return NULL;bool down=type==kCGEventKeyDown;if(type==kCGEventFlagsChanged)down=CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,k);
     held[code]=down;if(down&&code==1&&(held[29]||held[97])&&(held[56]||held[100])&&(held[42]||held[54])){puts("{\"type\":\"released\",\"reason\":\"escape\"}");CFRunLoopStop(CFRunLoopGetMain());return NULL;}
     if(code==58){emit(code,true);emit(code,false);}else emit(code,down);return NULL;

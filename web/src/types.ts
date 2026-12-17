@@ -23,6 +23,7 @@ export interface ControlState {
   authorizationPending?: boolean;
   requestSecurityOptions?: () => void;
   switchApp?: () => void;
+  sendCommandSpace?: () => void;
   switchAppShortcut?: string;
   waitingForFrame?: boolean;
   retainedFrame?: boolean;

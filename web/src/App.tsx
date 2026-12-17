@@ -487,6 +487,8 @@ function Workspace({opening}: AppProps) {
               <Menubar.Separator className="session-menu-separator" />
               {controls.switchApp && <Menubar.Item className="session-menu-item" disabled={!controls.ready || controls.switchingDesktop}
                 onSelect={() => controls.switchApp?.()}>{t("switchApp")}{controls.switchAppShortcut && <span className="menu-trailing">{controls.switchAppShortcut}</span>}</Menubar.Item>}
+              {!mobile && controls.sendCommandSpace && <Menubar.Item className="session-menu-item" disabled={!controls.ready || controls.switchingDesktop}
+                onSelect={() => controls.sendCommandSpace?.()}>{t("sendCommandSpace")}</Menubar.Item>}
               {controls.requestSecurityOptions && <Menubar.Item className="session-menu-item" disabled={!controls.ready}
                 onSelect={() => controls.requestSecurityOptions?.()}>Ctrl+Alt+Del</Menubar.Item>}
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => showUtility("keyboard")}>{t("sendChord")}<span className="menu-trailing">…</span></Menubar.Item>
