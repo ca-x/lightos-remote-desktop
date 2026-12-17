@@ -24,6 +24,35 @@ func (r hostRecord) canLaunch() bool {
 	return true
 }
 
+// The PC controller restarts a crashed desktop on its own cooldown. Wait
+// for its registration here instead of starting another process or telling
+// the browser to open a socket to a port that no longer exists.
+func (h *hostRegistry) waitForRestart(ctx context.Context, id string, previous hostRecord) bool {
+	deadline := time.NewTimer(8 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-tick.C:
+			h.mu.Lock()
+			current, ok := h.hosts[id]
+			valid := ok && current.sameDevice(previous) && current.until.After(time.Now()) &&
+				current.registration.ControlService == previous.registration.ControlService &&
+				current.registration.Desktop.Enabled && current.canLaunch()
+			ready := valid && current.desktopReady()
+			h.mu.Unlock()
+			if !valid || ready {
+				return ready
+			}
+		}
+	}
+}
+
 // A desktop can have a new WebSocket before its previous one finishes closing
 // (reload, reconnect, desktop switch or takeover).
 type desktopSessions struct {

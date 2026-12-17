@@ -103,6 +103,7 @@ export function createClient(options: ClientOptions = {}) {
   let closeTimer: Timer | null = null;
   let retries = 0;
   let waitingForFrame = true;
+  let openingMedia: "pending" | "requested" | "received" = "pending";
   let retainedFrame = false;
   let retainedFrameTimer: Timer | null = null;
   let firstFit: { width: number; height: number; timer: Timer } | null = null;
@@ -943,13 +944,23 @@ export function createClient(options: ClientOptions = {}) {
     metricsTimer = null;
     if (!ready || destroyed) return;
     const now = performance.now();
+    const awaitingPicture = waitingForFrame && !desktopPaused && !authorizationPending && !switchingDesktop;
+    const elapsedReady = connectedAt === null ? 0 : now - connectedAt;
+    // A managed host can report ready, then never send its first picture.
+    // Retry media once on the authorized socket. Let slow decoders and
+    // first-time permission flows keep their own deadlines.
+    const silent = managedID && awaitingPicture && openingMedia !== "received" && !firstFit;
     if (!document.hidden && socket && (now - lastServerActivity >= 30_000 ||
-        (waitingForFrame && !desktopPaused && connectedAt !== null && now - connectedAt >= 45_000))) {
+        (awaitingPicture && elapsedReady >= (silent ? 8_000 : 45_000)))) {
       connectionFailure = "Connection stopped responding; reconnecting.";
       message(connectionFailure);
       closeSocket(socket, 4000, "Liveness timeout");
       resetSession();
       return;
+    }
+    if (silent && !document.hidden && openingMedia === "pending" && elapsedReady >= 2_000) {
+      openingMedia = "requested";
+      requestPreferredVideo();
     }
     const elapsed = now - metricsStarted;
     const fps = elapsed >= 250 ? renderedFrames * 1000 / elapsed : 0;
@@ -1413,7 +1424,10 @@ export function createClient(options: ClientOptions = {}) {
       } else if (ready && !desktopPaused && event.data instanceof ArrayBuffer && event.data.byteLength > 1) {
         const kind = new Uint8Array(event.data, 0, 1)[0];
         if (peer?.playing && (kind === 1 || kind === 3)) return;
-        if (waitingForFrame && (kind === 1 || kind === 3)) markOpening("socketVideo");
+        if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
+          openingMedia = "received";
+          markOpening("socketVideo");
+        }
         if (kind === 1 && event.data.byteLength <= 16777216) {
           pendingFrame = { data: event.data.slice(1), generation, videoToken, openingEpoch, id: pendingFrameId };
           pendingFrameId = null;
@@ -1527,8 +1541,12 @@ export function createClient(options: ClientOptions = {}) {
     }
     interruption ||= Date.now();
     failures++;
-    const base = Math.min(30_000, 500 * 2 ** Math.min(retries++, 6));
-    const delay = Math.round(Math.min(30_000, base * (0.8 + Math.random() * 0.4)));
+    // During a short host restart a missed attempt must not add a full
+    // 30 seconds after the device is back online. Keep prolonged outages
+    // and standalone connections on the usual exponential backoff.
+    const cap = managedID && Date.now() - interruption < 120_000 ? 4000 : 30_000;
+    const base = Math.min(cap, 500 * 2 ** Math.min(retries++, 6));
+    const delay = Math.round(Math.min(cap, base * (0.8 + Math.random() * 0.4)));
     setText("state", `Reconnecting in ${delay / 1000}s`);
     retryAt = Date.now() + delay;
     retryTimer = setTimeout(retryConnection, delay);
@@ -1617,6 +1635,7 @@ export function createClient(options: ClientOptions = {}) {
         return;
       }
       markOpening("ready");
+      openingMedia = "pending";
       sourceWidth = width; sourceHeight = height;
       if (lockEpoch(value.lock_screen_epoch) !== null) {
         discardPicture();
@@ -1773,7 +1792,13 @@ export function createClient(options: ClientOptions = {}) {
         finishViewport();
         lastRequestedSize = lastAutoResolution = null;
       }
-      if (nativeViewport && (wasPaused || lockChanged) && !desktopPaused) scheduleAutoResize();
+      if (wasPaused || lockChanged) {
+        if (waitingForFrame) {
+          connectedAt = performance.now();
+          openingMedia = "pending";
+        }
+        if (nativeViewport && !desktopPaused) scheduleAutoResize();
+      }
       if (typeof value.audio === "boolean") {
         audioAvailable = value.audio;
         if (!audioAvailable) stopAudio(false);

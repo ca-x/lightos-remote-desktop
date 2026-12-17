@@ -94,8 +94,19 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 			writeFailure(w, 500, "desktop_preference_save_failed")
 			return
 		}
-		if !start {
+		// A successful permissions probe can clear the crash code while
+		// the same previously ready desktop is still on its restart timer.
+		restarting := record.registration.Desktop.Enabled && !record.desktopReady() &&
+			(record.readyEpoch != "" || record.registration.Agent["error"] == "desktop_process_stopped")
+		if !start || restarting {
 			h.mu.Unlock()
+			if start {
+				defer h.finishDesktopStart(id, record)
+			}
+			if restarting && !h.waitForRestart(r.Context(), id, record) {
+				writeFailure(w, http.StatusConflict, "desktop_restarting")
+				return
+			}
 			writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
 			return
 		}
