@@ -30,7 +30,7 @@ The desktop ready message advertises `audio_codecs: ["opus", "pcm"]`.
 Capable browsers connect with `./audio?session=<id>&codec=opus`. Opus encodes
 48 kHz stereo into 20 ms packets at 128 kbit/s CBR, complexity 5, on the native
 capture thread. libopus is source-built and statically linked through the locked
-`opus` / `opusic-sys` dependencies. There is no runtime codec download or FFmpeg.
+`opus` / `opusic-sys` dependencies. Playback requires no runtime codec download.
 Each binary message has marker 4, an eight-byte little-endian sender-relative
 microsecond timestamp, and a raw Opus packet. The timestamp is not a synchronized
 capture clock or an input-to-display latency measurement. `audio_ready` declares

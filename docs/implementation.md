@@ -15,11 +15,10 @@ installed Python service. Source lives in ~/code/rust/lightos-remote-desktop.
   Preserve the original Python payload, configuration and rollback snapshots.
 - Ruling: use standard Wayland capture/input protocols and libwayshot rather
   than forking the Python-coupled pixelflux tree for the initial native backend.
-  This avoids shipping a CPython runtime. Video now negotiates CPU H.264 with
-  WebCodecs and JPEG fallback, but is not hardware/zero-copy performance parity. Do not present it as a
-  fully equivalent production replacement until remaining features are verified.
+  This avoids shipping a CPython runtime. Video uses platform hardware encoders
+  with OpenH264 and JPEG fallback. See [hardware encoding](hardware-encoding.md).
 - Native Rust means no Python runtime. Hyprland, libxkbcommon, wl-clipboard,
-  FFmpeg/PulseAudio-compatible audio services remain external dependencies.
+  and PulseAudio-compatible audio services remain external dependencies.
 - Ruling: own a private PipeWire/Pulse/WirePlumber graph after the private D-Bus
   starts. Ambient host Pulse authentication is not a production dependency.
   Disable hardware monitoring; all audio resources die with their owned process
@@ -145,5 +144,5 @@ Backend::stop(): signals its owned thread; never modifies global environment.
   uses private PATH adapters; host UWSM/environment import is not required.
 - Video writes no longer block the input receiver. Render acknowledgements
   bound video in flight; persistent H.264 encodes latest raw captures only on
-  demand, preserving reference-frame dependencies. FFmpeg AVI framing is parsed
-  with bounded lengths, not guessed from pipe read boundaries or idle timers.
+  demand, preserving reference-frame dependencies. The encoder returns
+  complete access units for transport.

@@ -38,10 +38,10 @@ And H.264 与用户选择的传输策略保持原有行为
 ID: SC-USES-BUNDLED-PHYSICAL-HARDWARE-ENCODERS
 Profile: draft
 Gate: required
-Given Windows 的 Intel QSV 或 macOS 的 VideoToolbox 可用，用户通过懒猫远程安装当前运行时
+Given 用户通过懒猫远程安装当前运行时，Windows、macOS 或 Linux 上有可用的原生硬件编码器
 When 用户连接桌面并使用自动编码
 Then 系统完成硬件能力探测后使用对应硬件编码，页面报告实际后端且能持续显示有效画面
-And 用户无需另外安装 FFmpeg，硬件不可用时保留软件回退且不把软件编码标为硬件
+And 用户无需安装独立编码工具，硬件不可用时可使用软件编码，页面准确标识软件回退
 
 # 场景 6：Mac Retina 采集保留实际像素
 ID: SC-CAPTURES-MAC-RETINA-BACKING-PIXELS

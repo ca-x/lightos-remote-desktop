@@ -302,34 +302,28 @@ for failure in recovery-flaps recovery-restart-failed; do
 done
 [[ ! -e $workspace/pwned && ! -e $workspace/native-pwned && ! -e $workspace/executed && ! -e $workspace/host-systemd ]]
 
-root=$workspace/hardware-root
+root=$workspace/payload-root
 base=$root/usr/local/lib/lightos-remote-desktop
 state=$root/var/lib/lightos-remote-desktop
 unit=$root/etc/systemd/system/lightos-remote-desktop.service
 mkdir -p "${unit%/*}"
 cp "$workspace/unit.original" "$unit"
-printf '#!/bin/sh\nexit 99\n' > "$workspace/lightos-codec-ffmpeg"
-chmod 0755 "$workspace/lightos-codec-ffmpeg"
+printf '#!/bin/sh\nexit 99\n' > "$workspace/legacy-addon"
+chmod 0755 "$workspace/legacy-addon"
 run
-with_worker=$(readlink "$base/current")
-cmp "$workspace/lightos-codec-ffmpeg" "$base/current/lightos-codec-ffmpeg"
-printf '\nchanged worker\n' >> "$workspace/lightos-codec-ffmpeg"
+binary_digest=$(sha256sum "$workspace/candidate"); binary_digest=${binary_digest%% *}
+[[ $(readlink "$base/current") == "releases/$binary_digest" ]]
+[[ ! -e $base/current/legacy-addon ]]
+pass 'release identity uses the binary digest and excludes unrelated executables'
+printf '\nchanged\n' >> "$workspace/legacy-addon"
 run
-[[ $(readlink "$base/current") != "$with_worker" ]]
-cmp "$workspace/lightos-codec-ffmpeg" "$base/current/lightos-codec-ffmpeg"
-pass 'optional sibling worker is staged and changes immutable bundle identity'
-rm "$workspace/lightos-codec-ffmpeg"
-run
-[[ ! -e $base/current/lightos-codec-ffmpeg ]]
-software=$(sha256sum "$workspace/candidate"); software=${software%% *}
-[[ $(readlink "$base/current") == "releases/$software" ]]
-pass 'software-only release keeps its original binary digest and no worker'
-printf '#!/bin/sh\nexit 99\n' > "$workspace/lightos-codec-ffmpeg"
-chmod 0600 "$workspace/lightos-codec-ffmpeg"
-reject run
-pass 'present but non-executable native worker is rejected before staging'
+[[ $(readlink "$base/current") == "releases/$binary_digest" ]]
+pass 'changing an unrelated executable leaves the current release unchanged'
 
-rm "$workspace/lightos-codec-ffmpeg"
+ln -s "$workspace/legacy-addon" "$workspace/lightos-cursor.so"
+reject run
+rm "$workspace/lightos-cursor.so"
+pass 'symlinked cursor adapter is rejected before staging'
 printf 'cursor adapter fixture\n' > "$workspace/lightos-cursor.so"
 run
 with_cursor=$(readlink "$base/current")
@@ -341,7 +335,7 @@ cmp "$workspace/lightos-cursor.so" "$base/current/lightos-cursor.so"
 pass 'cursor adapter is copied and participates in immutable release identity'
 rm "$workspace/lightos-cursor.so"
 run
-[[ $(readlink "$base/current") == "releases/$software" && ! -e $base/current/lightos-cursor.so ]]
-pass 'software-only rollback identity does not retain a cursor adapter'
+[[ $(readlink "$base/current") == "releases/$binary_digest" && ! -e $base/current/lightos-cursor.so ]]
+pass 'binary-only release does not retain a cursor adapter'
 
 printf 'PASS: %s installer behaviors (activation mocked); no host activation or binary execution.\n' "$count"

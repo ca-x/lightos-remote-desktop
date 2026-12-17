@@ -72,10 +72,6 @@ if ((snapshot_only)); then
         [[ ! -L $state/previous ]] || fail 'previous directory cannot be a symlink'
         staging=$(mktemp -d "$state/.previous.XXXXXXXX")
         install -m 0755 "$managed/lightos-remoted" "$staging/lightos-remoted"
-        if [[ -e $managed/lightos-codec-ffmpeg ]]; then
-            [[ -f $managed/lightos-codec-ffmpeg && ! -L $managed/lightos-codec-ffmpeg ]] || fail 'codec helper must be a regular file'
-            install -m 0755 "$managed/lightos-codec-ffmpeg" "$staging/lightos-codec-ffmpeg"
-        fi
         if [[ -e $managed/lightos-cursor.so ]]; then
             [[ -f $managed/lightos-cursor.so && ! -L $managed/lightos-cursor.so ]] || fail 'cursor adapter must be a regular file'
             install -m 0644 "$managed/lightos-cursor.so" "$staging/lightos-cursor.so"

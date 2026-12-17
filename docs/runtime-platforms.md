@@ -133,11 +133,10 @@ TurboJPEG implementations and real test-frame availability probes. Metadata
 states backend, hardware usage, availability/failure and dynamic-quality
 support, including a separately verified dynamic-bitrate flag. Software OpenH264
 supports runtime bitrate/FPS updates with native option readback and preserves
-its prediction chain; it does not claim a CRF-quality control. Optional native
-VA-API/NVENC/AMF/VideoToolbox adapters use a separate FFmpeg worker; see
-[hardware encoding](hardware-encoding.md) for ABI/runtime dependencies, real
-probe requirements and device-validation limits.
-Its native rate controller may skip a raw input before generating an access unit.
+its prediction chain. Its rate controller may skip a raw input before generating
+an access unit. The host includes native hardware adapters for VideoToolbox,
+Media Foundation, NVENC and VA-API. See [hardware encoding](hardware-encoding.md)
+for supported platforms, probes and fallback behavior.
 The capture frame retains its lazy shared JPEG cache. `web/src/video-codec.ts`
 probes browser WebCodecs decoding support; decoder cancellation/generation and
 rendering remain in the client. H.264 decoding runs in a dedicated worker when
@@ -160,12 +159,12 @@ excess delay using spaced fresh samples, cuts encoder budget before ordinary FPS
 cuts, and recovers with cooldowns. A sent-frame stall brakes FPS; an idle screen
 does not. Capture encoding is paced before encoding, including native skips.
 OpenH264 receives a real bitrate/FPS update without a forced encoder restart;
-optional hardware encoders explicitly reopen with an IDR on rate changes. JPEG
+hardware encoders can apply rate changes in place or restart with an IDR. JPEG
 uses the configured TurboJPEG quality. Quality first preserves the configured
 per-frame budget and reduces FPS, scaling H.264 total bitrate proportionally.
 This is a budget policy, not a lossless or fixed perceptual-quality guarantee.
 
-The toolbar has persistent encoding (Auto/H.264/JPEG) and scheduling
+The toolbar has persistent encoding (Auto/H.265/H.264/JPEG) and scheduling
 (Auto/Low latency/Smooth/Quality first) preferences. Auto is the default.
 A separate H.264 backend preference defaults to Auto. Validated hardware is
 tried before software H.264, and runtime or profile failure excludes that backend
@@ -193,9 +192,8 @@ decoder. No fixed frame-rate guarantee is made.
 
 macOS checks an existing display through CoreGraphics geometry/mode APIs, avoiding
 a synchronous ScreenCaptureKit content enumeration in every periodic capture
-check. The codec worker converts shared RGBA directly to NV12 using Accelerate
-vImage, with explicit limited-range BT.709 metadata. This still uses CPU memory;
-GPU-native capture-to-encode and a datagram transport remain future work.
+check. On compatible displays, VideoToolbox receives native ScreenCaptureKit
+pixel buffers. Other capture paths can supply CPU frames.
 The OpenH264 compatibility backend uses its upstream maximum 60 FPS codec
 clock; this does not cap hardware encoders or the configured capture rate.
 Clients send their encoding bounds before requesting H.264, so an oversized

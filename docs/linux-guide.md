@@ -73,7 +73,7 @@ systemctl status lightos-remote-desktop.service lightos-remote-desktop-session.s
 systemctl show lightos-remote-desktop.service -p ExecStart
 ```
 
-用浏览器登录，检查画面、输入与应用启动。确认传输服务使用 `/usr/lib/lightos-remoted/lightos-remoted`。若 `/etc/lightos/remote-desktop-native.env` 仍指向旧兼容库，请按 [AUR 兼容库说明](aur.md#compatibility-and-optional-encoding)更换路径，在保存工作并重启桌面会话后再次验证。
+用浏览器登录，检查画面、输入与应用启动。确认传输服务使用 `/usr/lib/lightos-remoted/lightos-remoted`。若 `/etc/lightos/remote-desktop-native.env` 仍指向旧兼容库，请按 [AUR 兼容库说明](aur.md#aquamarine-compatibility)更换路径，在保存工作并重启桌面会话后再次验证。
 
 **仅在验证通过、旧路径无引用且无需回退后**，才可选择清理旧的 Rust 程序和恢复记录。
 

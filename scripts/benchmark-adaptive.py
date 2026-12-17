@@ -2,7 +2,7 @@
 """Compare explicit binaries on a private desktop and a shaped TCP stream.
 
 Requires a built Rust test (cargo test --test adaptive_stream --no-run), local
-Hyprland/Omarchy, ffplay/ffmpeg and Aquamarine compatibility already installed.
+Hyprland/Omarchy, GStreamer (videotestsrc and waylandsink) and Aquamarine compatibility already installed.
 No sudo, host network changes, or production-session attachment. Results are
 synthetic packet ACKs, not browser render/input-to-photon measurements.
 """
@@ -121,7 +121,7 @@ def main():
     args = parser.parse_args()
     if args.cap_bytes <= 0:
         parser.error("--cap-bytes must be positive")
-    for executable in ["Hyprland", "cage", "ghostty", "ffplay", "ffmpeg", "cargo"]:
+    for executable in ["Hyprland", "cage", "ghostty", "gst-launch-1.0", "cargo"]:
         if not shutil.which(executable):
             raise RuntimeError(f"missing benchmark prerequisite: {executable}")
     binaries = [(label, Path(path).resolve()) for label, path in (v.split("=", 1) for v in args.binary)]
@@ -140,10 +140,15 @@ def main():
         try:
             wait_for(lambda: (runtime / "session.json").is_file(), owner)
             descriptor = json.loads((runtime / "session.json").read_text())
-            movie_env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": descriptor["socket"], "SDL_VIDEODRIVER": "wayland", "SDL_AUDIODRIVER": "dummy"}
+            movie_env = {**os.environ, "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": descriptor["socket"]}
             movie_env.pop("DISPLAY", None)
-            movie_log = (args.output_dir / "movie.log").open("w")
-            movie = subprocess.Popen(["ffplay", "-loglevel", "error", "-an", "-fs", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30"], env=movie_env, stdout=movie_log, stderr=movie_log)
+            with (args.output_dir / "movie.log").open("w") as movie_log:
+                movie = subprocess.Popen([
+                    "gst-launch-1.0", "-q", "videotestsrc", "is-live=true",
+                    "pattern=zone-plate", "kx2=35", "ky2=35", "kt=5",
+                    "!", "video/x-raw,width=1280,height=720,framerate=30/1",
+                    "!", "waylandsink", "fullscreen=true",
+                ], env=movie_env, stdout=movie_log, stderr=movie_log)
             time.sleep(2)
             if movie.poll() is not None:
                 raise RuntimeError("moving workload did not start; inspect movie.log")

@@ -73,7 +73,7 @@ systemctl status lightos-remote-desktop.service lightos-remote-desktop-session.s
 systemctl show lightos-remote-desktop.service -p ExecStart
 ```
 
-Sign in through a browser and check video, input and application startup. Confirm the transport runs `/usr/lib/lightos-remoted/lightos-remoted`. If `/etc/lightos/remote-desktop-native.env` still references the old compatibility library, follow the [AUR compatibility instructions](aur.md#compatibility-and-optional-encoding), save work, restart the desktop session and verify it again.
+Sign in through a browser and check video, input and application startup. Confirm the transport runs `/usr/lib/lightos-remoted/lightos-remoted`. If `/etc/lightos/remote-desktop-native.env` still references the old compatibility library, follow the [AUR compatibility instructions](aur.md#aquamarine-compatibility), save work, restart the desktop session and verify it again.
 
 **Optional cleanup** is safe only after verification, once you have removed all references to the old Rust deployment and no longer need rollback.
 

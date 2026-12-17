@@ -103,17 +103,19 @@ done
 fixture fresh2
 bootstrap
 check test "$(cat "$root/etc/lightos/remote-desktop.env")" != "$password"
-# New-layout upgrades snapshot old binary/helper and restart transport only.
+# Upgrades snapshot the managed payload and restart the transport only.
 fixture upgrade
 bootstrap
-printf 'validated helper' > "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
-chmod +x "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
+printf 'cursor adapter' > "$root/usr/lib/lightos-remoted/lightos-cursor.so"
+printf 'unmanaged' > "$root/usr/lib/lightos-remoted/legacy-addon"
 bootstrap --snapshot
 check cmp "$root/usr/lib/lightos-remoted/lightos-remoted" "$root/var/lib/lightos-remoted-package/previous/lightos-remoted"
+check cmp "$root/usr/lib/lightos-remoted/lightos-cursor.so" "$root/var/lib/lightos-remoted-package/previous/lightos-cursor.so"
+check test ! -e "$root/var/lib/lightos-remoted-package/previous/legacy-addon"
 printf '\n# upgraded\n' >> "$root/usr/lib/lightos-remoted/lightos-remoted"
 bootstrap
 check test "$(grep -c 'systemctl restart lightos-remote-desktop.service' "$root/events")" = 2
-check test "$(cat "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg")" = 'validated helper'
+check test "$(cat "$root/usr/lib/lightos-remoted/legacy-addon")" = 'unmanaged'
 # Failure propagates and selects the previous payload without changing owner.
 touch "$root/fail-probe"
 if bootstrap; then echo 'Probe failure swallowed' >&2; exit 1; fi
@@ -263,39 +265,34 @@ check cmp "$root/candidate-a" "$root/var/lib/lightos-remoted-install/latest/bina
 rm "$root/fail-doctor"
 bash "$repository/scripts/service-install.sh" --rollback --test-root "$root" > "$root/install-output" 2>&1
 check cmp "$root/candidate-a" "$root/usr/lib/lightos-remoted/lightos-remoted"
-# Rerunning the installed standalone CLI must preserve a sibling helper in place.
-fixture same-helper
+# Rerunning the installed CLI must preserve its cursor adapter in place.
+fixture same-cursor
 rm -f "$root/usr/lib/lightos-remoted/lightos-remoted" "$root/usr/lib/systemd/system/"*.service
 printf '#!/bin/sh\nexit 0\n# candidate A\n' > "$root/candidate"
-printf '#!/bin/sh\nexit 0\n# existing helper\n' > "$root/lightos-codec-ffmpeg"
-chmod +x "$root/candidate" "$root/lightos-codec-ffmpeg"
+printf 'cursor adapter\n' > "$root/lightos-cursor.so"
+chmod +x "$root/candidate"
 install_standalone
 bash "$repository/scripts/service-install.sh" --binary "$root/usr/lib/lightos-remoted/lightos-remoted" --stage-only --test-root "$root" > "$root/install-output" 2>&1
-check cmp "$root/lightos-codec-ffmpeg" "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
-check test -x "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
-# Restoring a known-good helper-less release must remove a rejected candidate's helper.
-fixture rejected-helper
+check cmp "$root/lightos-cursor.so" "$root/usr/lib/lightos-remoted/lightos-cursor.so"
+check test "$(stat -c %a "$root/usr/lib/lightos-remoted/lightos-cursor.so")" = 644
+# Rolling back to a known-good release must remove a rejected cursor adapter.
+fixture rejected-cursor
 rm -f "$root/usr/lib/lightos-remoted/lightos-remoted" "$root/usr/lib/systemd/system/"*.service
 printf '#!/bin/sh\nexit 0\n# candidate A\n' > "$root/candidate"
 chmod +x "$root/candidate"
 install_standalone
 cp "$root/candidate" "$root/candidate-a"
 printf '# candidate B\n' >> "$root/candidate"
-printf '#!/bin/sh\nexit 0\n# rejected B helper\n' > "$root/lightos-codec-ffmpeg"
-chmod +x "$root/lightos-codec-ffmpeg"
 printf 'rejected cursor adapter\n' > "$root/lightos-cursor.so"
 touch "$root/fail-doctor"
-if install_standalone; then echo 'Rejected helper candidate B unexpectedly activated' >&2; exit 1; fi
-check test -x "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
+if install_standalone; then echo 'Rejected candidate B unexpectedly activated' >&2; exit 1; fi
 check test -f "$root/usr/lib/lightos-remoted/lightos-cursor.so"
-rm "$root/lightos-codec-ffmpeg" "$root/lightos-cursor.so"
+rm "$root/lightos-cursor.so"
 printf '# candidate C\n' >> "$root/candidate"
-if install_standalone; then echo 'Rejected helper candidate C unexpectedly activated' >&2; exit 1; fi
-check test ! -e "$root/var/lib/lightos-remoted-install/latest/helper"
+if install_standalone; then echo 'Rejected candidate C unexpectedly activated' >&2; exit 1; fi
 check test ! -e "$root/var/lib/lightos-remoted-install/latest/cursor"
 bash "$repository/scripts/service-install.sh" --rollback --stage-only --test-root "$root" > "$root/install-output" 2>&1
 check cmp "$root/candidate-a" "$root/usr/lib/lightos-remoted/lightos-remoted"
-check test ! -e "$root/usr/lib/lightos-remoted/lightos-codec-ffmpeg"
 check test ! -e "$root/usr/lib/lightos-remoted/lightos-cursor.so"
 # v0.1.11's exact paired local fix is redundant with the new exported units.
 short_pair() {

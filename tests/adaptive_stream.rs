@@ -1,11 +1,12 @@
 #![cfg(target_os = "linux")]
 //! Explicit synthetic link test. It ACKs complete packets, not browser render.
+mod h264;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::Write,
     time::{Duration, Instant},
 };
 use tokio_tungstenite::{
@@ -124,7 +125,7 @@ async fn adaptive_stream_over_a_shaped_link() {
                             frames_per_second[(t as usize).min(35)] += 1;
                             bytes[phase(t)] += packet.len() as u64;
                             keyframes += u32::from(packet[1]==1);
-                            access_units.extend_from_slice(&packet[10..]);
+                            access_units.push(packet.slice(10..));
                         } else if h264 && packet.first()==Some(&1) { panic!("unexpected JPEG fallback"); }
                         if let Some(id)=frame_id.take() {
                             socket.send(Message::Text(json!({"type":"frame_ack","id":id}).to_string().into())).await.unwrap();
@@ -155,19 +156,7 @@ async fn adaptive_stream_over_a_shaped_link() {
         "{result_path}: {}",
         json!({"closed":closed,"phases":result["phases"]})
     );
-    let mut stream = tempfile::NamedTempFile::new().unwrap();
-    stream.write_all(&access_units).unwrap();
-    assert!(platform_detect::find_executable(std::path::Path::new("ffmpeg")).is_some());
-    assert!(
-        std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-xerror", "-f", "h264", "-i"])
-            .arg(stream.path())
-            .args(["-f", "null", "-"])
-            .status()
-            .unwrap()
-            .success(),
-        "continuous stream must decode"
-    );
+    h264::assert_decodable(&access_units);
     assert!(!closed, "transport closed during a transient impairment");
     assert!(frames[4] >= 20, "stream did not recover");
     let _ = socket.close(None).await;

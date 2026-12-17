@@ -7,31 +7,10 @@ yay -S lightos-remoted-bin
 yay -Syu
 ```
 
-For optional hardware H.264 encoding, install the separate binary package:
-
-```sh
-yay -S lightos-codec-ffmpeg-bin
-```
-
-`lightos-remoted-bin` lists this as an optional dependency and works without it.
-The helper supplies FFmpeg-backed GPU encoders; it does not replace the service
-or desktop owner. It is built from the same upstream release tag against Arch's
-FFmpeg headers and libraries in Arch Linux CI. AUR downloads that dedicated
-Arch archive; the Ubuntu worker archive is never used on Arch. There is no local
-Rust or C++ compilation. Packaging verifies its checksum, source/ABI manifest,
-ELF dependencies and notices. Fixed FFmpeg SONAME dependencies prevent installing
-a worker against incompatible libraries. A new Arch worker package is required
-when those ABIs change.
-
-The service discovers `/usr/lib/lightos-remoted/lightos-codec-ffmpeg` beside its
-own executable. Installing, upgrading or removing the helper refreshes only an
-already-active transport with the canonical managed executable and unit. The
-hook skips stopped services, legacy/custom base units and recovery instances;
-it never starts or restarts the desktop owner. Existing GUI applications remain
-running, though browser connections reconnect. This refresh clears cached
-encoder probes. Drivers and service-user GPU access still determine whether
-hardware encoding works. Missing or unusable hardware falls back to built-in
-software H.264, then JPEG as needed.
+The desktop package includes native VA-API and NVIDIA encoder support.
+The service account needs access to the device and its driver. When hardware
+encoding is unavailable, the host can use OpenH264 and then JPEG.
+See [hardware configuration](hardware-encoding.md#dedicated-and-hybrid-gpu-selection).
 
 On a fresh system, installation creates the nonroot `lightos-remoted` account,
 generates a private random password, checks the candidate, and enables/starts
@@ -77,7 +56,7 @@ both services and refuses to overwrite package-owned files.
 For a fresh, isolated image root, explicitly defer package activation:
 
 ```sh
-LIGHTOS_REMOTED_PACKAGE_STAGE_ONLY=1 pacman -U ./lightos-remoted-bin-*.pkg.tar.zst ./lightos-codec-ffmpeg-bin-*.pkg.tar.zst
+LIGHTOS_REMOTED_PACKAGE_STAGE_ONLY=1 pacman -U ./lightos-remoted-bin-*.pkg.tar.zst
 ```
 
 The package hooks call the binary's read-only
@@ -86,8 +65,8 @@ installed executable and that both packaged units match its embedded definitions
 It uses O_PATH to reject non-regular inodes before any data open, then reads
 the pinned regular inode through Linux procfs; procfs is required for staging.
 It does not create an account, credentials, recovery state or a service enablement,
-and never invokes systemctl or starts a desktop. The optional codec hook also
-skips transport refresh. Unset/`0` keeps normal activation; invalid values fail.
+and never invokes systemctl or starts a desktop. Unset or `0` keeps
+normal activation. Invalid values fail.
 This is explicit, not inferred from the presence of a container or systemd.
 
 Use this only while assembling an offline image, not as a persistent image
@@ -103,8 +82,8 @@ lightos-remoted install-service --package-managed
 
 Normal activation creates fresh private authentication or preserves existing
 values. The two canonical service names and configuration paths are unchanged.
-Staging does not select Niri, establish a VT/logind session, validate FFmpeg ABI
-compatibility or prove capture/input. Without an explicit supported attachment,
+Staging does not select Niri, establish a VT/logind session, or prove
+capture, input or hardware encoding. Without an explicit supported attachment,
 activation still selects the existing Cage/Hyprland virtual owner.
 
 ## Normal upgrades
@@ -117,8 +96,7 @@ and canonical auth file remain unchanged because LightOS platform setup scripts
 depend on them; no service aliases are installed.
 
 Before replacing a previous new-layout package, the upgrade hook snapshots its
-binary and any locally installed sibling codec helper. Persistent digest markers
-allow only a successfully activated payload to replace this recovery copy;
+binary. Persistent digest markers allow only a successfully activated payload to replace this recovery copy;
 a candidate rejected by the doctor or later activation gates cannot displace it.
 If activation fails, the hook reports failure and attempts to restart the previous
 transport through a runtime systemd override. It does not overwrite package-owned files or restart
@@ -186,7 +164,7 @@ shell preferences and private library settings are retained; review old absolute
 paths before deliberately deleting their targets. Do not delete the platform's
 Python payload or setup scripts as part of removing the old Rust deployment.
 
-## Compatibility and optional encoding
+## Aquamarine compatibility
 
 The main application is precompiled; `makepkg` builds a small private Aquamarine
 0.15.1 compatibility library as the build user. The source is pinned to commit
@@ -211,58 +189,31 @@ generic minimal desktop under the dedicated account. When an existing
 configured account is retained, its own home and shell preferences are used;
 configuration is not copied between accounts.
 
-The core works without the optional `lightos-codec-ffmpeg-bin` package. Its helper is
-owned by that package; the main package owns the service binary and units.
-A separately validated Arch-compatible helper may also be installed locally at
-`/usr/lib/lightos-remoted/lightos-codec-ffmpeg`, but move that unmanaged file aside
-before installing the helper package to avoid a pacman file conflict. Old legacy
-helpers stay in their old deployment rather than crossing incompatible layouts.
-
 ## Release automation
 
-`.github/workflows/aur.yml` accepts only an explicit workflow dispatch with a
-`vX.Y.Z` tag. It rejects draft/prerelease/malformed/downgrade inputs,
-requires successful tag CI, checks the exact six release assets and core checksum,
-and verifies both ELF payloads, the worker ABI manifest and licenses. Tag CI
-explicitly dispatches the Arch worker workflow after publishing release assets,
-since events created by GitHub's own token do not trigger another workflow.
-The Arch worker job then dispatches AUR once the dedicated worker assets are
-available for a stable release. This CI → Arch CI → AUR order ensures that the
-Arch assets exist before AUR validation starts.
+The upstream tag workflow dispatches `aur.yml` after publishing a stable release.
+The AUR workflow publishes only `lightos-remoted-bin`. It requires a published
+stable `vX.Y.Z` release and successful CI for the exact tag and commit. It checks
+the Linux x64, Windows x64 and two macOS archives and their SHA-256 files,
+then validates the Linux executable before publishing.
 
-Draft releases wait until publication. After manually publishing a draft,
-dispatch the Arch worker workflow; if all six assets are already present,
-dispatch AUR directly. Use the same AUR dispatch to retry publication:
+To retry publication after the release and its assets are available, use
+the matching release tag.
 
 ```sh
-gh workflow run aur.yml --ref main -f version=v0.1.11
+gh workflow run aur.yml --ref main -f version=v0.1.2
 ```
 
-One shared guard checks both AUR versions before either deployment. The helper
-publishes first; the main package waits for success or an already-current helper.
-Retries skip each package independently when its version and pkgrel are current.
-Same-version dispatches retain each tracked pkgrel; a newer upstream version
-starts at pkgrel 1. `force=true` republishes identical metadata and never permits
-a version or pkgrel downgrade.
+A new version starts at pkgrel 1. A same-version dispatch retains the tracked
+pkgrel and skips an up-to-date package unless `force=true`. A version or
+pkgrel downgrade is rejected.
 
-Both deployments use the organization's existing `AUR_USERNAME`, `AUR_EMAIL` and
-`AUR_SSH_PRIVATE_KEY` secrets through the pinned action. GitHub keeps `SKIP`
-source checksums and no `.SRCINFO`; deployment generates real checksums and
-`.SRCINFO`. The exact package allowlists are:
-
-| Package | Published files |
-| --- | --- |
-| `lightos-remoted-bin` | `PKGBUILD`, `.SRCINFO`, `lightos-remoted-bin.install`, `aquamarine-wayland.patch` |
-| `lightos-codec-ffmpeg-bin` | `PKGBUILD`, `.SRCINFO`, `lightos-codec-ffmpeg-bin.install`, `validate-arch-codec.py` |
-
-Arch CI's `scripts/codec-worker-notices.py` collector retains the locked runtime
-dependency notices, including
-FFmpeg's Rust bindings, static OpenH264 and TurboJPEG native code and wrappers.
-System FFmpeg libraries and GPU drivers remain system dependencies. Unit
-definitions and installer scripts come from the release executable rather than
-independent AUR assets. The package installs the bundled Chinese and English
-READMEs alongside the bundled docs. No generated metadata or downloads are
-committed back to GitHub.
+The pinned deployment action uses `AUR_USERNAME`, `AUR_EMAIL` and
+`AUR_SSH_PRIVATE_KEY`. It generates source checksums and `.SRCINFO` and
+publishes only `PKGBUILD`, `.SRCINFO`, `lightos-remoted-bin.install` and
+`aquamarine-wayland.patch`. The package installs the release executable,
+unit definitions exported by that executable, license notices, both READMEs
+and the bundled documentation.
 
 Validation must distinguish mocked service activation from a real fresh-machine
 installation. The installer fixtures exercise initialization, preservation,

@@ -41,10 +41,9 @@ and wrapper notices, without claiming Cisco binary patent coverage or providing
 a patent/legal clearance guarantee. Distributors must assess their own obligations.
 Native audio uses libpulse-binding (MIT/Apache-2.0) and dynamically linked
 libpulse; system libpulse and its transitive dependencies retain their licenses.
-FFmpeg is not a core runtime dependency. The optional `lightos-codec-ffmpeg`
-hardware encoder worker links the matching system FFmpeg libraries; its separate
-archive preserves the binding and runtime notices described in
-[hardware-encoding.md](hardware-encoding.md).
+[Native hardware encoding](hardware-encoding.md) uses the GPU drivers installed
+on the host. Windows runtime notices include the NVIDIA Video Codec SDK header
+notice collected by `scripts/runtime-notices.py`.
 
 Native Opus uses the `opus` 0.4.0 wrapper (MIT/Apache-2.0) and `opusic-sys` 0.7.5
 (BSD-3-Clause), with its bundled libopus source statically built. CI includes the

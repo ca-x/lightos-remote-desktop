@@ -20,9 +20,7 @@ fn wire_rejects_incompatible_truncated_trailing_and_oversized_data() {
 }
 #[tokio::test]
 async fn missing_worker_never_advertises_hardware() {
-    let worker = HardwareEncoders::at(std::path::PathBuf::from(
-        "/does-not-exist/lightos-codec-ffmpeg",
-    ));
+    let worker = HardwareEncoders::at(std::path::PathBuf::from("/does-not-exist/lightos-remoted"));
     let caps = worker.probe().await;
     assert_eq!(caps.len(), EncoderBackend::HARDWARE.len());
     assert!(caps.iter().all(|c| !c.available && c.reason.is_some()));

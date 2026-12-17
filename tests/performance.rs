@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+mod h264;
+
 use std::time::{Duration, Instant};
 
 #[tokio::test]
@@ -82,7 +84,7 @@ async fn video_throughput_with_delayed_render_ack() {
                     count += 1;
                     if bytes[0] == 3 {
                         keyframes += usize::from(bytes[1] != 0);
-                        h264_packets.extend_from_slice(&bytes[10..]);
+                        h264_packets.push(bytes.slice(10..));
                     }
                     if let Some(id) = frame_id.take() { pending.push_back((tokio::time::Instant::now() + delay, id)); }
                 }
@@ -94,24 +96,13 @@ async fn video_throughput_with_delayed_render_ack() {
     let fps = count as f64 / started.elapsed().as_secs_f64();
     println!(
         "render ACK delay={delay:?}: frames={count}, fps={fps:.2}, keyframes={keyframes}, h264_bytes={}",
-        h264_packets.len()
+        h264_packets.iter().map(bytes::Bytes::len).sum::<usize>()
     );
     if use_h264 {
         assert!(!h264_packets.is_empty(), "H.264 silently fell back to JPEG");
     }
     if !h264_packets.is_empty() {
-        use std::io::Write;
-        let mut stream = tempfile::NamedTempFile::new().unwrap();
-        stream.write_all(&h264_packets).unwrap();
-        assert!(
-            std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-xerror", "-f", "h264", "-i"])
-                .arg(stream.path())
-                .args(["-f", "null", "-"])
-                .status()
-                .unwrap()
-                .success()
-        );
+        h264::assert_decodable(&h264_packets);
     }
     assert!(
         fps >= 15.0,
@@ -274,7 +265,7 @@ fn jpeg_encoder_benchmark() {
 }
 
 #[tokio::test]
-#[ignore = "requires representative desktop JPEG and ffmpeg as test decoder; compares simulated small desktop updates"]
+#[ignore = "requires representative desktop JPEG; compares simulated small desktop updates"]
 async fn desktop_video_codec_bandwidth_comparison() {
     use lightos_remote_desktop::video::H264Encoder;
     let path = std::env::var("LIGHTOS_REMOTE_DESKTOP_BENCHMARK_IMAGE").unwrap();
@@ -293,7 +284,9 @@ async fn desktop_video_codec_bandwidth_comparison() {
                 rgba.put_pixel(column, row, image::Rgba([index * 8, 150, 60, 255]));
             }
         }
-        stream.extend(h264.encode(rgba.as_raw()).await.unwrap().data);
+        stream.push(bytes::Bytes::from(
+            h264.encode(rgba.as_raw()).await.unwrap().data,
+        ));
         jpeg_bytes += jpeg
             .compress_to_vec(turbojpeg::Image {
                 pixels: rgba.as_raw().as_slice(),
@@ -305,40 +298,10 @@ async fn desktop_video_codec_bandwidth_comparison() {
             .unwrap()
             .len();
     }
+    let h264_bytes = stream.iter().map(bytes::Bytes::len).sum::<usize>();
     println!(
-        "30 simulated desktop updates: JPEG={jpeg_bytes} bytes, H.264={} bytes, ratio={:.2}",
-        stream.len(),
-        jpeg_bytes as f64 / stream.len() as f64
+        "30 simulated desktop updates: JPEG={jpeg_bytes} bytes, H.264={h264_bytes} bytes, ratio={:.2}",
+        jpeg_bytes as f64 / h264_bytes as f64
     );
-    let mut decoder = std::process::Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "h264",
-            "-i",
-            "pipe:0",
-            "-f",
-            "null",
-            "-",
-            "-progress",
-            "pipe:1",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::Write;
-        decoder.stdin.take().unwrap().write_all(&stream).unwrap();
-    }
-    let decoded = decoder.wait_with_output().unwrap();
-    assert!(
-        decoded.status.success(),
-        "{}",
-        String::from_utf8_lossy(&decoded.stderr)
-    );
-    assert!(String::from_utf8_lossy(&decoded.stdout).contains("frame=30"));
+    h264::assert_decodable(&stream);
 }

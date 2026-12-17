@@ -161,34 +161,19 @@ else
     [[ -f $template ]] || fail 'missing systemd override template'
     binary_digest=$(sha256sum -- "$binary"); binary_digest=${binary_digest%% *}
     digest=$binary_digest
-    worker=${binary%/*}/lightos-codec-ffmpeg
-    worker_digest=
-    if exists "$worker"; then
-        [[ -f $worker && -x $worker && ! -L $worker ]] || fail 'optional codec worker must be a regular executable'
-        worker_digest=$(sha256sum -- "$worker"); worker_digest=${worker_digest%% *}
-        digest=$(printf 'codec-worker-v1\n%s\n%s\n' "$binary_digest" "$worker_digest" | sha256sum); digest=${digest%% *}
-    fi
-    release=$base/releases/$digest
     cursor_adapter=${binary%/*}/lightos-cursor.so
     cursor_digest=
     if exists "$cursor_adapter"; then
         [[ -f $cursor_adapter && -s $cursor_adapter && ! -L $cursor_adapter ]] || fail 'optional cursor adapter must be a regular file'
         cursor_digest=$(sha256sum -- "$cursor_adapter"); cursor_digest=${cursor_digest%% *}
-        digest=$(printf 'cursor-adapter-v1\n%s\n%s\n' "$digest" "$cursor_digest" | sha256sum); digest=${digest%% *}
-        release=$base/releases/$digest
+        digest=$(printf 'cursor-adapter-v1\n%s\n%s\n' "$binary_digest" "$cursor_digest" | sha256sum); digest=${digest%% *}
     fi
+    release=$base/releases/$digest
     [[ ! -L $release ]] || fail 'release directory must not be a symlink'
     if exists "$release"; then
         [[ -f $release/lightos-remote-desktop && ! -L $release/lightos-remote-desktop ]] || fail 'invalid existing release'
         actual=$(sha256sum -- "$release/lightos-remote-desktop"); actual=${actual%% *}
         [[ $actual == "$binary_digest" ]] || fail 'existing release checksum mismatch'
-        if [[ -n $worker_digest ]]; then
-            [[ -f $release/lightos-codec-ffmpeg && ! -L $release/lightos-codec-ffmpeg ]] || fail 'existing release codec worker missing'
-            actual=$(sha256sum -- "$release/lightos-codec-ffmpeg"); actual=${actual%% *}
-            [[ $actual == "$worker_digest" ]] || fail 'existing release codec worker checksum mismatch'
-        else
-            ! exists "$release/lightos-codec-ffmpeg" || fail 'unexpected worker in software-only release'
-        fi
         if [[ -n $cursor_digest ]]; then
             [[ -f $release/lightos-cursor.so && ! -L $release/lightos-cursor.so ]] || fail 'existing release cursor adapter missing'
             actual=$(sha256sum -- "$release/lightos-cursor.so"); actual=${actual%% *}
@@ -242,11 +227,6 @@ if [[ ! -d $release ]]; then
     install -m 0755 -- "$binary" "$staging/lightos-remote-desktop"
     actual=$(sha256sum -- "$staging/lightos-remote-desktop"); actual=${actual%% *}
     [[ $actual == "$binary_digest" ]] || fail 'binary changed while copying'
-    if [[ -n $worker_digest ]]; then
-        install -m 0755 -- "$worker" "$staging/lightos-codec-ffmpeg"
-        actual=$(sha256sum -- "$staging/lightos-codec-ffmpeg"); actual=${actual%% *}
-        [[ $actual == "$worker_digest" ]] || fail 'codec worker changed while copying'
-    fi
     if [[ -n $cursor_digest ]]; then
         install -m 0644 -- "$cursor_adapter" "$staging/lightos-cursor.so"
         actual=$(sha256sum -- "$staging/lightos-cursor.so"); actual=${actual%% *}

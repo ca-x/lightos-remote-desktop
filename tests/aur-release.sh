@@ -4,12 +4,9 @@ set -Eeuo pipefail
 repository=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
-mkdir -p "$temporary/bin" "$temporary/lightos-remoted-bin" "$temporary/lightos-codec-ffmpeg-bin"
-cp "$repository/lightos-remoted-bin/PKGBUILD" "$temporary/lightos-remoted-bin/"
-cp "$repository/lightos-codec-ffmpeg-bin/PKGBUILD" "$temporary/lightos-codec-ffmpeg-bin/"
-cp "$repository/lightos-codec-ffmpeg-bin/validate-arch-codec.py" "$temporary/lightos-codec-ffmpeg-bin/"
+mkdir -p "$temporary/bin" "$temporary/lightos-remoted-bin"
 export AUR_RELEASE_FIXTURE=$temporary
-export GH_REPO=ca-x/lightos-remote-desktop RELEASE_TAG=v0.1.11 GITHUB_OUTPUT=$temporary/output FORCE_RELEASE=false
+export GH_REPO=ca-x/lightos-remote-desktop RELEASE_TAG=v0.1.26 GITHUB_OUTPUT=$temporary/output FORCE_RELEASE=false
 cat > "$temporary/bin/gh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -23,65 +20,61 @@ api)
     *) exit 2 ;;
     esac ;;
 release)
-    destination=
-    while (($#)); do
-        if [[ $1 == --dir ]]; then destination=$2; break; fi
-        shift
-    done
-    cp "$AUR_RELEASE_FIXTURE/"*.tar.gz* "$destination/" ;;
+    [[ $2 == download && $6 == --pattern && $7 == 'lightos-remoted-*' && $8 == --dir ]]
+    cp "$AUR_RELEASE_FIXTURE"/lightos-remoted-*.* "$9/" ;;
 *) exit 3 ;;
 esac
 MOCK
-cat > "$temporary/bin/readelf" <<'MOCK'
-#!/usr/bin/env bash
-if [[ $1 == -d && $2 == *lightos-codec-ffmpeg-linux-x86_64-archlinux/lightos-codec-ffmpeg ]]; then
-    for name in libavcodec.so.63 libavformat.so.63 libavutil.so.61 libswscale.so.10; do
-        printf ' 0x0000000000000001 (NEEDED) Shared library: [%s]\n' "$name"
-    done
-else
-    exec /usr/bin/readelf "$@"
-fi
-MOCK
 cat > "$temporary/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
+[[ ${!#} == 'https://aur.archlinux.org/rpc/v5/info?arg[]=lightos-remoted-bin' ]] || exit 2
 cat "$AUR_RELEASE_FIXTURE/aur.json"
 MOCK
-printf '#!/bin/sh\nexit 0\n' > "$temporary/bin/sleep"
+# Tests do not wait for a failing workflow to change state.
+printf '#!/bin/sh\nexit 1\n' > "$temporary/bin/sleep"
+if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    # The real readelf inspects /usr/bin/true on the x86_64 Linux CI runner.
+    cat > "$temporary/bin/readelf" <<'MOCK'
+#!/usr/bin/env bash
+[[ -s $2 ]] || exit 2
+case $1 in
+    -h) echo 'Advanced Micro Devices X86-64' ;;
+    -d) echo 'Dynamic section' ;;
+    *) exit 2 ;;
+esac
+MOCK
+fi
 chmod +x "$temporary/bin/"*
 export PATH=$temporary/bin:$PATH
-# Reuse /bin/true only to provide a real x86_64 ELF for the nonexecuting inspection.
-mkdir -p "$temporary/archive/lightos-remoted-linux-x86_64"
-cp /bin/true "$temporary/archive/lightos-remoted-linux-x86_64/lightos-remoted"
-printf 'fixture license\n' > "$temporary/archive/lightos-remoted-linux-x86_64/LICENSE"
-tar -C "$temporary/archive" -czf "$temporary/lightos-remoted-linux-x86_64.tar.gz" lightos-remoted-linux-x86_64
-(cd "$temporary" && sha256sum lightos-remoted-linux-x86_64.tar.gz > lightos-remoted-linux-x86_64.tar.gz.sha256)
+export COPYFILE_DISABLE=1
+bundle=lightos-remoted-linux-x86_64
+mkdir -p "$temporary/archive/$bundle"
+cp /usr/bin/true "$temporary/archive/$bundle/lightos-remoted"
+printf 'fixture license\n' > "$temporary/archive/$bundle/LICENSE"
+repack() { tar -C "$temporary/archive" -czf "$temporary/$bundle.tar.gz" "$bundle"; }
+repack
 reset() {
-    arch=lightos-codec-ffmpeg-linux-x86_64-archlinux
-    mkdir -p "$temporary/archive/$arch/licenses"
-    cp /bin/true "$temporary/archive/$arch/lightos-codec-ffmpeg"
-    for file in LICENSE README.md dependencies.txt ffmpeg-abi.txt licenses/dependencies.txt licenses/ffmpeg-runtime.txt; do
-        printf 'Arch fixture\n' > "$temporary/archive/$arch/$file"
-    done
-    printf '{"platform":"archlinux-x86_64","source_commit":"0000000000000000000000000000000000000001","needed":["libavcodec.so.63","libavformat.so.63","libavutil.so.61","libswscale.so.10"],"ffmpeg_sonames":["libavcodec.so.63","libavformat.so.63","libavutil.so.61","libswscale.so.10"]}\n' > "$temporary/archive/$arch/abi.json"
-    tar -C "$temporary/archive" -czf "$temporary/$arch.tar.gz" "$arch"
-    (cd "$temporary" && sha256sum "$arch.tar.gz" > "$arch.tar.gz.sha256" && sha256sum lightos-remoted-linux-x86_64.tar.gz > lightos-remoted-linux-x86_64.tar.gz.sha256)
-    cp "$repository/lightos-remoted-bin/PKGBUILD" "$temporary/lightos-remoted-bin/"
-    cp "$repository/lightos-codec-ffmpeg-bin/PKGBUILD" "$temporary/lightos-codec-ffmpeg-bin/"
-    # API fixtures use a fixed historical release, independent of the tracked version.
-    sed -i 's/^pkgver=.*/pkgver=0.1.11/; s/^pkgrel=.*/pkgrel=1/' "$temporary/lightos-remoted-bin/PKGBUILD" "$temporary/lightos-codec-ffmpeg-bin/PKGBUILD"
+    # Keep fixture versions independent of the tracked release.
+    sed 's/^pkgver=.*/pkgver=0.1.26/; s/^pkgrel=.*/pkgrel=1/' "$repository/lightos-remoted-bin/PKGBUILD" > "$temporary/lightos-remoted-bin/PKGBUILD"
     python3 - <<'PY'
-import json, os
+import hashlib, json, os
 from pathlib import Path
 p = Path(os.environ['AUR_RELEASE_FIXTURE'])
-base = 'lightos-remoted-linux-x86_64.tar.gz'
-worker = 'lightos-codec-ffmpeg-linux-x86_64-ubuntu-24.04.tar.gz'
-arch = 'lightos-codec-ffmpeg-linux-x86_64-archlinux.tar.gz'
-(p/'release.json').write_text(json.dumps(dict(tag_name='v0.1.11', draft=False, prerelease=False, published_at='2026-10-23', assets=[dict(name=n, state='uploaded', size=123) for n in (base,base+'.sha256',worker,worker+'.sha256',arch,arch+'.sha256')])))
-(p/'runs.json').write_text(json.dumps(dict(workflow_runs=[dict(head_branch='v0.1.11',head_sha=f'{1:040}',status='completed',conclusion='success',run_number=100)])))
+assets = []
+for name in ('lightos-remoted-linux-x86_64.tar.gz', 'lightos-remoted-windows-x86_64.zip',
+             'lightos-remoted-macos-aarch64.tar.gz', 'lightos-remoted-macos-x86_64.tar.gz'):
+    if not (p / name).exists():
+        (p / name).write_text(name)
+    digest = hashlib.sha256((p / name).read_bytes()).hexdigest()
+    (p / (name + '.sha256')).write_text(f'{digest}  {name}\n')
+    assets.extend(dict(name=file, state='uploaded', size=(p / file).stat().st_size)
+                  for file in (name, name + '.sha256'))
+(p/'release.json').write_text(json.dumps(dict(tag_name='v0.1.26', draft=False, prerelease=False, published_at='2026-12-17', assets=assets)))
+(p/'runs.json').write_text(json.dumps(dict(workflow_runs=[dict(head_branch='v0.1.26',head_sha=f'{1:040}',status='completed',conclusion='success',run_number=100)])))
 (p/'aur.json').write_text(json.dumps(dict(type='multiinfo',resultcount=0,results=[])))
 (p/'output').write_text('')
 PY
-    RELEASE_TAG=v0.1.11
+    RELEASE_TAG=v0.1.26
     GH_REPO=ca-x/lightos-remote-desktop
     FORCE_RELEASE=false
 }
@@ -96,7 +89,10 @@ p.write_text(json.dumps(r))
 PY
 }
 run() { (cd "$temporary" && bash "$repository/.github/scripts/prepare-aur-release.sh") > "$temporary/log" 2>&1; }
-reject() { if run; then echo "FAIL: $1 accepted" >&2; exit 1; fi; checks=$((checks+1)); }
+reject() {
+    if run || [[ -s $GITHUB_OUTPUT ]]; then echo "FAIL: $1 accepted or produced output" >&2; exit 1; fi
+    checks=$((checks+1))
+}
 checks=0
 reset
 run
@@ -113,27 +109,23 @@ reject 'unexpected asset'
 reset
 mutate release.json "r['assets'].pop()"
 reject 'missing asset'
-native_release() {
-    reset
-    RELEASE_TAG=v0.1.19
-    mutate release.json "r['tag_name']='v0.1.19'; r['assets'].extend(dict(name=n, state='uploaded', size=123) for archive in ('lightos-remoted-windows-x86_64.zip','lightos-remoted-macos-aarch64.tar.gz','lightos-remoted-macos-x86_64.tar.gz') for n in (archive, archive+'.sha256'))"
-    mutate runs.json "r['workflow_runs'][0]['head_branch']='v0.1.19'"
-}
-native_release
-run
-grep -q '^publish=true$' "$GITHUB_OUTPUT"
-checks=$((checks+1))
-native_release
-mutate release.json "r['assets'].pop()"
-reject 'missing native checksum'
-native_release
-mutate release.json "r['assets'] = r['assets'][:6]"
-reject 'missing native platforms'
-native_release
-mutate release.json "r['assets'].append(dict(name='unexpected',state='uploaded',size=123))"
-reject 'unexpected native release asset'
 reset
-RELEASE_TAG='v0.1.11;echo INJECTION'
+mutate release.json "r['assets'].append(r['assets'][0])"
+reject 'duplicate asset'
+reset
+mutate release.json "r['assets'][1]['size']=0"
+reject 'empty checksum'
+reset
+mutate release.json "r['assets'][3]['state']='new'"
+reject 'unfinished upload'
+reset
+mutate release.json "r['assets'] = r['assets'][:2]"
+reject 'missing native platforms'
+reset
+mutate release.json "r['tag_name']='v0.1.27'"
+reject 'mismatched release tag'
+reset
+RELEASE_TAG='v0.1.26;echo INJECTION'
 reject 'malformed tag'
 reset
 GH_REPO=someone/else
@@ -145,13 +137,19 @@ reset
 mutate runs.json "r['workflow_runs'][0]['head_sha']='a'*40"
 reject 'different commit CI'
 reset
+mutate runs.json "r['workflow_runs'][0]['head_branch']='main'"
+reject 'branch CI on the same commit'
+reset
+mutate runs.json "r['workflow_runs'].append(dict(r['workflow_runs'][0],run_number=101,conclusion='failure'))"
+reject 'older successful run followed by failure'
+reset
 mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.2.0-1')])"
 reject 'AUR downgrade'
 reset
-mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.11-2')])"
+mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.26-2')])"
 reject 'pkgrel downgrade'
 reset
-mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.11-1')])"
+mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.26-1')])"
 run
 grep -q '^publish=false$' "$GITHUB_OUTPUT"
 checks=$((checks+1))
@@ -160,82 +158,45 @@ FORCE_RELEASE=true
 run
 grep -q '^publish=true$' "$GITHUB_OUTPUT"
 checks=$((checks+1))
-reset
-printf 'invalid checksum\n' > "$temporary/lightos-remoted-linux-x86_64.tar.gz.sha256"
-reject 'invalid checksum'
-(cd "$temporary" && sha256sum lightos-remoted-linux-x86_64.tar.gz > lightos-remoted-linux-x86_64.tar.gz.sha256)
-reset
-printf 'invalid checksum\n' > "$temporary/lightos-codec-ffmpeg-linux-x86_64-archlinux.tar.gz.sha256"
-reject 'invalid Arch checksum'
-reset
-python3 - "$temporary/archive/$arch/abi.json" <<'PYTHON'
-import json, sys
-from pathlib import Path
-p=Path(sys.argv[1]); r=json.loads(p.read_text()); r['ffmpeg_sonames'][0]='libavcodec.so.60'; p.write_text(json.dumps(r))
-PYTHON
-tar -C "$temporary/archive" -czf "$temporary/$arch.tar.gz" "$arch"
-(cd "$temporary" && sha256sum "$arch.tar.gz" > "$arch.tar.gz.sha256")
-reject 'Ubuntu/incompatible worker ABI'
-reset
-rm "$temporary/archive/$arch/licenses/dependencies.txt"
-tar -C "$temporary/archive" -czf "$temporary/$arch.tar.gz" "$arch"
-(cd "$temporary" && sha256sum "$arch.tar.gz" > "$arch.tar.gz.sha256")
-reject 'missing worker notices'
-# Each AUR package decides independently; retries preserve exact tracked pkgrel.
-reset
-mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.11-1')])"
-run
-grep -q '^publish=false$' "$GITHUB_OUTPUT"
-grep -q '^publish_helper=true$' "$GITHUB_OUTPUT"
-checks=$((checks+1))
-reset
-mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-codec-ffmpeg-bin',Version='0.1.11-1')])"
-run
-grep -q '^publish=true$' "$GITHUB_OUTPUT"
-grep -q '^publish_helper=false$' "$GITHUB_OUTPUT"
-checks=$((checks+1))
-reset
-mutate aur.json "r.update(resultcount=2,results=[dict(Name=n,Version='0.1.11-1') for n in ('lightos-remoted-bin','lightos-codec-ffmpeg-bin')])"
-run
-grep -q '^publish=false$' "$GITHUB_OUTPUT"
-grep -q '^publish_helper=false$' "$GITHUB_OUTPUT"
-checks=$((checks+1))
-FORCE_RELEASE=true
-: > "$GITHUB_OUTPUT"
-run
-grep -q '^publish=true$' "$GITHUB_OUTPUT"
-grep -q '^publish_helper=true$' "$GITHUB_OUTPUT"
-checks=$((checks+1))
-for package in lightos-remoted-bin lightos-codec-ffmpeg-bin; do
+for archive in "$bundle.tar.gz" lightos-remoted-windows-x86_64.zip lightos-remoted-macos-{aarch64,x86_64}.tar.gz; do
     reset
-    sed -i 's/^pkgrel=.*/pkgrel=2/' "$temporary/$package/PKGBUILD"
-    run
-    grep -q '^pkgrel=2$' "$temporary/$package/PKGBUILD"
-    checks=$((checks+1))
-    mutate aur.json "r.update(resultcount=1,results=[dict(Name='$package',Version='0.1.11-1')])"
-    run
-    grep -q '^pkgrel=2$' "$temporary/$package/PKGBUILD"
-    checks=$((checks+1))
-    reset
-    mutate aur.json "r.update(resultcount=1,results=[dict(Name='$package',Version='0.1.11-2')])"
-    reject "$package pkgrel downgrade"
-    FORCE_RELEASE=true
-    reject "$package forced pkgrel downgrade"
-    reset
-    mutate aur.json "r.update(resultcount=1,results=[dict(Name='$package',Version='0.2.0-1')])"
-    reject "$package version downgrade"
-    reset
-    sed -i 's/^pkgver=.*/pkgver=0.1.10/; s/^pkgrel=.*/pkgrel=4/' "$temporary/$package/PKGBUILD"
-    run
-    grep -q '^pkgver=0.1.11$' "$temporary/$package/PKGBUILD"
-    grep -q '^pkgrel=1$' "$temporary/$package/PKGBUILD"
-    checks=$((checks+1))
+    printf 'invalid checksum\n' > "$temporary/$archive.sha256"
+    reject "invalid checksum for $archive"
 done
 reset
-mutate aur.json "r.update(resultcount=2,results=[dict(Name='lightos-codec-ffmpeg-bin',Version='0.1.11-1')]*2)"
+cp "$temporary/$bundle.tar.gz.sha256" "$temporary/lightos-remoted-windows-x86_64.zip.sha256"
+reject 'checksum for a different artifact'
+ln -s LICENSE "$temporary/archive/$bundle/link"
+repack
+reset
+reject 'link in Linux archive'
+rm "$temporary/archive/$bundle/link"
+repack
+reset
+sed 's/^pkgver=.*/pkgver=0.1.26/; s/^pkgrel=.*/pkgrel=2/' "$repository/lightos-remoted-bin/PKGBUILD" > "$temporary/lightos-remoted-bin/PKGBUILD"
+mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.26-1')])"
+run
+grep -q '^pkgrel=2$' "$GITHUB_OUTPUT"
+grep -q '^publish=true$' "$GITHUB_OUTPUT"
+checks=$((checks+1))
+reset
+FORCE_RELEASE=true
+mutate aur.json "r.update(resultcount=1,results=[dict(Name='lightos-remoted-bin',Version='0.1.26-2')])"
+reject 'forced pkgrel downgrade'
+reset
+sed 's/^pkgver=.*/pkgver=0.1.25/; s/^pkgrel=.*/pkgrel=4/' "$repository/lightos-remoted-bin/PKGBUILD" > "$temporary/lightos-remoted-bin/PKGBUILD"
+run
+grep -q '^version=0.1.26$' "$GITHUB_OUTPUT"
+grep -q '^pkgrel=1$' "$GITHUB_OUTPUT"
+checks=$((checks+1))
+reset
+sed 's/^pkgver=.*/pkgver=0.1.27/' "$repository/lightos-remoted-bin/PKGBUILD" > "$temporary/lightos-remoted-bin/PKGBUILD"
+reject 'downgrade from tracked package'
+reset
+mutate aur.json "r.update(resultcount=2,results=[dict(Name='lightos-remoted-bin',Version='0.1.26-1')]*2)"
 reject 'duplicate AUR package'
 reset
-mutate aur.json "r.update(resultcount=1,results=[dict(Name='unexpected',Version='0.1.11-1')])"
+mutate aur.json "r.update(resultcount=1,results=[dict(Name='unexpected',Version='0.1.26-1')])"
 reject 'unexpected AUR package'
 reset
 mutate aur.json "r.update(resultcount=1)"
@@ -250,7 +211,7 @@ reset_prune() {
     for file in .SRCINFO lightos-remoted-bin.install aquamarine-wayland.patch; do
         printf 'fixture\n' > "$prune_fixture/$file"
     done
-    for file in bootstrap.sh activation.sh lightos-remote-desktop.service lightos-remote-desktop-session.service download.tar.gz upstream.env .state.json; do
+    for file in bootstrap.sh activation.sh lightos-remote-desktop.service lightos-remote-desktop-session.service download.tar.gz upstream.env .state.json ..old; do
         printf 'obsolete fixture\n' > "$prune_fixture/$file"
     done
     ln -s /nonexistent "$prune_fixture/dangling-download"
@@ -260,7 +221,7 @@ reject_prune() { if prune; then echo "FAIL: pruning accepted $1" >&2; exit 1; fi
 reset_prune
 prune
 printf '%s\n' .SRCINFO .git PKGBUILD aquamarine-wayland.patch lightos-remoted-bin.install > "$temporary/expected-allowlist"
-find "$prune_fixture" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort > "$temporary/actual-allowlist"
+(cd "$prune_fixture" && LC_ALL=C ls -1A) > "$temporary/actual-allowlist"
 cmp "$temporary/expected-allowlist" "$temporary/actual-allowlist"
 checks=$((checks+1))
 for file in PKGBUILD .SRCINFO lightos-remoted-bin.install aquamarine-wayland.patch; do
@@ -275,22 +236,6 @@ done
 reset_prune
 printf "sha256sums=('SKIP')\n" > "$prune_fixture/PKGBUILD"
 reject_prune 'unresolved checksum'
-reset_prune
-printf 'fixture\n' > "$prune_fixture/lightos-codec-ffmpeg-bin.install"
-printf 'fixture\n' > "$prune_fixture/validate-arch-codec.py"
-(cd "$prune_fixture" && bash "$repository/.github/scripts/prune-lightos-aur.sh" lightos-codec-ffmpeg-bin)
-printf '%s\n' .SRCINFO .git PKGBUILD lightos-codec-ffmpeg-bin.install validate-arch-codec.py > "$temporary/expected-allowlist"
-find "$prune_fixture" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort > "$temporary/actual-allowlist"
-cmp "$temporary/expected-allowlist" "$temporary/actual-allowlist"
-checks=$((checks+1))
-for file in lightos-codec-ffmpeg-bin.install validate-arch-codec.py; do
-    reset_prune
-    printf 'fixture\n' > "$prune_fixture/lightos-codec-ffmpeg-bin.install"
-    printf 'fixture\n' > "$prune_fixture/validate-arch-codec.py"
-    rm "$prune_fixture/$file"
-    if (cd "$prune_fixture" && bash "$repository/.github/scripts/prune-lightos-aur.sh" lightos-codec-ffmpeg-bin); then echo "Missing helper asset accepted" >&2; exit 1; fi
-    checks=$((checks+1))
-done
 if (cd "$prune_fixture" && bash "$repository/.github/scripts/prune-lightos-aur.sh" unknown); then echo 'Unknown package accepted' >&2; exit 1; fi
 checks=$((checks+1))
 printf 'AUR release guards: %s checks passed (fixture APIs; no external publication).\n' "$checks"

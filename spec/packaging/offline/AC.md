@@ -21,9 +21,9 @@ ID: SC-OFFLINE-HOOKS
 Profile: draft
 Gate: required
 Given AUR 包构建流程明确设置 `LIGHTOS_REMOTED_PACKAGE_STAGE_ONLY=1`
-When 执行安装、升级、快照、移除及可选编解码器钩子
+When 执行安装、升级、快照和移除钩子
 Then 安装和升级传入离线参数并传递 CLI 的失败结果，快照和移除钩子不发起调用
-And 编解码器安装、升级、移除过程都没有 systemctl 调用
+And 所有离线钩子均不调用 systemctl
 When 环境变量取无效值
 Then 在调用任何可执行程序前拒绝该值
 When 不设置变量或设置为 0

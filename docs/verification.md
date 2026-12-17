@@ -1,5 +1,8 @@
 # Verification on LightOS
 
+These records describe the builds tested at the time. For current GPU support,
+installation and fallback behavior, see [hardware encoding](hardware-encoding.md).
+
 ## v0.1.10 integration candidate: 2026-10-23
 
 The hardware-encoding, MCP and RDP branches were integrated against stable
@@ -318,7 +321,7 @@ cargo test --locked --features bundled-jpeg --test performance \
 ```
 
 Set `LIGHTOS_REMOTE_DESKTOP_TEST_CODEC=h264` to exercise H.264; the test also
-decodes the collected Annex-B stream with FFmpeg. Set
+decodes the collected Annex-B access units. Set
 `LIGHTOS_REMOTE_DESKTOP_TEST_ACK_MS=0` for the no-delay control. The assertion
 requires at least 15 FPS, intended for the default 120 ms and zero-delay cases.
 DDIA's bounded backpressure, monotonic timing and tail-latency principles inform
@@ -359,8 +362,7 @@ ordering. Chrome successfully granted Keyboard Lock in fullscreen on the
 candidate. Its generic composer sent Super+Digit2 and Hyprland IPC confirmed
 workspace 1 changed to 2. This does not verify physical client OS shortcut
 inhibition; compositor-reserved keys may still be intercepted before the page.
-Rust unit tests, fmt/clippy, bundled build, installer fixtures and explicit
-FFmpeg integration are release gates, not evidence of WAN latency resolution.
+Those release checks did not measure WAN latency.
 
 Toolbar docking follow-up: 25 frontend tests pass, covering four-edge drag
 docking, click suppression, persisted position, viewport resize, keyboard

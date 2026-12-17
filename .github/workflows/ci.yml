@@ -11,7 +11,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: bash tests/aur-package.sh
-      - run: bash tests/aur-codec-package.sh
   aur-native-cursor:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
@@ -41,7 +40,7 @@ jobs:
             printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
           fi
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev cmake nasm pkg-config ffmpeg xvfb xauth libxtst6 python3 openssl dbus
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev cmake nasm pkg-config xvfb xauth libxtst6 python3 openssl dbus
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -75,7 +74,6 @@ jobs:
         run: |
           bash tests/aur-bootstrap.sh
           bash tests/aur-release.sh
-          bash tests/aur-codec-package.sh
           LRD_AUR_EXPORT_BINARY="$PWD/target/debug/lightos-remoted" bash tests/aur-package.sh
       - run: bash tests/installer.sh
       - run: bash scripts/test-install-compat.sh
@@ -110,7 +108,10 @@ jobs:
           mkdir -p "dist/$package/licenses"
           cp target/release/lightos-remoted README.md README.en.md LICENSE "dist/$package/"
           cp docs/licenses/lightos-remote-desktop-mit.txt "dist/$package/licenses/lightos-remote-desktop-mit.txt"
-          cp -r docs "dist/$package/"
+          # Keep historical experiments and superseded install guides in the repository.
+          tar --exclude='docs/verification.md' --exclude='docs/benchmarks/*.json' \
+            -cf - docs/*.md docs/assets docs/benchmarks docs/licenses docs/windows \
+            | tar -xf - -C "dist/$package"
           registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
           jpeg_license=$(find "$registry" -path '*/turbojpeg-sys-1.2.0/libjpeg-turbo/LICENSE.md' -print -quit)
           wrapper_license=$(find "$registry" -path '*/turbojpeg-1.5.1/LICENSE' -print -quit)
@@ -137,60 +138,12 @@ jobs:
           ldd "dist/$package/lightos-remoted" | tee "dist/$package/dependencies.txt"
           if grep -q 'libturbojpeg\|not found' "dist/$package/dependencies.txt"; then exit 1; fi
           if readelf -d "dist/$package/lightos-remoted" | grep -q 'NEEDED.*libopus'; then exit 1; fi
-          if readelf -d "dist/$package/lightos-remoted" | grep -Eq 'NEEDED.*lib(avcodec|avformat|avutil|swscale)'; then exit 1; fi
           "dist/$package/lightos-remoted" --help
           tar -C dist -czf "dist/$package.tar.gz" "$package"
           (cd dist && sha256sum "$package.tar.gz" > "$package.tar.gz.sha256")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lightos-remoted-linux-x86_64
-          path: |
-            dist/*.tar.gz
-            dist/*.sha256
-          if-no-files-found: error
-  native-codec:
-    runs-on: ubuntu-24.04
-    env:
-      TURBOJPEG_SOURCE: vendor
-      TURBOJPEG_STATIC: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Native FFmpeg and binding dependencies
-        run: >-
-          sudo apt-get update && sudo apt-get install -y
-          pkg-config clang libclang-dev cmake nasm
-          libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - name: Test actual native encoding, conversion and decoding
-        run: cargo test -p media-codec-ffmpeg --locked --features native,media-codec/bundled-jpeg
-      - name: Check native worker
-        run: cargo clippy -p media-codec-ffmpeg --locked --features native,media-codec/bundled-jpeg --all-targets -- -D warnings
-      - name: Build optional worker
-        run: cargo build -p media-codec-ffmpeg --release --locked --features native,media-codec/bundled-jpeg
-      - name: Package ABI-specific optional worker
-        shell: bash
-        run: |
-          set -euo pipefail
-          package=lightos-codec-ffmpeg-linux-x86_64-ubuntu-24.04
-          mkdir -p "dist/$package/licenses"
-          cp target/release/lightos-codec-ffmpeg LICENSE "dist/$package/"
-          cp docs/licenses/lightos-remote-desktop-mit.txt "dist/$package/licenses/lightos-remote-desktop-mit.txt"
-          cp docs/hardware-encoding.md "dist/$package/README.md"
-          registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
-          wrapper_license=$(find "$registry" -path '*/ffmpeg-next-9.0.0/LICENSE' -print -quit)
-          test -s "$wrapper_license"
-          cp "$wrapper_license" "dist/$package/licenses/ffmpeg-next.txt"
-          cp docs/licenses/ffmpeg-runtime.txt "dist/$package/licenses/ffmpeg-runtime.txt"
-          ldd "dist/$package/lightos-codec-ffmpeg" | tee "dist/$package/dependencies.txt"
-          if grep -q 'not found' "dist/$package/dependencies.txt"; then exit 1; fi
-          pkg-config --modversion libavcodec libavformat libavutil libswscale > "dist/$package/ffmpeg-abi.txt"
-          tar -C dist -czf "dist/$package.tar.gz" "$package"
-          (cd dist && sha256sum "$package.tar.gz" > "$package.tar.gz.sha256")
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lightos-codec-ffmpeg-linux-x86_64-ubuntu-24.04
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -292,7 +245,7 @@ jobs:
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, native-codec, native-host]
+    needs: [build, native-host, package-contracts, aur-native-cursor]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -300,7 +253,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: lightos-*
+          pattern: lightos-remoted-*
           merge-multiple: true
           path: dist
       - name: Publish release assets
@@ -314,7 +267,8 @@ jobs:
           else
             gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes
           fi
-      - name: Build Arch worker before publishing AUR
+      - name: Publish the Linux host to AUR
+        if: github.repository == 'ca-x/lightos-remote-desktop'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -322,5 +276,5 @@ jobs:
         run: |
           # GITHUB_TOKEN release events do not start another workflow.
           if [[ $(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false') == true ]]; then
-            gh workflow run arch-codec.yml --ref main -f "version=$RELEASE_TAG" -f dispatch_aur=true
+            gh workflow run aur.yml --ref main -f "version=$RELEASE_TAG"
           fi

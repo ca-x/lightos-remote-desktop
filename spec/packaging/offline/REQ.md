@@ -25,8 +25,8 @@ This flag combination is Linux-specific and leaves standalone staging unchanged.
 
 The AUR hooks select that mode only with the explicit environment variable
 `LIGHTOS_REMOTED_PACKAGE_STAGE_ONLY=1`. Offline pre-upgrade/pre-remove hooks do
-not snapshot, recover, disable or restart a live deployment. The optional codec
-hook also performs no systemctl operation in this mode. Unset/0 retains normal
+not snapshot, recover, disable or restart a live deployment. The package hooks
+make no systemctl calls in this mode. Unset/0 retains normal
 installation behavior. Other values fail closed.
 
 Activation on a booted instance remains an explicit later call to
