@@ -276,5 +276,7 @@ jobs:
         run: |
           # GITHUB_TOKEN release events do not start another workflow.
           if [[ $(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false') == true ]]; then
-            gh workflow run aur.yml --ref main -f "version=$RELEASE_TAG"
+            # Read the PKGBUILD from the same tag as the release assets.
+            # The next version may already have landed on main.
+            gh workflow run aur.yml --ref "$RELEASE_TAG" -f "version=$RELEASE_TAG"
           fi

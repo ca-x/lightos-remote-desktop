@@ -133,6 +133,9 @@ check test "${#sha256sums[@]}" = 4
 python3 - "$repository" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
+ci = (root / '.github/workflows/ci.yml').read_text()
+dispatch = [line.strip() for line in ci.splitlines() if 'gh workflow run aur.yml ' in line]
+assert dispatch == ['gh workflow run aur.yml --ref "$RELEASE_TAG" -f "version=$RELEASE_TAG"'], dispatch
 workflow = (root / '.github/workflows/aur.yml').read_text()
 main = workflow.split('          pkgname: lightos-remoted-bin\n', 1)[1]
 assets = main.split('          assets: |\n', 1)[1].split('          post_process:', 1)[0]

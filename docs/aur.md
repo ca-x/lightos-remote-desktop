@@ -191,7 +191,9 @@ configuration is not copied between accounts.
 
 ## Release automation
 
-The upstream tag workflow dispatches `aur.yml` after publishing a stable release.
+After publishing a stable release, the upstream workflow runs `aur.yml` on
+that same tag. This keeps the PKGBUILD, install hooks and checksums aligned
+with the release even when the next version is already on the main branch.
 The AUR workflow publishes only `lightos-remoted-bin`. It requires a published
 stable `vX.Y.Z` release and successful CI for the exact tag and commit. It checks
 the Linux x64, Windows x64 and two macOS archives and their SHA-256 files,
@@ -201,7 +203,8 @@ To retry publication after the release and its assets are available, use
 the matching release tag.
 
 ```sh
-gh workflow run aur.yml --ref main -f version=v0.1.2
+tag=v0.1.29
+gh workflow run aur.yml --repo ca-x/lightos-remote-desktop --ref "$tag" -f "version=$tag"
 ```
 
 A new version starts at pkgrel 1. A same-version dispatch retains the tracked
