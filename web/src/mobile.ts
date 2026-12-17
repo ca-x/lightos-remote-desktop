@@ -60,6 +60,7 @@ interface MobileOptions {
   exitFullscreen?: () => void;
   ready: () => boolean;
   lightBook?: () => boolean;
+  fittedAspect?: () => number | null;
   send: (command: Record<string, unknown>) => boolean;
   chord: (codes: string[]) => void;
   modifier?: (code: string, pressed: boolean) => boolean;
@@ -239,6 +240,7 @@ export function createMobileControls(options: MobileOptions) {
     return { ...fullFrame, left: 0, top: 0 };
   }
 
+  let deckAdjustment = 0;
   function barHeight() {
     if (bar.hidden) return 0;
     const rect = bar.getBoundingClientRect();
@@ -331,13 +333,29 @@ export function createMobileControls(options: MobileOptions) {
     const keyboardVisible = docked() ? systemPanel() && inset > 80 :
       inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
-    // The dock and the desktop share the same settled height. The live
-    // keyboard inset is only needed for floating controls and form editing.
+    // Windows can return a different aspect. Let the pad absorb the difference
+    // without changing the keyboard measurement or the next resize target.
+    if (deckAdjustment) {
+      bar.style.removeProperty("--pad-height");
+      deckAdjustment = 0;
+    }
+    const aspect = options.fittedAspect?.();
+    if (aspect && touch && docked() && !fullscreen && !options.landscape?.() &&
+        !keyboardVisible && !editing && bar.dataset.deck === "true" && bar.dataset.panel !== "keyboard") {
+      const { width, height, bar: normal } = contentBounds();
+      const desired = height - width / aspect;
+      // Leave room for the tabs, a useful trackpad and the bottom safe area.
+      if (desired >= Math.max(180, normal * .6) && desired <= Math.min(normal * 1.3, height * .62) &&
+          Math.abs(desired - normal) > .5) {
+        bar.style.setProperty("--pad-height", desired + "px");
+        deckAdjustment = normal - barHeight();
+      }
+    }
     viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
     options.layout();
   }
 
-  function contentBounds() {
+  function contentBounds(forResize = false) {
     const bounds = geometry();
     if (options.landscape?.() && options.rotated?.()) {
       const barWidth = barHeight();
@@ -350,7 +368,7 @@ export function createMobileControls(options: MobileOptions) {
     return {
       top: bounds.top + top, left: bounds.left + left,
       width: Math.max(0, bounds.width - left - right), height: Math.max(0, bounds.height - top),
-      bar: barHeight(),
+      bar: barHeight() + (forResize ? deckAdjustment : 0),
     };
   }
 
@@ -803,7 +821,7 @@ export function createMobileControls(options: MobileOptions) {
     keyboardActive: () => !docked() && touch && (focused() || closingTimer !== null),
     touching: () => activeTouches.size > 0 || nativePair.active(),
     lostPointer: (id: number) => { if (nativePair.active()) activeTouches.delete(id); else if (activeTouches.has(id)) cancelTouches(); },
-    bounds: () => touch || docked() ? contentBounds() : null,
+    bounds: (forResize = false) => touch || docked() ? contentBounds(forResize) : null,
     dispose() {
       reset();
       nativePair.dispose();
