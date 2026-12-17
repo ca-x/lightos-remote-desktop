@@ -17,18 +17,18 @@
     control_timeout: "等待操作结果超时，请刷新设备状态，确认操作是否已开始。",
     desktop_control_busy: "设备正在处理远程桌面启停，请稍后重试。",
     desktop_preference_save_failed: "微服未能保存这次启停设置，请重试。",
-    count: n => `${n} 台设备`, noPreview: "暂无预览", menu: "设备菜单", start: "开启远程桌面", stop: "关闭远程桌面", uninstall: "卸载远程桌面", removing: "正在卸载远程桌面", working: "处理中…", currentDevice: "当前设备",
-    powerEnable: "申请禁用休眠", powerRestore: "关闭防止休眠", powerChecking: "正在读取休眠状态…", powerPending: "请在被控设备上确认系统授权", power_unknown: "暂时无法读取休眠状态",
+    count: n => `${n} 台设备`, menu: "设备菜单", start: "开启远程桌面", stop: "关闭远程桌面", uninstall: "卸载远程桌面", removing: "正在卸载远程桌面", working: "处理中…", currentDevice: "当前设备",
+    powerEnable: "申请禁用休眠", powerRestore: "关闭防止休眠", powerPending: "请在被控设备上确认系统授权", power_unknown: "暂时无法读取休眠状态",
     power_update_required: "更新远程桌面后可管理休眠", power_busy: "设备正在处理其他请求，请稍后重试。", power_not_applied: "休眠设置未完成，请检查被控设备上的系统授权或电源策略。",
     screen: "屏幕录制", input: "键盘与鼠标", granted: "已授权", denied: "未授权", needs_user_action: "待确认", unknown: "待检查",
     updating: "正在更新", disabled: "已关闭", running: "运行中", starting: "启动中", locked: "已锁屏", temporarily_unavailable: "暂不可连接", permission_required: "待授权", error: "启动失败", offline: "离线",
-    permissions: "请求设备权限", requesting: "等待设备确认", permissionApproved: "权限已批准", permissionUnapproved: "权限未批准", unlockedOnly: "仅在桌面解锁时可访问", container: "LightOS实例", instanceManagedFallback: "版本和状态由lightos管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
+    permissions: "请求设备权限", requesting: "等待设备确认", lockSetup: "启用锁屏访问", instanceManagedFallback: "版本和状态由 LightOS 管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
     lockHelperUnavailable: "已授权，但 Windows 锁屏服务暂时不可用。请稍后重试，或在这台电脑上解锁。",
     lockUpdate: "更新锁屏服务",
     lockUpdateHelp: "锁屏服务有可用更新。点击“更新锁屏服务”，在这台 Windows 电脑上确认。原有授权将保留。",
     lockUpdateLocked: "锁屏服务有可用更新。请在 Windows 电脑解锁后，从这里发起更新。",
-    lockAccessHelp: "如需在锁屏时访问，请点击“请求设备权限”，并在这台 Windows 电脑上确认。",
+    lockAccessHelp: "如需在锁屏时访问，请在这台 Windows 电脑上确认授权。",
     lockAccessPending: "请在被控 Windows 电脑上查看“懒猫远程 · 锁屏访问”确认窗口。",
     lockAccessDeferred: "设备尚未收到锁屏授权请求。请确认懒猫客户端在线后重试。",
     lockRequestResults: { install_failed: "锁屏辅助服务安装失败，请重新请求设备权限。", service_not_ready: "安装程序已退出，尚未确认锁屏辅助服务正在运行。可重新请求设备权限。", declined: "已在被控电脑上取消锁屏授权。", unlock_required: "请先在被控电脑上解锁桌面，再请求权限。", failed: "未能完成锁屏授权。请检查被控电脑上的管理员确认后重试。", submitted: "已提交安装请求。若仍只能访问解锁的桌面，请在被控电脑上检查安装结果。" },
@@ -55,18 +55,18 @@
     control_timeout: "The operation timed out. Refresh the device status to check whether it started.",
     desktop_control_busy: "This device is applying a remote desktop command. Try again shortly.",
     desktop_preference_save_failed: "The microserver could not save this remote desktop setting. Try again.",
-    count: n => `${n} devices`, noPreview: "No preview", menu: "Device actions", start: "Enable remote desktop", stop: "Disable remote desktop", uninstall: "Uninstall remote desktop", removing: "Uninstalling remote desktop", working: "Working…", currentDevice: "Current device",
-    powerEnable: "Request sleep prevention", powerRestore: "Turn off sleep prevention", powerChecking: "Checking sleep settings…", powerPending: "Confirm the system prompt on the device", power_unknown: "Sleep settings unavailable",
+    count: n => `${n} devices`, menu: "Device actions", start: "Enable remote desktop", stop: "Disable remote desktop", uninstall: "Uninstall remote desktop", removing: "Uninstalling remote desktop", working: "Working…", currentDevice: "Current device",
+    powerEnable: "Request sleep prevention", powerRestore: "Turn off sleep prevention", powerPending: "Confirm the system prompt on the device", power_unknown: "Sleep settings unavailable",
     power_update_required: "Update remote desktop to manage sleep", power_busy: "Another request is in progress on this device. Try again shortly.", power_not_applied: "The sleep setting was not applied. Check approval and power policy on the device.",
     screen: "Screen", input: "Input", granted: "Granted", denied: "Not granted", needs_user_action: "Needs approval", unknown: "Not checked",
     updating: "Updating", disabled: "Disabled", running: "Running", starting: "Starting", locked: "Locked", temporarily_unavailable: "Temporarily unavailable", permission_required: "Needs permission", error: "Failed", offline: "Offline",
-    permissions: "Request access", requesting: "Waiting for approval", permissionApproved: "Access approved", permissionUnapproved: "Access not approved", unlockedOnly: "Unlocked desktop only", container: "LightOS instance", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
+    permissions: "Request access", requesting: "Waiting for approval", lockSetup: "Enable lock screen access", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
     lockHelperUnavailable: "Access is approved, but the Windows lock screen is unavailable. Retry shortly or unlock the PC locally.",
     lockUpdate: "Update lock screen service",
     lockUpdateHelp: "A lock screen service update is available. Select Update lock screen service and confirm on the PC. Existing access will be preserved.",
     lockUpdateLocked: "A lock screen service update is available. Unlock the Windows computer before requesting the update here.",
-    lockAccessHelp: "To enable access while locked, select Request access and confirm on the Windows computer.",
+    lockAccessHelp: "To enable access while locked, confirm the request on the Windows computer.",
     lockAccessPending: "Check the Windows computer for the Lazycat Remote lock-screen access dialog.",
     lockAccessDeferred: "The administrator request was not confirmed. Try again and check the controlled Windows computer's own screen.",
     lockRequestResults: { install_failed: "The lock-screen service installer failed. Request access to try again.", service_not_ready: "The installer finished, but the lock-screen service is not ready. Request access to retry.", declined: "Lock-screen access was declined on the device.", unlock_required: "Unlock the Windows desktop, then request access again.", failed: "Lock-screen setup did not finish. Check administrator approval on the device and try again.", submitted: "Installation was requested. If access remains limited to the unlocked desktop, check setup on the Windows computer." },
@@ -105,9 +105,11 @@
   function renderPower(scope) {
     const { card, power } = scope;
     power.disabled = !card.target.power_supported || card.parts.toggle.disabled || Boolean(scope.read) || Boolean(card.powerChanging) || typeof scope.enabled !== "boolean";
+    // Previous readings are display hints only. A fresh result enables the action.
+    const enabled = scope.enabled ?? card.lastPowerEnabled;
     power.textContent = !card.target.power_supported ? copy.power_update_required : card.powerChanging ? copy.powerPending
-      : scope.enabled === true ? copy.powerRestore : scope.enabled === false ? copy.powerEnable
-      : scope.read ? copy.powerChecking : copy.power_unknown;
+      : enabled ? copy.powerRestore : copy.powerEnable;
+    power.title = scope.readFailed ? copy.power_unknown : "";
   }
   async function requestPower(id, action, signal) {
     const response = await fetch(`/api/hosts/${encodeURIComponent(id)}/power-${action}`, {
@@ -131,9 +133,16 @@
       renderPower(scope);
       try {
         const enabled = await requestPower(scope.card.target.id, "read", controller.signal);
-        if (!controller.signal.aborted) scope.enabled = enabled;
+        if (!controller.signal.aborted) {
+          scope.enabled = enabled;
+          scope.card.lastPowerEnabled = enabled;
+          scope.readFailed = false;
+        }
       } catch (error) {
-        if (!controller.signal.aborted) scope.enabled = undefined;
+        if (!controller.signal.aborted) {
+          scope.enabled = undefined;
+          scope.readFailed = true;
+        }
         if (error.message === "power_busy") nextCheck = 3000;
       } finally {
         if (scope.read === controller) scope.read = null;
@@ -160,6 +169,7 @@
       card.actionError = copy[error.message] || copy.power_not_applied;
     } finally {
       card.powerChanging = false;
+      if (typeof confirmed === "boolean") card.lastPowerEnabled = confirmed;
       if (card.isConnected) updateCard(card, card.target);
       const current = openMenu;
       if (current?.card === card && !document.hidden) {
@@ -320,7 +330,6 @@
     void load(true);
   });
   let busy = false, pending, reloadRequested = false, refreshedAt = 0, controlRevision = 0;
-  const platforms = { darwin: "macOS", macos: "macOS", win32: "Windows", windows: "Windows", linux: "Linux" };
   const platformNames = { apple: "macOS", windows: "Windows", linux: "Linux", omarchy: "Omarchy", debian: "Debian", arch: "Arch Linux", ubuntu: "Ubuntu" };
   function platformIcon(item) {
     const platform = String(item.platform || "").trim().toLowerCase();
@@ -348,14 +357,35 @@
       dialog.showModal();
     });
   }
+  function updateCover({ cover, image }, item, icon) {
+    const wallpaper = icon === "apple" ? "macos" : icon === "windows" ? "windows" : "linux";
+    if (cover.dataset.wallpaper !== wallpaper) cover.dataset.wallpaper = wallpaper;
+
+    let source = "";
+    if (item.preview) {
+      try {
+        const url = new URL(item.preview, location.href);
+        if (url.origin === location.origin && url.pathname === "/api/previews/" + item.id) source = url.href;
+      } catch { /* An invalid preview falls back to the local wallpaper. */ }
+    }
+    // Reuse the existing visible-page refresh loop for failed downloads only.
+    if ((image.getAttribute("src") || "") === source &&
+        (!cover.retryAfter || Date.now() < cover.retryAfter)) return;
+    cover.retryAfter = 0;
+    cover.classList.remove("has-preview");
+    if (source) image.src = source;
+    else image.removeAttribute("src");
+  }
   function createCard(item) {
-    const card = element("article", "device-card"), cover = element("div", "cover"), image = element("img", "cover-image"), placeholder = element("div", "no-preview", copy.noPreview);
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 32 32"); svg.setAttribute("fill", "none"); svg.setAttribute("stroke", "currentColor"); svg.setAttribute("stroke-width", "1.4"); svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(svg.namespaceURI, "path"); path.setAttribute("d", "M5 5h22a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM11 29h10M16 24v5"); svg.append(path); placeholder.prepend(svg);
-    image.alt = ""; image.hidden = true; image.loading = "lazy";
-    image.addEventListener("load", () => { image.hidden = false; placeholder.hidden = true; });
-    image.addEventListener("error", () => { image.hidden = true; placeholder.hidden = false; });
+    const card = element("article", "device-card"), cover = element("div", "cover"), image = element("img", "cover-image");
+    image.alt = ""; image.loading = "lazy";
+    image.addEventListener("load", () => {
+      if (image.naturalWidth && image.currentSrc === image.src) cover.classList.add("has-preview");
+    });
+    image.addEventListener("error", () => {
+      cover.classList.remove("has-preview");
+      if (image.hasAttribute("src")) cover.retryAfter = Date.now() + 15000;
+    });
 
     const connect = element("a", "preview-link"), connectLabel = element("span", "preview-action");
     connect.hidden = true;
@@ -367,7 +397,7 @@
     notices.append(badge, error);
     const operation = element("div", "deployment"), operationLabel = element("span", "deployment-label"), operationValue = element("span", "deployment-value"), operationHeading = element("div", "deployment-heading"), progress = element("progress", "deployment-progress");
     operation.hidden = true; progress.max = 100; operationHeading.append(operationLabel, operationValue); operation.append(operationHeading, progress);
-    cover.append(image, placeholder, connect, notices, operation);
+    cover.append(image, connect, notices, operation);
 
     const body = element("div", "card-body"), heading = element("div", "device-heading"), identity = element("div", "device-identity"), icon = element("img", "platform-icon"), name = element("h2", "device-name"), actions = element("div", "device-actions");
     const trigger = element("button", "menu-trigger"), menu = element("div", "device-menu");
@@ -382,12 +412,12 @@
     menu.append(toggle, power, uninstall);
     actions.append(trigger, menu);
     icon.alt = ""; identity.append(icon, name);
-    const platformRow = element("div", "platform-row"), platformInfo = element("div", "platform-info"), platform = element("p", "platform"), permissionSummary = element("span", "permission-summary"), request = element("button", "text-action request-permissions");
+    const request = element("button", "text-action request-permissions");
     const versionRow = element("div", "version-row"), version = element("p", "runtime-version"), install = element("button", "text-action install-runtime");
     toggle.type = request.type = install.type = "button";
-    heading.append(identity, actions); platformInfo.append(platform, permissionSummary); platformRow.append(platformInfo, request); versionRow.append(version, install);
-    body.append(heading, platformRow, versionRow); card.append(cover, body);
-    card.parts = { version, install, operation, operationLabel, operationValue, progress, image, placeholder, name, icon, badge, platform, permissionSummary, connect, connectLabel, actions, trigger, toggle, uninstall, request, error };
+    heading.append(identity, actions); versionRow.append(version, install, request);
+    body.append(heading, versionRow); card.append(cover, body);
+    card.parts = { version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, error };
     install.addEventListener("click", async () => {
       const { id, installed, enabled } = card.target;
       if (card.target.removing && card.target.deployment?.stage === "failed") {
@@ -449,7 +479,7 @@
     p.icon.dataset.platform = icon; p.icon.alt = platformNames[icon]; p.icon.title = platformNames[icon];
     const iconSource = `./platforms/${icon}.svg`;
     if (p.icon.getAttribute("src") !== iconSource) p.icon.src = iconSource;
-    p.platform.textContent = item.kind === "instance" ? copy.container : platforms[item.platform] || item.platform || "";
+    updateCover(p, item, icon);
     const mac = macDevice(item);
     const permissionApproved = permissions.screen === "granted" && permissions.input === "granted";
     const windowsWithoutHelper = icon === "windows" && item.installed && permissions.lock_screen_authorized === false;
@@ -462,7 +492,6 @@
       permissions.reason_code === "session_locked" && permissions.can_start === false;
     const waitForUnlock = lockHelperUnavailable ||
       windowsWithoutHelper && permissions.lock_screen_setup_required === false && permissions.reason_code === "session_locked";
-    const unlockedOnly = lockAuthorizationMissing && (permissionApproved || permissions.reason_code === "session_locked");
     if (!needsSetup || permissions.requesting) card.lockRequestFeedback = "";
     else if (Object.hasOwn(copy.lockRequestResults, permissions.lock_screen_request_result)) {
       card.lockRequestFeedback = copy.lockRequestResults[permissions.lock_screen_request_result];
@@ -472,11 +501,12 @@
       : !needsSetup ? "" : permissions.requesting ? copy.lockAccessPending
       : card.lockRequestFeedback || (lockUpdate ? copy.lockUpdateHelp : copy.lockAccessHelp);
     if (card.actionError === copy.lockAccessDeferred && !needsSetup) card.actionError = "";
-    p.permissionSummary.textContent = waitForUnlock ? copy.locked : unlockedOnly ? copy.unlockedOnly : permissionApproved ? copy.permissionApproved : copy.permissionUnapproved;
-    p.permissionSummary.hidden = item.kind !== "device";
+    const runtimeAction = item.kind === "device" && item.managed &&
+      (!item.installed || item.update_available || active || deployment.stage === "failed");
+    const canRequest = item.kind === "device" && item.managed && item.installed && !runtimeAction;
     const state = item.status || (item.ready ? "running" : "disabled");
     const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
-    const requestOnConnect = canAskMac(item) && item.access_enabled && !permissions.requesting;
+    const requestOnConnect = canRequest && canAskMac(item) && item.access_enabled && !permissions.requesting;
     const canConnect = !item.current_device && item.online !== false && !lockHelperUnavailable && !active && !stopping && !stopPending && !processing &&
       (requestOnConnect || canEnter && (!mac || permissionApproved)) && !(deferred && permissions.requesting);
     let badge = state;
@@ -497,16 +527,6 @@
     const badgeText = copy[badge] || copy.disabled;
     if (p.badge.textContent !== badgeText) p.badge.textContent = badgeText;
     p.badge.dataset.state = badge;
-    if (item.preview) {
-      try {
-        const preview = new URL(item.preview, location.href);
-        if (preview.origin === location.origin && preview.pathname.startsWith("/api/previews/")) {
-          // A hidden lazy image never intersects the viewport to reveal itself.
-          p.image.hidden = false;
-          if (p.image.src !== preview.href) p.image.src = preview.href;
-        }
-      } catch {}
-    }
     if (item.kind === "instance") {
       p.version.textContent = item.runtime_version ? `${copy.runtime} v${String(item.runtime_version).replace(/^v/, "")} · ${copy.instanceManaged}` : copy.instanceManagedFallback;
     } else {
@@ -520,7 +540,7 @@
     p.progress.value = value; p.progress.setAttribute("aria-label", p.operationLabel.textContent);
     p.operationValue.textContent = `${value}%`;
     if (deployment.stage === "downloading" && deployment.total > 0) p.operationValue.textContent += ` · ${(deployment.received / 1048576).toFixed(1)} / ${(deployment.total / 1048576).toFixed(1)} MiB`;
-    p.install.hidden = !item.managed || item.installed && !item.update_available && !active && deployment.stage !== "failed";
+    p.install.hidden = !runtimeAction;
     p.install.textContent = item.installed ? copy.update : copy.install;
     if (active) p.install.textContent = copy.working;
     else if (deployment.stage === "failed" && item.removing) p.install.textContent = copy.retryRemoval;
@@ -540,17 +560,15 @@
     if (openMenu?.card === card) renderPower(openMenu);
     p.toggle.ariaLabel = `${toggleLabel}: ${item.name}`;
     p.uninstall.disabled = p.toggle.disabled || stopping || stopPending || !item.can_install || !item.can_uninstall;
-    p.request.hidden = item.kind !== "device" || waitForUnlock || updateLocked || permissionApproved && !needsSetup;
-    p.request.textContent = !mac && (permissions.requesting || pendingPermissions.has(item.id)) ? copy.requesting : lockUpdate ? copy.lockUpdate : copy.permissions;
-    p.request.disabled = item.online === false || !item.managed || !item.installed || switching ||
-      (!mac && (pendingPermissions.has(item.id) || permissions.requesting === true));
-    p.request.title = !item.installed ? copy.not_installed : windowsPermissionMessage;
-    if (linux && item.managed && item.installed) {
-      const authorize = permissions.request_mode === "system" || deferred;
-      p.request.hidden = permissionApproved || !(unavailable || authorize || physicalUnavailable);
-      p.request.textContent = permissions.requesting ? copy.requesting : authorize ? copy.permissions : copy.details;
-      p.request.title = permissionHelp(item);
-    }
+    const linuxRequest = linux && (permissions.request_mode === "system" || deferred);
+    const linuxDetails = linux && !linuxRequest && (unavailable || physicalUnavailable);
+    const waiting = !mac && (permissions.requesting || pendingPermissions.has(item.id));
+    p.request.hidden = !canRequest || waitForUnlock || updateLocked || (permissionApproved && !needsSetup)
+      || (linux && !linuxRequest && !linuxDetails);
+    p.request.textContent = waiting ? copy.requesting : lockUpdate ? copy.lockUpdate
+      : lockAuthorizationMissing && permissionApproved ? copy.lockSetup : linuxDetails ? copy.details : copy.permissions;
+    p.request.disabled = item.online === false || waiting || processing || stopping || stopPending;
+    p.request.title = linux ? permissionHelp(item) : windowsPermissionMessage;
     p.connect.hidden = !canConnect;
     if (canConnect) {
       const enter = requestOnConnect ? (zh ? "授权并连接" : "Allow and connect") : state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
@@ -564,12 +582,12 @@
     }
     const runtimeMessage = deployment.stage === "failed" ? deployment.error || copy.failedInstall
       : item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "";
-    const macHint = mac && item.managed && item.installed && !permissionApproved;
+    const macHint = mac && canRequest && !permissionApproved;
     if (macHint || needsSetup) p.request.setAttribute("aria-describedby", p.error.id);
     else p.request.removeAttribute("aria-describedby");
     const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeMessage, clientUpdateRequired ? copy.client_update_required : "",
-      macHint ? macPermissionsHelp(item) : "", card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,
-      unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
+      macHint ? macPermissionsHelp(item) : "", runtimeAction || card.actionError === copy.lockAccessDeferred ? "" : windowsPermissionMessage,
+      runtimeAction ? "" : unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
     if (p.error.textContent !== message) p.error.textContent = message;
     p.error.hidden = !message;
     updatePermissionDialog(item);
