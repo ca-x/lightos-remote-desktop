@@ -292,6 +292,93 @@ function desktopReady(socket, mode = "virtual", extra = {}) {
     outputs: mode === "physical" ? physicalOutputs : [], output: mode === "physical" ? "DP-1" : null, ...extra });
 }
 
+test("PC uses the actual desktop reported by the host, including automatic virtual fallback", () => {
+  const views = [];
+  const app = harness("/", new Map(), { onSessionView: view => views.push(view) });
+  const socket = app.sockets[0];
+  app.nodes.viewport.clientWidth = 1560;
+  app.nodes.viewport.clientHeight = 948;
+  assert.equal(new URL(socket.url).searchParams.has("initial_viewport"), false);
+  socket.open();
+  desktopReady(socket, "virtual");
+  assert.equal(views.at(-1).mode, "fit");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+  const resize = socket.sent.find(cmd => cmd.type === "resize");
+  assert.deepEqual([resize.width, resize.height], [1560, 948]);
+  app.nodes["mode-fit"].fire("click");
+  assert.equal(views.at(-1).mode, "original");
+  app.nodes.viewport.clientWidth = 1300;
+  app.window.fire("resize");
+  assert.equal(app.timers.size, 0);
+  socket.finishClose();
+  app.tick();
+  const retry = app.sockets.at(-1);
+  retry.open();
+  desktopReady(retry, "virtual");
+  assert.equal(views.at(-1).mode, "original");
+  assert.equal(retry.sent.some(cmd => cmd.type === "resize"), false);
+});
+
+for (const backend of ["macos", "windows"]) {
+  test(`PC remembers separate choices for ${backend} physical and virtual desktops, including initial viewport`, () => {
+    const app = harness("/", new Map([["lightos-desktop-video-codec", "jpeg"]]));
+    app.nodes.viewport.clientWidth = 938;
+    app.nodes.viewport.clientHeight = 648;
+    const options = { desktop_backend: backend, viewport: true, resize: true };
+    const select = mode => {
+      const previous = app.sockets.at(-1);
+      app.nodes["desktop-source"].value = mode;
+      app.nodes["desktop-source"].fire("change");
+      previous.finishClose();
+      const next = app.sockets.at(-1);
+      next.open();
+      return next;
+    };
+    const first = app.sockets[0];
+    first.open();
+    desktopReady(first, "physical", options);
+    assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
+    assert.equal(first.sent.some(cmd => cmd.type === "resize"), false);
+    app.nodes["mode-actual"].fire("click");
+    const virtual = select("virtual");
+    assert.match(new URL(virtual.url).searchParams.get("initial_viewport"), /^\d+x\d+@/);
+    desktopReady(virtual, "virtual", options);
+    assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
+    assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+    assert.ok(virtual.sent.some(cmd => cmd.type === "resize" && cmd.viewport));
+    app.nodes["mode-fit"].fire("click");
+    const physical = select("physical");
+    assert.equal(new URL(physical.url).searchParams.has("initial_viewport"), false);
+    desktopReady(physical, "physical", options);
+    assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
+    assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+    const again = select("virtual");
+    assert.equal(new URL(again.url).searchParams.has("initial_viewport"), false);
+    desktopReady(again, "virtual", options);
+    assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
+    assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+    assert.equal(again.sent.some(cmd => cmd.type === "resize"), false);
+  });
+}
+
+test("a physical request falling back to a virtual desktop fits after ready", () => {
+  const app = harness();
+  const socket = app.sockets[0];
+  socket.open();
+  desktopReady(socket, "physical", { desktop_backend: "macos", viewport: true, resize: true });
+  app.nodes.viewport.clientWidth = 1440;
+  app.nodes.viewport.clientHeight = 900;
+  socket.finishClose();
+  app.tick();
+  const retry = app.sockets.at(-1);
+  assert.equal(new URL(retry.url).searchParams.get("desktop"), "physical");
+  retry.open();
+  desktopReady(retry, "virtual", { desktop_backend: "macos", viewport: true, resize: true });
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
+  assert.equal(retry.sent.some(cmd => cmd.type === "resize" && cmd.viewport), true);
+});
+
 test("desktop selector is capability-gated, rejects unavailable modes and reload defaults virtual", () => {
   const app = harness();
   const socket = app.ready();

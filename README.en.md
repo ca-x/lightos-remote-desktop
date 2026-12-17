@@ -34,7 +34,7 @@ If you installed the Linux service manually, read the [migration guide](docs/lin
 
 ## Desktops and displays
 
-**Fit window** is the default. On desktops that support dynamic resolution, the host adjusts to the viewer’s available space and pixel density as you resize the window or rotate your phone. Choose **Actual size** to stop automatic resizing. The toolbar lets you switch between monitors.
+**Fit window** is on by default for virtual desktops and for phones and tablets. On a PC, a physical desktop keeps its original resolution until you enable **Fit window**. Click it again to turn it off. Choose **Actual size** for a 1:1 view. The toolbar lets you switch between monitors.
 
 Use **Display → Desktop source** to switch between physical and virtual desktops. When no monitor is active, a signed-in Mac or Windows host automatically uses a virtual primary display if available.
 

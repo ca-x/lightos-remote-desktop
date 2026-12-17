@@ -15,9 +15,10 @@ export function isMobilePlatform() {
     || (/\bMac/i.test(platform) && (browser.maxTouchPoints ?? 0) > 1);
 }
 
-// A PC starts with the entire host desktop in view, without changing its mode.
-export function defaultWindowMode(): "fit" | "original" {
-  return isMobilePlatform() ? "fit" : "original";
+// A virtual desktop has no physical screen to supply its dimensions.
+// Until the host identifies the desktop, keep PC connections non-invasive.
+export function defaultWindowMode(source?: "physical" | "virtual"): "fit" | "original" {
+  return source === "virtual" || isMobilePlatform() ? "fit" : "original";
 }
 
 export function isDesktopClient() {

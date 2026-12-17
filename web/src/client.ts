@@ -270,6 +270,17 @@ export function createClient(options: ClientOptions = {}) {
   // Only fit follows the window. Original and manual show the whole source
   // at its current aspect ratio without changing the host on window resize.
   let windowMode: SessionView["mode"] = defaultWindowMode();
+  // desktopMode starts with a placeholder. Only a deliberate switch or a
+  // confirmed source may change the display defaults for this connection.
+  type DisplaySource = "physical" | "virtual";
+  let windowSource: DisplaySource | undefined;
+  const windowModes: Partial<Record<DisplaySource, SessionView["mode"]>> = {};
+  function selectWindowSource(source: unknown) {
+    if ((source !== "physical" && source !== "virtual") || source === windowSource) return;
+    if (windowSource) windowModes[windowSource] = windowMode;
+    windowSource = source;
+    windowMode = windowModes[source] ?? defaultWindowMode(source);
+  }
   let fullscreenFit = false;
   // Reserve the scrollable 1:1 canvas for an explicit PC "Actual size".
   const containCanvas = () => windowMode !== "actual" || !!mobile?.isTouch();
@@ -466,6 +477,9 @@ export function createClient(options: ClientOptions = {}) {
     clearInterruption();
     retainedFrame = false;
     resetSession();
+    // Select before connect() so a virtual primary can use initial_viewport.
+    selectWindowSource(mode);
+    updateDisplayMode();
     desktopStatus(`${wanted ? "正在连接" : "已选择"}${desktopLabel()}，${wanted ? "尚未确认" : "尚未连接"}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
     setText("state", wanted ? "Connecting" : "Disconnected");
     if (socket && canRelease) {
@@ -1722,10 +1736,9 @@ export function createClient(options: ClientOptions = {}) {
       remoteWindows = value.desktop_backend === "windows";
       securityOptionsSupported = remoteWindows && value.security_options === true;
       desktopConfirmed = true;
-      // Keep a manual opt-out across reconnects to the same desktop kind.
-      const followsPrimary = value.viewport === true && (desktopMode === "physical" || remoteMac || remoteWindows);
-      if (nativeViewport !== followsPrimary && windowMode === "manual") windowMode = defaultWindowMode();
-      nativeViewport = followsPrimary;
+      // Headless fallback can return a different source than requested.
+      selectWindowSource(value.desktop);
+      nativeViewport = value.viewport === true && (desktopMode === "physical" || remoteMac || remoteWindows);
       finishViewport();
       updateCanvasDensity();
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;
@@ -1767,7 +1780,7 @@ export function createClient(options: ClientOptions = {}) {
       if (nativeViewport || value.resize === true) applyAutoResize(true);
       // Negotiate bounds before starting H.264: a Retina source can exceed the
       // encoder's native dimensions even when the visible stream fits easily.
-      configureVideoScale();
+      updateDisplayMode();
       inputChannels = value.data_channel === true;
       rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
       beginVideo();
@@ -3135,6 +3148,7 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
   function updateDisplayMode() {
+    viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || containCanvas());
     configureVideoScale();
     publishSessionView();
     updateCanvasDensity();
@@ -3312,7 +3326,6 @@ export function createClient(options: ClientOptions = {}) {
     if (entering || !fullscreen) fullscreenFit = fullscreen && !nativeViewport;
     if (!fullscreen) { if (!mobileLandscape) screenRotation.reset(); release(); unlockKeyboard(); }
     updateDisplayMode();
-    viewport.classList.toggle("fit", mobileLandscape || fullscreen || containCanvas());
     scheduleAutoResize();
     if (entering) {
       keyboardCaptureWanted = true;
