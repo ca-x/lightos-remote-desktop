@@ -24,10 +24,11 @@ jobs:
     env:
       TURBOJPEG_SOURCE: vendor
       TURBOJPEG_STATIC: '1'
+      WORKER_FEATURES: native,media-codec/bundled-jpeg
       RELEASE_TAG: ${{ inputs.version }}
     steps:
       - name: Install Arch build and runtime dependencies
-        run: pacman -Syu --noconfirm --needed git rust clang cmake nasm pkgconf ffmpeg python github-cli
+        run: pacman -Syu --noconfirm --needed git rust clang cmake nasm pkgconf ffmpeg ffnvcodec-headers python github-cli
       - name: Validate stable release tag
         shell: bash
         run: '[[ $RELEASE_TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]'
@@ -50,14 +51,28 @@ jobs:
           gh release view "$RELEASE_TAG" --json tagName --jq .tagName | grep -Fx "$RELEASE_TAG"
           expected=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
           test "$(git -C source rev-parse HEAD)" = "$expected"
+      - name: Supply FFmpeg 9.1 declarations for releases locked to the 9.0 bindings
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The 9.0.1 wrapper provides only CUcontext and CUstream. Arch's
+          # hwcontext_cuda.h also needs CUarray and CUDA_ARRAY3D_DESCRIPTOR.
+          if grep -A1 '^name = "ffmpeg-sys-next"$' Cargo.lock | grep -Fxq 'version = "9.0.1"'; then
+            header="$RUNNER_TEMP/ffmpeg-cuda.h"
+            printf '%s\n' '#include <ffnvcodec/dynlink_cuda.h>' '#undef CUDA_VERSION' > "$header"
+            echo "BINDGEN_EXTRA_CLANG_ARGS=-include $header" >> "$GITHUB_ENV"
+            # The system headers add enum variants unknown to ffmpeg-next 9.0.
+            echo "WORKER_FEATURES=$WORKER_FEATURES,ffmpeg-next/non-exhaustive-enums" >> "$GITHUB_ENV"
+          fi
       - name: Test native worker on Arch FFmpeg
         working-directory: source
         run: |
           cargo fetch --locked --target x86_64-unknown-linux-gnu
-          cargo test -p media-codec-ffmpeg --locked --features native,media-codec/bundled-jpeg
+          cargo test -p media-codec-ffmpeg --locked --features "$WORKER_FEATURES"
       - name: Build only the optional worker
         working-directory: source
-        run: cargo build -p media-codec-ffmpeg --release --locked --features native,media-codec/bundled-jpeg
+        run: cargo build -p media-codec-ffmpeg --release --locked --features "$WORKER_FEATURES"
       - name: Package worker, ABI manifest and runtime notices
         shell: bash
         run: bash tooling/scripts/package-arch-codec.sh "$PWD/source" "$PWD/dist"
