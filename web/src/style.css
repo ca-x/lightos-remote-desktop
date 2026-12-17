@@ -360,6 +360,12 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   --estimate: min(380px, calc(var(--mobile-width, 100vw) * .75 + var(--safe)), calc(var(--room) * .48));
   --deck-height: min(calc(var(--strip) + var(--measured-ime, var(--initial-ime, var(--estimate)))), calc(var(--room) - 64px));
 }
+/* In portrait Safari the bottom safe area can be zero even on a phone
+   with a home indicator. Estimate the full keyboard including the form
+   accessory until the visual viewport supplies a real measurement. */
+.iphone-browser .mobile-shortcuts[data-deck=true][data-system=true] {
+  --estimate: min(380px, calc(var(--mobile-width, 100vw) * 5 / 6), calc(var(--room) * .48));
+}
 /* Anchor the strip to the live visual viewport while the IME animates.
    Keep the deck height (and hence the remote resolution) on the settled
    measurement so intermediate frames do not reconfigure the display. */
@@ -377,6 +383,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 /* Align the initial split to even pixels until the IME reports its height. */
 @supports (height: round(down, 1px, 2px)) {
   .touch-desktop .mobile-shortcuts { --initial-ime: round(down, var(--estimate), 2px); }
+  .iphone-browser .mobile-shortcuts { --initial-ime: round(nearest, var(--estimate), 2px); }
 }
 .mobile-landscape .mobile-shortcuts { --strip: 46px; --safe: var(--lzc-safe-area-inset-bottom); }
 .mobile-landscape.software-keyboard-visible .mobile-shortcuts { --safe: 0px; }

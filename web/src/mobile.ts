@@ -280,6 +280,11 @@ export function createMobileControls(options: MobileOptions) {
     const frameKey = `${bounds.width}x${bounds.height}@${window.devicePixelRatio}`;
     if (docked() && frameKey !== imeFrame) {
       imeFrame = frameKey;
+      // Safari already subtracts its address bar from the layout viewport.
+      // The first system keyboard still includes a form accessory row.
+      const browserInsets = (window.screen?.height ?? 0) - bounds.height;
+      viewport.classList.toggle("iphone-browser", /iPhone/.test(window.navigator?.userAgent ?? "") &&
+        bounds.width < bounds.height && browserInsets > 80);
       imeHeight = 0;
       pendingInset = 0;
       if (measurement !== null) clearTimeout(measurement);
