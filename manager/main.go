@@ -17,6 +17,7 @@ import (
 var webAssets embed.FS
 
 type desktopTarget struct {
+	ManagerViewer      bool           `json:"manager_viewer,omitempty"`
 	RuntimeVersion     string         `json:"runtime_version,omitempty"`
 	AvailableVersion   string         `json:"available_version,omitempty"`
 	Installed          bool           `json:"installed"`
@@ -106,6 +107,7 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 		requesting, _ := target.Permissions["requesting"].(bool)
 		if target.Managed {
 			target.CanConnect = target.CanLaunch && target.Installed
+			target.ManagerViewer = target.CanConnect && !target.RequiresConsent && s.runtimes.viewerVersion(target.agent) != ""
 			continue
 		}
 		target.CanConnect = target.Online && target.Enabled && target.Ready &&

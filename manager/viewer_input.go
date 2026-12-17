@@ -64,5 +64,5 @@ func (s *server) viewerInput(w http.ResponseWriter, r *http.Request, targetID st
 	request := r.Clone(r.Context())
 	request.URL.Path = "/desktop/" + viewerID + "/viewer-input"
 	request.URL.RawPath = ""
-	s.hosts.proxy(w, request)
+	s.hosts.proxy(w, request, nil)
 }

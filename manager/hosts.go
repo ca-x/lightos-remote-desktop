@@ -326,7 +326,7 @@ func (h *hostRegistry) register(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request) {
+func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request, catalog *runtimeCatalog) {
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host && origin != "http://"+r.Host {
 		writeFailure(w, http.StatusForbidden, "invalid_desktop_origin")
 		return
@@ -353,7 +353,16 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请从另一台设备连接此远程桌面。 / Connect to this desktop from another device.", http.StatusForbidden)
 		return
 	}
-	if !record.desktopReady() {
+	// An actual same-origin navigation can use the bundled page. Never
+	// launch from a prefetch, cross-site link, or consent-pending request.
+	localVersion := ""
+	if (path == "" || path == "index.html") && r.Method == http.MethodGet && canLaunch && record.registration.ControlService != "" &&
+		!record.registration.Desktop.RequiresConsent && r.Header.Get("Sec-Fetch-Site") == "same-origin" &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
+		r.Header.Get("Purpose") == "" && r.Header.Get("Sec-Purpose") == "" {
+		localVersion = catalog.viewerVersion(record.registration.Agent)
+	}
+	if !record.desktopReady() && localVersion == "" {
 		if (path == "" || path == "index.html") && r.Method == http.MethodGet && canLaunch {
 			openURL := "/open.html?id=" + id
 			if r.URL.Query().Get("from") == "lightos" {
@@ -373,6 +382,11 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer api.Close()
+	if localVersion != "" {
+		cancel()
+		writeManagedPage(w, record, localVersion)
+		return
+	}
 	deviceProxy, err := api.NewDeviceProxy(device.GetDeviceApiUrl())
 	if err != nil {
 		cancel()

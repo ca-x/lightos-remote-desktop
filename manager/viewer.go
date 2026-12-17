@@ -26,6 +26,7 @@ type viewerAsset struct {
 }
 type viewerBundle struct {
 	revision string
+	page     string
 	files    map[string]viewerAsset
 }
 
@@ -55,7 +56,17 @@ var viewer = sync.OnceValue(func() viewerBundle {
 		}
 		files[name] = viewerAsset{data, buf.Bytes(), mime}
 	}
-	return viewerBundle{hex.EncodeToString(sum.Sum(nil)), files}
+	bundle := viewerBundle{revision: hex.EncodeToString(sum.Sum(nil)), files: files}
+	// The manager and the device package are produced by the same viewer
+	// build. Never use an old or incomplete entry point with newer assets.
+	data, err := os.ReadFile(filepath.Join(viewerDirectory(), "index.html"))
+	if err == nil && len(data) <= 2<<20 {
+		page := string(data)
+		if strings.Contains(page, "__LIGHTOS_VERSION__") && strings.Contains(page, `src="./app.js"`) && strings.Contains(page, `href="./style.css"`) {
+			bundle.page = strings.NewReplacer(`src="./app.js"`, `src="/viewer/app.js?v=`+bundle.revision+`"`, `href="./style.css"`, `href="/viewer/style.css?v=`+bundle.revision+`"`).Replace(page)
+		}
+	}
+	return bundle
 })
 
 // Older runtimes and builds with different assets keep their own relative URLs.
@@ -76,6 +87,10 @@ func viewerHandler() http.Handler {
 	fallback := http.FileServer(http.Dir(viewerDirectory()))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Path
+		if name == "" || name == "index.html" {
+			http.NotFound(w, r)
+			return
+		}
 		bundle := viewer()
 		file, ok := bundle.files[name]
 		if !ok || r.URL.RawQuery != "v="+bundle.revision {

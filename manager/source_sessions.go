@@ -106,7 +106,7 @@ func (s *server) desktop(w http.ResponseWriter, r *http.Request) {
 	record, exists := s.hosts.hosts[id]
 	s.hosts.mu.Unlock()
 	if exists && record.source == nil {
-		s.hosts.proxy(w, r)
+		s.hosts.proxy(w, r, s.runtimes)
 		return
 	}
 	record, err := s.sourceSession(r, id)

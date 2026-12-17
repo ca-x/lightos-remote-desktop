@@ -554,10 +554,9 @@
     p.connect.hidden = !canConnect;
     if (canConnect) {
       const enter = requestOnConnect ? (zh ? "授权并连接" : "Allow and connect") : state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
-      // A registered, ready viewer can open through the authorized gateway.
-      // Only a cold host needs the extra launch page and discovery round-trip.
-      const warm = item.can_connect && item.ready && /^[a-f0-9]{32}$/.test(item.id) && item.url === "/desktop/"+item.id+"/";
-      p.connect.href = requestOnConnect ? "#permission-dialog" : item.can_launch && !warm ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
+      // A verified local viewer can launch a cold device from the session page.
+      const direct = item.can_connect && (item.ready || item.manager_viewer) && /^[a-f0-9]{32}$/.test(item.id) && item.url === "/desktop/"+item.id+"/";
+      p.connect.href = requestOnConnect ? "#permission-dialog" : item.can_launch && !direct ? `/open.html?id=${encodeURIComponent(item.id)}` : item.url;
       p.connectLabel.textContent = enter;
       p.connect.ariaLabel = `${enter}: ${item.name}`;
     } else {
@@ -688,6 +687,7 @@
         try { const url = new URL(item.url, location.href); return url.protocol === "https:" && !url.username && !url.password || url.origin === location.origin && url.pathname.startsWith("/desktop/"); } catch { return false; }
       });
       if (scope !== permissionRefresh || document.hidden) return;
+      if (!mobile && viewerQuery && targets.some(item => item.manager_viewer && item.can_connect)) prepareViewer();
       render(targets); warning.textContent = copy.unavailable; warning.hidden = !data.unavailable?.length;
       refreshMacPermissions();
     } catch (error) {
@@ -712,6 +712,24 @@
       const response = await fetch("/api/control-preferences", {cache:"no-store", signal:AbortSignal.timeout(1800)});
       if (response.ok) controls = await response.json();
     } catch { /* The live viewer also synchronizes on focus. */ }
+  }
+
+  // Only fetch static files after an eligible device is listed. Leave
+  // launch, authorization and the WebSocket to the opened desktop window.
+  let preparedQuery = "";
+  function prepareViewer() {
+    if (viewerQuery === preparedQuery || navigator.connection?.saveData) return;
+    preparedQuery = viewerQuery;
+    const script = document.createElement("link");
+    script.rel = "modulepreload";
+    script.crossOrigin = "anonymous";
+    script.href = "/viewer/app.js" + viewerQuery;
+    const style = document.createElement("link");
+    style.rel = "prefetch";
+    style.as = "style";
+    style.crossOrigin = "anonymous";
+    style.href = "/viewer/style.css" + viewerQuery;
+    document.head.append(script,style);
   }
 
   async function enterMobileDesktop(target) {
