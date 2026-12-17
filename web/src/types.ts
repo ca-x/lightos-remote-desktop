@@ -22,6 +22,8 @@ export interface ControlState {
   ready: boolean;
   authorizationPending?: boolean;
   requestSecurityOptions?: () => void;
+  switchApp?: () => void;
+  switchAppShortcut?: string;
   waitingForFrame?: boolean;
   retainedFrame?: boolean;
   recovery?: { showAfter: number; retryAt: number; retry: () => void };

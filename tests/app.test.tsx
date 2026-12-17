@@ -166,6 +166,24 @@ it("lets a phone choose the full keyboard without leaving the settings panel", a
   expect(within(document.querySelector(".lightbook-deck") as HTMLElement).getAllByRole("button",{name:"Super"})).toHaveLength(2);
 });
 
+it("sends the Android app switch action once, without treating the click as Shift", async () => {
+  vi.stubGlobal("navigator", {maxTouchPoints:5,userAgent:"Android",platform:"Linux",languages:["en-US"],language:"en-US"});
+  render(<App/>);
+  await waitFor(()=>expect(createClient).toHaveBeenCalledTimes(1));
+  const callbacks=vi.mocked(createClient).mock.calls[0][0]!;
+  const switchApp=vi.fn();
+  const state={ready:true,wanted:true,audioAvailable:false,audioEnabled:false,resizeAvailable:false,desktopMode:"physical",
+    switchingDesktop:false,refreshingDesktops:false,choices:[],outputs:[],switchApp,switchAppShortcut:"Ctrl+Alt+Tab"};
+  await act(async()=>callbacks.onControls?.(state));
+  fireEvent.click(document.getElementById("tab-settings")!);
+  const action=screen.getByRole("button",{name:/^Switch remote app\s*Ctrl\+Alt\+Tab$/});
+  fireEvent.click(action);
+  expect(switchApp.mock.calls).toEqual([[]]);
+  await act(async()=>callbacks.onControls?.({...state,switchingDesktop:true}));
+  fireEvent.click(action);
+  expect(switchApp).toHaveBeenCalledTimes(1);
+});
+
 it("retains the selected panel when replacing tabs with shortcuts and synchronizes audio", async () => {
   vi.stubGlobal("navigator", { maxTouchPoints:5,userAgent:"Android",platform:"Linux",languages:["en-US"],language:"en-US" });
   render(<App/>);await waitFor(()=>expect(createClient).toHaveBeenCalledTimes(1));

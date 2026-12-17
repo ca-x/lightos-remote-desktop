@@ -108,6 +108,8 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
     <section className="settings-section"><h3>{t("inputSettings")}</h3>
       {setRemoteInput && <Switch label={t("remoteInput")} checked={!!view.remoteInput} disabled={!controls.ready}
         onChange={()=>setRemoteInput(!view.remoteInput)}/>}
+      {controls.switchApp && <button type="button" className="dock-action" disabled={!controls.ready || controls.switchingDesktop}
+        onClick={() => controls.switchApp?.()}>{t("switchApp")}{controls.switchAppShortcut && <span>{controls.switchAppShortcut}</span>}</button>}
       <button type="button" className="dock-action" disabled={!controls.ready} onClick={()=>utility("keyboard")}>{t("sendChord")}<ChevronRight size={16}/></button>
       <button type="button" className="dock-action" disabled={!controls.ready} onClick={()=>utility("clipboard")}>{t("clipboard")}<ChevronRight size={16}/></button>
     </section>

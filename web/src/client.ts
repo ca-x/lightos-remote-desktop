@@ -305,7 +305,7 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardCaptured = false;
   let pointerInsideDesktop = false;
   let keyboardCaptureWanted = true;
-  let keyboardRequest = false;
+  let keyboardRequest: "native" | "browser" | null = null;
   let keyboardToken = 0;
   let desktopMode = "virtual";
   let remoteMac = false;
@@ -347,7 +347,7 @@ export function createClient(options: ClientOptions = {}) {
   const keyboardInput = element("mobile-input");
   const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput;
   const nativeInput = createNativeInput((code, pressed) => {
-    if (!ready || desktopPaused || destroyed || !pointerInsideDesktop || (!document.hasFocus() && !nativeInput.ownsWaylandFocus())) return;
+    if (!remoteInput || !canCaptureKeyboard(nativeInput.ownsWaylandFocus())) return;
     if (pressed) pressKey(code, keys.has(code));
     else liftKey(code);
   }, (reason) => {
@@ -358,7 +358,6 @@ export function createClient(options: ClientOptions = {}) {
     if (mobile?.isTouch()) return;
     if (remoteInput) {
       if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
-      void nativeInput.refresh().then(() => captureKeyboard());
     } else mobile?.focusDesktop();
   }
   let uploadAvailable=false;
@@ -488,6 +487,8 @@ export function createClient(options: ClientOptions = {}) {
   // callback. Consume the latter before WebView navigates to the manager.
   let lastMobileEscape = -Infinity;
   let mobileEscapeDown = false;
+  let tabletSwitchActive = false;
+  let androidSwitchHeld = false;
   let androidFullscreenExit = -Infinity;
   let enteringFullscreen = false;
   function sendEscapeTap() {
@@ -512,6 +513,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function unlockKeyboard() {
     keyboardToken += 1;
+    if (keyboardRequest === "native") keyboardRequest = null;
     nativeInput.stop();
     try { navigator.keyboard?.unlock(); } catch {}
     keyboardCaptured = false;
@@ -519,17 +521,36 @@ export function createClient(options: ClientOptions = {}) {
     updateKeyboardCapture();
   }
 
+  function canCaptureKeyboard(waylandFocus = false): boolean {
+    return ready && !desktopPaused && !destroyed && keyboardCaptureWanted && !document.hidden &&
+      (pointerInsideDesktop || !!(mobile?.isTouch() && nativeDesktopFullscreen())) &&
+      (waylandFocus || (document.hasFocus() && keyboardFocused())) &&
+      !(options.isToolsOpen?.() ?? !element("tool-panel").hidden);
+  }
+
   async function captureKeyboard() {
-    if (!ready || destroyed || keyboardRequest || keyboardCaptured || !keyboardCaptureWanted || (!pointerInsideDesktop && !(mobile?.isTouch() && nativeDesktopFullscreen())) || document.hidden || !document.hasFocus() || !keyboardFocused()) return;
-    if (options.isToolsOpen?.() ?? !element("tool-panel").hidden) return;
-    if (remoteInput && nativeInput.available && !mobile?.isTouch()) {
-      const token = keyboardToken;keyboardRequest = true;composing = false;
-      const result = await nativeInput.start();keyboardRequest = false;
-      if (token !== keyboardToken || !ready || destroyed) return;
-      if (!document.hasFocus() && !nativeInput.ownsWaylandFocus()) { release();unlockKeyboard();return; }
-      keyboardCaptured = result.ok;updateKeyboardCapture();
-      setText("keyboard-state", result.ok ? "Remote keyboard active. Shortcuts and input methods are handled by the remote computer. Ctrl+Alt+Shift+Esc releases capture." : result.reason || "Native keyboard capture unavailable.");
-      if (result.ok || !isDesktopFullscreen()) return;
+    if (keyboardRequest || keyboardCaptured || !canCaptureKeyboard()) return;
+    const token = keyboardToken;
+    if (remoteInput && !mobile?.isTouch() && typeof fetch === "function") {
+      // Focus, pointer entry and fullscreen share one probe. Do not let
+      // browser keyboard.lock win while the native shortcut lease is pending.
+      keyboardRequest = "native";
+      try {
+        const available = await nativeInput.refresh();
+        if (token !== keyboardToken || !remoteInput || !canCaptureKeyboard()) return;
+        if (available) {
+          composing = false;
+          const result = await nativeInput.start();
+          if (token !== keyboardToken) return;
+          if (!remoteInput || !canCaptureKeyboard(nativeInput.ownsWaylandFocus())) { release();unlockKeyboard();return; }
+          keyboardCaptured = result.ok && nativeInput.active();
+          updateKeyboardCapture();
+          setText("keyboard-state", keyboardCaptured ? "Remote keyboard active. Shortcuts and input methods are handled by the remote computer. Ctrl+Alt+Shift+Esc releases capture." : result.reason || "Native keyboard capture unavailable.");
+          if (keyboardCaptured || !isDesktopFullscreen()) return;
+        }
+      } finally {
+        if (token === keyboardToken) keyboardRequest = null;
+      }
     }
     if (!isDesktopFullscreen()) { setText("keyboard-state", remoteInput ? nativeInput.reason : "使用本地输入法");return; }
     if (mobile?.isTouch() && !nativeDesktopFullscreen()) return;
@@ -537,14 +558,13 @@ export function createClient(options: ClientOptions = {}) {
       setText("keyboard-state", "浏览器不支持键盘捕获。系统截走的组合键可用下方通用发送器发送。");
       return;
     }
-    const token = keyboardToken;
-    keyboardRequest = true;
+    keyboardRequest = "browser";
     try {
       // A fullscreen shortcut lock must leave input-source switching to the viewer.
-      if (mobile?.isTouch()) await navigator.keyboard.lock(["Escape"]);
+      if (mobile?.isTouch()) await navigator.keyboard.lock(["Escape", "Tab", "MetaLeft", "MetaRight"]);
       else if (remoteInput) await navigator.keyboard.lock();
       else await navigator.keyboard.lock(["Escape", "Tab", "F1", "F3", "F5", "F11", "F12"]);
-      if (token !== keyboardToken || !ready || destroyed || document.hidden || !document.hasFocus() || !isDesktopFullscreen() || !keyboardFocused()) {
+      if (token !== keyboardToken || !isDesktopFullscreen() || !canCaptureKeyboard()) {
         navigator.keyboard.unlock();
         return;
       }
@@ -557,7 +577,7 @@ export function createClient(options: ClientOptions = {}) {
         message(`Keyboard capture unavailable: ${errorMessage(error)}`);
       }
     } finally {
-      keyboardRequest = false;
+      keyboardRequest = null;
       if (token !== keyboardToken) void captureKeyboard();
     }
   }
@@ -1129,6 +1149,8 @@ export function createClient(options: ClientOptions = {}) {
     const recovery = wanted && failures >= 4 && !authorizationPending
       ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
+      switchApp: lockScreenEpoch === null ? switchApp : undefined,
+      switchAppShortcut: remoteMac && isAndroidPlatform() ? "Ctrl+Alt+Tab" : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
@@ -1179,6 +1201,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function release() {
     clipboardKeyEvent = null;
+    tabletSwitchActive = androidSwitchHeld = false;
     mobile?.endModifiedAction();
     lightBook?.reset();
     screenTrackpad?.reset();
@@ -2712,6 +2735,8 @@ export function createClient(options: ClientOptions = {}) {
   function physicalCode(event: KeyboardEvent) {
     if (event.code && event.code !== "Unidentified") return event.code;
     if (event.isComposing || event.keyCode === 229) return "";
+    if (event.keyCode === 9) return "Tab";
+    if (event.key === "Meta") return event.location === 2 ? "MetaRight" : "MetaLeft";
     if (event.keyCode >= 65 && event.keyCode <= 90) return "Key" + String.fromCharCode(event.keyCode);
     if (event.keyCode >= 48 && event.keyCode <= 57) return "Digit" + String.fromCharCode(event.keyCode);
     if (/^[a-z]$/i.test(event.key)) return "Key" + event.key.toUpperCase();
@@ -2848,13 +2873,39 @@ export function createClient(options: ClientOptions = {}) {
     return mobile?.isTouch() && (event.code === "Escape" || event.key === "Escape" ||
       event.key === "Esc" || event.keyCode === 27 || (isAndroidPlatform() && event.key === "BrowserBack"));
   }
-  function remoteEscapeAllowed(event: KeyboardEvent) {
-    return ready && !desktopPaused && !event.defaultPrevented && !event.ctrlKey && !event.altKey &&
-      !event.shiftKey && !event.metaKey && !event.isComposing && event.keyCode !== 229 &&
+  function remoteKeyAllowed(event: KeyboardEvent) {
+    return ready && !desktopPaused && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
       !composing && !mobile?.composing() && !options.isToolsOpen?.() &&
       !document.querySelector('.settings-shell.is-open,[role="menu"][data-state="open"],[role="listbox"]') &&
       (document.activeElement === keyboardInput || !document.activeElement?.matches("input,textarea,select,[contenteditable=true]"));
   }
+  function remoteEscapeAllowed(event: KeyboardEvent) {
+    return !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && remoteKeyAllowed(event);
+  }
+
+  // Like Escape, a physical Tab can target a dock button left focused after
+  // changing modes. Handle the chord before the browser moves focus.
+  listen(window, "keydown", event => {
+    if (!mobile?.isTouch() || physicalCode(event) !== "Tab") return;
+    const command = event.metaKey && !event.altKey && !event.ctrlKey;
+    // Android reserves Meta+Tab before it reaches Chrome or a WebView.
+    // Only translate the alternative for Android viewers of a Mac.
+    const alternative = isAndroidPlatform() && remoteMac && event.ctrlKey && event.altKey && !event.metaKey;
+    if ((!command && !alternative) || !remoteKeyAllowed(event) || document.hidden || !document.hasFocus() ||
+        lockScreenEpoch !== null || element("mobile-shortcuts").dataset?.panel === "settings") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat || adjustingDisplay()) return;
+    if (alternative) {
+      switchApp(event.shiftKey);
+      androidSwitchHeld = true;
+      return;
+    }
+    // Leave Command held so repeated Tab presses cycle across several apps.
+    if (tabletSwitchActive && keys.has(KEY_CODES.Tab)) liftKey(KEY_CODES.Tab);
+    hardwareKey(event);
+    tabletSwitchActive = keys.has(KEY_CODES.Tab);
+  }, { capture: true });
   listen(window, "keydown", event => {
     if (!mobileEscape(event)) return;
     mobileEscapeDown = true;
@@ -2878,6 +2929,25 @@ export function createClient(options: ClientOptions = {}) {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; }
     const escape = mobileEscape(event);
     const code = escape ? KEY_CODES.Escape : KEY_CODES[physicalCode(event)];
+    if (androidSwitchHeld) {
+      // sendChord already released the physical modifiers. Don't re-press
+      // them from the modifier flags on the trailing keyup events.
+      if (!event.ctrlKey && !event.altKey) androidSwitchHeld = false;
+      if (!keys.has(code) && (code === KEY_CODES.Tab || ["Control", "Alt", "Shift"].includes(event.key) ||
+          /^(Control|Alt|Shift)(Left|Right)$/.test(event.code))) {
+        event.preventDefault();
+        return;
+      }
+    }
+    if (tabletSwitchActive && !event.metaKey) {
+      // A WebView can omit Tab up, or report only the final right Command
+      // up after we inferred a left Command from the Tab modifier flags.
+      tabletSwitchActive = false;
+      if (liftKey(KEY_CODES.Tab)) event.preventDefault();
+      for (const meta of [KEY_CODES.MetaLeft, KEY_CODES.MetaRight]) {
+        if (liftKey(meta)) event.preventDefault();
+      }
+    }
     if (escape) {
       // Chrome on Android can consume keydown to exit HTML fullscreen even
       // after keyboard.lock succeeds. Only repair that specific orphaned up.
@@ -3281,6 +3351,11 @@ export function createClient(options: ClientOptions = {}) {
       if (send({ type: "security_options" })) return;
     }
     options.onSecurityNotice?.(translate("Ctrl+Alt+Del needs an active, unlocked desktop."));
+  }
+  function switchApp(reverse = false) {
+    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || switchingDesktop) return;
+    const modifier = remoteMac ? KEY_CODES.MetaLeft : KEY_CODES.AltLeft;
+    sendChord(reverse ? [modifier, KEY_CODES.ShiftLeft, KEY_CODES.Tab] : [modifier, KEY_CODES.Tab]);
   }
   function sendChord(chord: number[]) {
     if (isSecurityChord(chord)) return requestSecurityOptions();

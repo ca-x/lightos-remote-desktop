@@ -159,6 +159,7 @@ function harness(pathname = "/", storage = new Map(), clientOptions = {}, pixelR
   window.AudioContext = AudioContext;
   const navigator = { platform, maxTouchPoints: touchPoints, clipboard: { readText: async () => "local text" } };
   const context = vm.createContext({ document, window, navigator, AbortController, AbortSignal, WebSocket, clientOptions,
+    fetch: clientOptions.probe,
     setInterval, clearInterval,
     get VideoDecoder() { return window.VideoDecoder; },
     get EncodedVideoChunk() { return window.EncodedVideoChunk; },
@@ -518,7 +519,10 @@ test("desktop discovery refresh stays prefix-relative, reports errors and ignore
   const socket = app.ready();
   desktopReady(socket, "virtual", { desktops: [desktopChoices[0],
     { mode: "physical", label: "物理桌面", available: false, reason: "没有可用会话" }] });
-  app.run("globalThis.discoveryRequests = []; globalThis.fetch = (url, options) => new Promise(resolve => discoveryRequests.push({url: String(url), options, resolve}))");
+  app.run(`globalThis.discoveryRequests = [];
+    globalThis.fetch = (url, options) => String(url).includes("/viewer-input?")
+      ? Promise.resolve({ ok: false })
+      : new Promise(resolve => discoveryRequests.push({url: String(url), options, resolve}))`);
   app.run("void client.refreshDesktops()");
   const request = app.run("discoveryRequests[0]");
   assert.equal(request.url, "https://desktop.test/gateway/opaque/desktops");
@@ -648,6 +652,126 @@ test("toolbar tap opens without moving, cancelled drag restores location and rel
   handle.fire("pointercancel", { pointerId: 2 });
   assert.equal(app.nodes.tools.style.values["--tool-x"], original);
   assert.equal(handle.hasPointerCapture(2), false);
+});
+
+test("focused desktop awaits one native probe and keeps Command+Tab on the remote Mac", async t => {
+  const probes = [];
+  const app = harness("/desktop/test/", new Map(), {
+    probe: url => new Promise(resolve => probes.push({ url: String(url), resolve })),
+  }, 1, 0, "MacIntel");
+  t.after(() => app.run("client.destroy()"));
+  const locks = [];
+  app.navigator.keyboard = { lock: async () => locks.push(true), unlock() {} };
+  app.document.title = "Test desktop";
+  assert.equal(probes.length, 0, "cold desktop cannot yet advertise the viewing runtime");
+  const desktop = app.ready();
+  app.nodes.desktop.fire("focus");
+  await app.nodes.viewport.requestFullscreen();
+  await flush();
+  assert.equal(probes.length, 1);
+  assert.equal(probes[0].url, "https://desktop.test/desktop/test/viewer-input?capabilities=true");
+  assert.equal(locks.length, 0, "fullscreen must not race the native probe");
+  probes[0].resolve({ ok: true, json: async () => ({ available: true }) });
+  await flush();
+  assert.equal(app.sockets.length, 2);
+  const capture = app.sockets[1];
+  assert.equal(capture.url, "wss://desktop.test/desktop/test/viewer-input");
+  capture.open();
+  assert.deepEqual(capture.sent, [{ type: "capture", title: app.document.title }]);
+  capture.json({ type: "ready", backend: "macos" });
+  await flush();
+  assert.equal(locks.length, 0);
+  assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "true");
+  desktop.sent.length = 0;
+  for (const [code, pressed] of [[125,true],[15,true],[15,false],[125,false]]) {
+    capture.json({ type: "key", code, pressed });
+  }
+  assert.deepEqual(desktop.sent.map(({code, pressed}) => [code, pressed]), [[125,true],[15,true],[15,false],[125,false]]);
+  app.document.focused = false;
+  app.window.fire("blur");
+  assert.equal(capture.readyState, 2);
+  assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "false");
+});
+
+test("obsolete native probes cannot start capture or override a new focus request", async t => {
+  const probes = [];
+  const app = harness("/", new Map(), {
+    probe: () => new Promise(resolve => probes.push(available => resolve({ ok: true, json: async () => ({available}) }))),
+  }, 1, 0, "MacIntel");
+  t.after(() => app.run("client.destroy()"));
+  app.ready();
+  app.document.focused = false;
+  app.window.fire("blur");
+  app.document.focused = true;
+  app.window.fire("focus");
+  assert.equal(probes.length, 2);
+  probes[0](true);
+  await flush();
+  assert.equal(app.sockets.length, 1);
+  probes[1](false);
+  await flush();
+  assert.equal(app.sockets.length, 1);
+  app.nodes.desktop.fire("focus");
+  assert.equal(probes.length, 3);
+  app.document.fire("pointermove", { clientX: 0, clientY: 0, pointerType: "mouse" });
+  probes[2](true);
+  await flush();
+  assert.equal(app.sockets.length, 1);
+});
+
+test("native capture honors local input, tools, pending window blur and disconnect", async t => {
+  const probes = [];
+  const app = harness("/", new Map([["lightos-desktop-remote-input", "off"]]), {
+    probe: () => new Promise(resolve => probes.push(() => resolve({ ok: true, json: async () => ({available: true}) }))),
+  }, 1, 0, "MacIntel");
+  t.after(() => app.run("client.destroy()"));
+  const desktop = app.ready();
+  await flush();
+  assert.equal(probes.length, 0);
+  app.run("client.setRemoteInput(true)");
+  app.nodes["tools-toggle"].fire("click");
+  probes[0]();
+  await flush();
+  assert.equal(app.sockets.length, 1);
+  app.nodes.desktop.fire("pointerdown", { button: 0, pointerId: 1, clientX: 30, clientY: 30 });
+  probes[1]();
+  await flush();
+  const capture = app.sockets[1];
+  capture.open();
+  app.document.focused = false;
+  app.window.fire("blur");
+  assert.equal(capture.readyState, 2, "a pending Mac handshake cannot claim Wayland focus");
+  capture.json({ type: "ready", backend: "macos" });
+  await flush();
+  assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "false");
+  app.document.focused = true;
+  app.window.fire("focus");
+  await flush();
+  desktop.finishClose();
+  await flush();
+  assert.equal(app.sockets.at(-1).readyState, 2);
+  assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "false");
+});
+
+test("native capture failure allows a single browser fullscreen fallback", async t => {
+  const app = harness("/", new Map(), {
+    probe: async () => ({ ok: true, json: async () => ({available: true}) }),
+  }, 1, 0, "MacIntel");
+  t.after(() => app.run("client.destroy()"));
+  let locks = 0;
+  app.navigator.keyboard = { lock: async () => { locks++; }, unlock() {} };
+  app.ready();
+  await app.nodes.viewport.requestFullscreen();
+  await flush();
+  const capture = app.sockets[1];
+  capture.open();
+  assert.equal(locks, 0);
+  capture.json({type:"error", message:"Permission required"});
+  await flush();
+  assert.equal(capture.readyState, 2);
+  assert.equal(locks, 1);
+  assert.equal(app.sockets.length, 2);
+  assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "true");
 });
 
 test("fullscreen reserves shortcuts without taking the local input method and emergency escape releases capture", async () => {
@@ -2284,4 +2408,93 @@ test("native Copy menu uses the remote selection and deduplicates only a paired 
   assert.equal(socket.sent.filter(command=>command.type==="clipboard_copy_key").length,2,"a separate menu invocation must copy again");
   assert(socket.sent.filter(command=>command.type==="clipboard_copy_key").every(command=>command.semantic));
   app.run("client.destroy()");
+});
+
+test("tablet Command+Tab reaches the remote Mac after a dock button retained focus", () => {
+  for (const platform of ["Android", "iPad"]) {
+    let tools = false;
+    const app = harness("/", new Map(), {isToolsOpen: () => tools}, 1, 5, platform);
+    const socket = app.ready();
+    const button = app.nodes["mobile-fullscreen-rotate"];
+    button.focus();
+    button.matches = () => false;
+    app.document.querySelector = () => null;
+    socket.sent.length = 0;
+    const tab = {code: "Tab", key: "Tab", target: button, metaKey: true};
+    const key = (code, pressed) => ({type: "key", code, pressed});
+    assert.ok(app.window.fire("keydown", tab).defaultPrevented);
+    app.window.fire("keydown", {...tab,repeat:true});
+    app.window.fire("keyup", tab);
+    app.window.fire("keydown", {...tab,code:"",shiftKey:true});
+    // Some WebViews omit Tab up when Command is held. Releasing Command must end the chord.
+    app.window.fire("keyup", {target:button, code:"MetaLeft",metaKey:false,shiftKey:true});
+    app.window.fire("keyup", {target:button, code:"ShiftLeft",metaKey:false,shiftKey:false});
+    assert.deepEqual(socket.sent.filter(c=>c.type==="key"),[
+      key(125,true),key(15,true),key(15,false),key(42,true),key(15,true),key(15,false),key(125,false),key(42,false)
+    ]);
+    // With focus on a button only the Tab event may reveal Command.
+    // Its synthetic left-side modifier must also end on a right-side up.
+    socket.sent.length = 0;
+    app.window.fire("keydown",tab);
+    app.window.fire("keyup",tab);
+    app.window.fire("keyup",{target:button,key:"Meta",location:2,metaKey:false});
+    assert.deepEqual(socket.sent,[key(125,true),key(15,true),key(15,false),key(125,false)]);
+    socket.sent.length = 0;
+    tools = true;
+    app.window.fire("keydown",tab);
+    tools = false;
+    app.window.fire("keydown",{...tab,isComposing:true});
+    button.matches = () => true;
+    app.window.fire("keydown",tab);
+    assert.deepEqual(socket.sent,[]);
+    button.matches = () => false;
+    for (let i=0;i<2;i++) {
+      app.window.fire("keydown",{target:button,code:"Escape",key:"Escape"});
+      app.window.fire("keyup",{target:button,code:"Escape",key:"Escape"});
+    }
+    assert.deepEqual(socket.sent,[key(1,true),key(1,false),key(1,true),key(1,false)]);
+  }
+});
+
+test("Android can switch Mac apps without pressing the tablet's reserved Meta+Tab", () => {
+  let controls;
+  const app=harness("/",new Map(),{onControls:value=>{controls=value;}},1,5,"Android");
+  const socket=app.sockets[0];socket.open();
+  socket.json({type:"ready",width:1280,height:720,desktop_backend:"macos",key_chords:true});
+  app.document.querySelector=()=>null;
+  const target=app.nodes.desktop;
+  target.focus();target.matches=()=>false;
+  socket.sent.length=0;
+  for(const shiftKey of [false,true]){
+    const tab={target,code:"",key:"Tab",ctrlKey:true,altKey:true,shiftKey};
+    assert.ok(app.window.fire("keydown",tab).defaultPrevented);
+    app.window.fire("keyup",tab);
+    app.window.fire("keyup",{target,code:"ControlLeft",altKey:true});
+    app.window.fire("keyup",{target,code:"AltLeft"});
+  }
+  controls.switchApp();
+  assert.deepEqual(socket.sent.filter(c=>c.type!=="release"),[
+    {type:"chord",codes:[125,15]},{type:"chord",codes:[125,42,15]},{type:"chord",codes:[125,15]}
+  ]);
+});
+
+test("the app switch action uses the target's shortcut and respects lock and disconnect", () => {
+  for(const backend of ["windows","macos","wayland"]){
+    let controls;
+    const app=harness("/",new Map(),{onControls:value=>{controls=value;}});
+    const socket=app.sockets[0];socket.open();
+    const ready={type:"ready",width:1280,height:720,desktop_backend:backend,key_chords:true};
+    socket.json(ready);
+    socket.sent.length=0;
+    const switchApp=controls.switchApp;
+    switchApp();
+    assert.deepEqual(socket.sent.filter(c=>c.type==="chord"),[{type:"chord",codes:[backend==="macos"?125:56,15]}]);
+    socket.json({...ready,lock_screen_epoch:1});
+    const before=socket.sent.length;
+    switchApp();
+    assert.equal(socket.sent.length,before);
+    socket.finishClose();
+    switchApp();
+    assert.equal(socket.sent.length,before);
+  }
 });

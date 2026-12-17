@@ -8,17 +8,23 @@ export function createNativeInput(key: (code: number, pressed: boolean) => void,
   const probe = new URL(endpoint);probe.searchParams.set("capabilities", "true");
   let reason = "Native keyboard capture requires the current device's runtime", lastProbe = 0;
   async function refresh() {
-    if (Date.now() - lastProbe < 5000) return available;
-    lastProbe = Date.now();
+    // Only cache an affirmative reply. The manager may still be starting
+    // the target when the page opens, and a stale focus must not renew it.
+    if (available && Date.now() - lastProbe < 5000) return true;
+    const generation = epoch;
     try {
       const response = await fetch(probe, { credentials: "same-origin", signal: AbortSignal.timeout(3000) });
       const value = response.ok ? await response.json() : null;
+      if (generation !== epoch) return false;
       available = value?.available === true;
+      if (available) lastProbe = Date.now();
       if (typeof value?.reason === "string") reason = value.reason;
-    } catch { available = false; }
+    } catch {
+      if (generation !== epoch) return false;
+      available = false;
+    }
     return available;
   }
-  void refresh();
   function stop() {
     epoch++;pending = active = false;backend = "";
     clearInterval(heartbeat);heartbeat = undefined;
@@ -27,12 +33,13 @@ export function createNativeInput(key: (code: number, pressed: boolean) => void,
     if (previous) { previous.onmessage = previous.onclose = previous.onerror = null;previous.close(); }
   }
   return {
-    get available() { return available; },
     get reason() { return reason; },
     refresh,
     active: () => active,
     acquiring: () => pending,
-    ownsWaylandFocus: () => pending || backend === "wayland",
+    // On Linux the Wayland helper can take focus just before its
+    // "acquiring" message arrives. Other platforms must honor blur.
+    ownsWaylandFocus: () => backend === "wayland" || (pending && /^Linux/i.test(navigator.platform)),
     start(): Promise<{ok:boolean;reason?:string}> {
       if (!available || pending || active) return Promise.resolve({ ok: active });
       const generation = ++epoch;pending = true;
