@@ -21,6 +21,7 @@ export interface DesktopOutput {
 export interface ControlState {
   ready: boolean;
   authorizationPending?: boolean;
+  requestSecurityOptions?: () => void;
   waitingForFrame?: boolean;
   retainedFrame?: boolean;
   recovery?: { showAfter: number; retryAt: number; retry: () => void };
@@ -63,6 +64,7 @@ export interface ClientOptions {
   onToolbarDirection?: (direction: ToolbarDirection) => void;
   translate?: (text: string) => string;
   onControls?: (state: ControlState) => void;
+  onSecurityNotice?: (text: string) => void;
   onOwnership?: (state: "busy" | "replaced" | "unavailable" | null) => void;
   onToolsOpen?: (open: boolean, focus: boolean) => void;
   isToolsOpen?: () => boolean;

@@ -313,6 +313,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 
 .session-interruption { position: absolute; inset: 0; display: grid; place-items: center; z-index: 16; background: var(--overlay); }
 .viewport-progress { display: none; }
+.security-notice,
 #desktop[aria-busy="true"]:not([hidden]) + .viewport-progress {
   display: block; position: absolute; pointer-events: none; z-index: 4;
   top: max(12px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);

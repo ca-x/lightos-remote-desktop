@@ -1207,6 +1207,10 @@ async fn stream_connection(
         "outputs": state.outputs,
         "output": state.output
     });
+    #[cfg(windows)]
+    {
+        manifest["security_options"] = true.into();
+    }
     if state.desktop == DesktopMode::Virtual && state.uses_viewport() {
         manifest["outputs"] = json!([]);
         if let Some(output) = state
@@ -2222,6 +2226,8 @@ async fn receive_commands(
     // until the recipient has had time to fetch it. The first commit and
     // all non-clipboard input (including native Mac/Windows text) stay immediate.
     let mut next_selection = Instant::now();
+    #[cfg(windows)]
+    let mut next_security_options = Instant::now();
     let mut pending_move: Option<PendingPointerMove> = None;
     loop {
         let next = async {
@@ -2396,6 +2402,37 @@ async fn receive_commands(
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                     match value.get("type").and_then(|kind| kind.as_str()) {
                         Some("disconnect") => return true,
+                        #[cfg(windows)]
+                        Some("security_options") => {
+                            let Some(scope) = &clipboard else { continue };
+                            pending_move = None;
+                            let now = Instant::now();
+                            let status = if now < next_security_options {
+                                "busy"
+                            } else {
+                                next_security_options = now + Duration::from_secs(2);
+                                let backend = scope.backend.clone();
+                                let stop = scope.stop.clone();
+                                let epoch = backend.privacy_epoch();
+                                tokio::task::spawn_blocking(move || {
+                                    crate::platform::windows::request_security_options(|| {
+                                        !stop.is_cancelled()
+                                            && now.elapsed() < Duration::from_secs(1)
+                                            && backend.kind() == BackendKind::Windows
+                                            && backend.lock_screen_epoch().is_none()
+                                            && backend.capture_healthy(Duration::from_secs(5))
+                                            && frame_privacy_current(backend.as_ref(), epoch)
+                                    })
+                                })
+                                .await
+                                .unwrap_or("denied")
+                            };
+                            let result = json!({"type":"security_options","status":status});
+                            if controls.send(result.to_string()).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         Some("lock_screen_text") => {
                             let Some(scope) = &clipboard else {
                                 continue;
@@ -2548,6 +2585,15 @@ pub(crate) async fn handle_command(
         .and_then(|kind| kind.as_str())
         .unwrap_or_default();
     match kind {
+        #[cfg(windows)]
+        "security_options" => {
+            let status = value["status"].as_str().unwrap_or("denied");
+            return Ok(Some(Message::Text(
+                json!({"type":"security_options", "status":status})
+                    .to_string()
+                    .into(),
+            )));
+        }
         "input_error" => {
             return Ok(Some(error_message(
                 value["message"].as_str().unwrap_or("Text input failed"),

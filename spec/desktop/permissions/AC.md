@@ -42,3 +42,24 @@ And 若设备处于锁屏状态则提示解锁后更新，不把更新提示视�
 When 设备解锁后用户主动请求更新，并在本机同意更新及系统要求的管理员确认
 Then 更新成功后提示消失，原有访问授权仍有效，随后只更新查看器不重复申请
 And 若用户取消则保留原服务和重试入口，不自动重复弹窗
+
+# 场景 5：按 Windows 本机策略请求安全选项
+ID: SC-WINDOWS-SECURITY-OPTIONS
+Profile: draft
+Gate: required
+Given 当前 Windows 用户已授权远程控制，观看者持有控制权且系统允许已授权的服务请求安全选项
+When 观看者主动发送 Ctrl+Alt+Del
+Then 只向 Windows 请求一次安全选项，不自动操作后续界面
+When 系统策略不允许或缺少服务权限时再次请求
+Then 观看者看到无法请求的原因，仍能继续操作原桌面，系统策略保持不变
+And 旧控制者的请求在交接后不会执行
+
+# 场景 6：Windows 提权由本机用户确认
+ID: SC-WINDOWS-LOCAL-CONSENT
+Profile: draft
+Gate: required
+Given Windows 用户已允许远程控制且系统要求确认提权
+When Windows 显示 UAC 确认窗口
+Then 远程控制不能代替本机用户确认或取消提权
+When 本机用户完成决定并返回原桌面
+Then 当前授权仍有效时恢复远程控制，不重放确认期间的输入

@@ -158,6 +158,7 @@ impl Drop for DisplayRequest {
 }
 
 use windows_service::lock_screen;
+pub(crate) use windows_service::lock_screen::request_security_options;
 pub use windows_service::lock_screen::{
     install as install_lock_screen_service, run_service as run_lock_screen_service,
     run_worker as run_lock_screen_worker,
@@ -1183,6 +1184,47 @@ pub(crate) fn console_session_ready(id: u32) -> Result<bool> {
     Ok(details.active && details.unlocked)
 }
 
+// A host policy may place UAC on the ordinary desktop. Never rely on
+// UI privilege isolation alone, including when the host itself is elevated.
+// Recheck the foreground identity at each desktop boundary, without caching.
+fn foreground_allows_control() -> bool {
+    use windows::Win32::{
+        System::Threading::{
+            OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() {
+        return true;
+    }
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
+        return false;
+    }
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let mut path = [0u16; 1024];
+    let mut len = path.len() as u32;
+    let read = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    let _ = unsafe { CloseHandle(process) };
+    read.is_ok()
+        && !String::from_utf16_lossy(&path[..len as usize])
+            .rsplit('\\')
+            .next()
+            .is_none_or(|name| name.eq_ignore_ascii_case("consent.exe"))
+}
+
 fn input_desktop_is_default() -> Result<bool> {
     let desktop = match unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) }
     {
@@ -1202,7 +1244,10 @@ fn input_desktop_is_default() -> Result<bool> {
             )?;
         }
         let len = name.iter().position(|ch| *ch == 0).unwrap_or(name.len());
-        Ok(String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default"))
+        Ok(
+            String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+                && foreground_allows_control(),
+        )
     })();
     unsafe { CloseDesktop(desktop)? };
     result

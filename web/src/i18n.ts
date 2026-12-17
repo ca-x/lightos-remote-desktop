@@ -133,6 +133,13 @@ const zh: Record<keyof typeof en, string> = {
 };
 
 const clientPairs: [string, string][] = [
+  ["Windows policy does not allow remote Ctrl+Alt+Del.", "Windows 系统策略不允许远程发送 Ctrl+Alt+Del。"],
+  ["Enable or update lock screen access on this PC first.", "请先在被控电脑上启用或更新锁屏访问服务。"],
+  ["Security options requested. Confirm any UAC prompt on the PC.", "已请求 Windows 安全选项。管理员授权须在被控电脑上确认。"],
+  ["Wait a moment before sending Ctrl+Alt+Del again.", "请稍后再发送 Ctrl+Alt+Del。"],
+  ["Ctrl+Alt+Del needs an active, unlocked desktop.", "请在桌面解锁且连接可用时发送 Ctrl+Alt+Del。"],
+  ["Windows did not grant access to the security options service.", "Windows 未授予请求安全选项所需的服务权限。"],
+  ["Update the remote desktop host to request Ctrl+Alt+Del.", "请更新被控端后再发送 Ctrl+Alt+Del。"],
   ["Clipboard image pasted.", "图片已粘贴到远程桌面。"],
   ["Show keyboard", "展开键盘"], ["Hide keyboard", "收起键盘"],
   ["Scene desktop", "桌面"], ["Scene detail", "细节"], ["Scene motion", "动态画面"], ["Scene scroll", "滚动"],

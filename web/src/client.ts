@@ -306,6 +306,7 @@ export function createClient(options: ClientOptions = {}) {
   let remoteMac = false;
   let macCursor = readPreference(macCursorKey, macCursorModes, "always");
   let remoteWindows = false;
+  let securityOptionsSupported = false;
   let desktopConfirmed = false;
   let selectedOutput: string | null = null;
   let desktopChoices: DesktopChoice[] = [];
@@ -1083,6 +1084,7 @@ export function createClient(options: ClientOptions = {}) {
     const recovery = wanted && failures >= 4 && !authorizationPending
       ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
+      requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
@@ -1189,6 +1191,8 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function resetSession() {
+    securityOptionsSupported = false;
+    options.onSecurityNotice?.("");
     pendingChoices = null;
     openingEpoch++;
     cancelFirstFit();
@@ -1627,6 +1631,7 @@ export function createClient(options: ClientOptions = {}) {
       desktopMode = value.desktop === "physical" ? "physical" : "virtual";
       remoteMac = value.desktop_backend === "macos";
       remoteWindows = value.desktop_backend === "windows";
+      securityOptionsSupported = remoteWindows && value.security_options === true;
       desktopConfirmed = true;
       // Keep a manual opt-out across reconnects to the same desktop kind.
       const followsPrimary = value.viewport === true && (desktopMode === "physical" || remoteMac || remoteWindows);
@@ -1811,6 +1816,14 @@ export function createClient(options: ClientOptions = {}) {
         textBox.value = value.text;
         message("Remote clipboard loaded into the text box.");
       }
+    } else if (value.type === "security_options" && securityOptionsSupported && ready) {
+      const notice = value.status === "policy" ? "Windows policy does not allow remote Ctrl+Alt+Del." :
+        value.status === "service" ? "Enable or update lock screen access on this PC first." :
+        value.status === "requested" ? "Security options requested. Confirm any UAC prompt on the PC." :
+        value.status === "busy" ? "Wait a moment before sending Ctrl+Alt+Del again." :
+        value.status === "inactive" ? "Ctrl+Alt+Del needs an active, unlocked desktop." :
+        "Windows did not grant access to the security options service.";
+      options.onSecurityNotice?.(translate(notice));
     } else if (value.type === "error" && typeof value.message === "string") {
       if (!ready) {
         connectionFailure = `Server: ${value.message.slice(0, 2048)}`;
@@ -3170,11 +3183,34 @@ export function createClient(options: ClientOptions = {}) {
       if (element(id).checked) chord.push(KEY_CODES[code]);
     }
     if (!chord.includes(KEY_CODES[mainKey])) chord.push(KEY_CODES[mainKey]);
+    if (isSecurityChord(chord)) {
+      requestSecurityOptions();
+      setToolsOpen(false, true);
+      return;
+    }
     sendChord(chord);
     message("组合键已发送到远程桌面。");
     setToolsOpen(false, true);
   });
+  function isSecurityChord(chord: number[]) {
+    return remoteWindows && chord.length === 3 && chord.includes(KEY_CODES.Delete)
+      && (chord.includes(KEY_CODES.ControlLeft) || chord.includes(KEY_CODES.ControlRight))
+      && (chord.includes(KEY_CODES.AltLeft) || chord.includes(KEY_CODES.AltRight));
+  }
+  function requestSecurityOptions() {
+    if (!remoteWindows || !ready || destroyed) return;
+    if (!securityOptionsSupported) {
+      options.onSecurityNotice?.(translate("Update the remote desktop host to request Ctrl+Alt+Del."));
+      return;
+    }
+    if (!desktopPaused && lockScreenEpoch === null && !switchingDesktop && !adjustingDisplay()) {
+      release();
+      if (send({ type: "security_options" })) return;
+    }
+    options.onSecurityNotice?.(translate("Ctrl+Alt+Del needs an active, unlocked desktop."));
+  }
   function sendChord(chord: number[]) {
+    if (isSecurityChord(chord)) return requestSecurityOptions();
     release();
     if(chord.length===2&&chord.includes(KEY_CODES.Insert)&&chord.some(code=>code===KEY_CODES.ShiftLeft||code===KEY_CODES.ShiftRight)) {
       localPasteShift=false;void clipboard.read();return;

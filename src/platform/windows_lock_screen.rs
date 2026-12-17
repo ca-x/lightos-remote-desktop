@@ -52,6 +52,92 @@ const MAX_INPUT: usize = 96 * 1024;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
 const SYSTEM: &str = "S-1-5-18";
+const SECURITY_OPTIONS: u32 = 128;
+
+// Only an explicit Services or Both policy permits the installed service.
+// Never write policy, request elevation or synthesize a key sequence.
+fn service_sas_allowed() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            windows::core::w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"),
+            windows::core::w!("SoftwareSASGeneration"),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    result.is_ok() && size == 4 && matches!(value, 1 | 3)
+}
+
+pub(crate) fn request_security_options(current: impl Fn() -> bool) -> &'static str {
+    use windows_service::service::UserEventCode;
+    if !current() {
+        return "inactive";
+    }
+    if !service_sas_allowed() {
+        return "policy";
+    }
+    if !authorized() || update_available() {
+        return "service";
+    }
+    let Ok(service) = service_manager(ServiceManagerAccess::CONNECT)
+        .and_then(|manager| Ok(manager.open_service(NAME, ServiceAccess::USER_DEFINED_CONTROL)?))
+    else {
+        return "denied";
+    };
+    let Ok(code) = UserEventCode::from_raw(SECURITY_OPTIONS) else {
+        return "denied";
+    };
+    if !current_session_id().is_ok_and(|id| {
+        id != 0
+            && active_console_session_id() == Some(id)
+            && session_details(id).is_ok_and(|s| s.active && s.unlocked && s.logon_time > 0)
+    }) || !super::super::input_desktop_is_default().unwrap_or(false)
+        || !current()
+    {
+        return "inactive";
+    }
+    if service.notify(code).is_ok() {
+        "requested"
+    } else {
+        "denied"
+    }
+}
+
+// The SCM checks SERVICE_USER_DEFINED_CONTROL. Recheck the pinned owner
+// and live console at execution time. This is not a lock-worker input.
+fn security_options_for_owner() -> Result<()> {
+    let id = active_console_session_id()
+        .filter(|&v| v != 0)
+        .context("no console")?;
+    let session = session_details(id)?;
+    ensure!(
+        session.active && session.unlocked && session.logon_time > 0,
+        "inactive console"
+    );
+    let owner = console_user_sid(id)?;
+    ensure!(
+        installed_owner(&executable_dir()?, &owner)?,
+        "owner changed"
+    );
+    ensure!(
+        service_sas_allowed()
+            && active_console_session_id() == Some(id)
+            && session_details(id)
+                .is_ok_and(|s| s.active && s.unlocked && s.logon_time == session.logon_time),
+        "security options are not available"
+    );
+    // SendSAS returns no indication of whether the system displayed a UI.
+    unsafe { windows::Win32::Security::Authentication::Identity::SendSAS(false) };
+    Ok(())
+}
 
 fn executable_dir() -> Result<PathBuf> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("LightOS Remote Desktop Lock Screen"))
@@ -202,7 +288,7 @@ fn receipt(dir: &Path, sid: &str) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
     validate_managed_path(&exe, false, sid)?;
     let meta = fs::metadata(exe)?;
-    Ok(format!("2 {} {}", meta.file_size(), meta.last_write_time()))
+    Ok(format!("3 {} {}", meta.file_size(), meta.last_write_time()))
 }
 
 pub(in crate::platform) fn update_available() -> bool {
@@ -221,7 +307,12 @@ pub(in crate::platform) fn update_available() -> bool {
         fs::File::open(path)?
             .take(128)
             .read_to_string(&mut installed)?;
-        Ok(installed != receipt(&dir, &sid)?)
+        let expected = receipt(&dir, &sid)?;
+        // Existing v2 helpers still handle login. Suggest an upgrade for
+        // security options only on devices whose policy makes them usable.
+        let compatible =
+            !service_sas_allowed() && installed.strip_prefix("2 ") == expected.strip_prefix("3 ");
+        Ok(installed != expected && !compatible)
     };
     check().unwrap_or(false)
 }
@@ -662,6 +753,15 @@ fn supervise() -> Result<()> {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = stop_tx.send(());
             ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::UserEvent(code) if code.to_raw() == SECURITY_OPTIONS => {
+            if security_options_for_owner().is_ok() {
+                ServiceControlHandlerResult::NoError
+            } else {
+                ServiceControlHandlerResult::Other(
+                    windows::Win32::Foundation::ERROR_ACCESS_DENIED.0,
+                )
+            }
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         _ => ServiceControlHandlerResult::NotImplemented,

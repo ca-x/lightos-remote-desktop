@@ -136,6 +136,12 @@ function Workspace({opening}: AppProps) {
   const [editingShortcuts,setEditingShortcuts] = useState(false);
   const [syncFailed,setSyncFailed] = useState(false);
   const loader = useRef<HTMLCanvasElement>(null);
+  const [securityNotice, setSecurityNotice] = useState<{text: string}>();
+  useEffect(() => {
+    if (!securityNotice) return;
+    const timeout = setTimeout(() => setSecurityNotice(undefined), 4800);
+    return () => clearTimeout(timeout);
+  }, [securityNotice]);
   const showAfter = controls.recovery?.showAfter;
   const [elapsed,setElapsed] = useState<number>();
   useEffect(()=>{
@@ -208,6 +214,7 @@ function Workspace({opening}: AppProps) {
           setMenu("");
         },
         onControls: setControls,
+        onSecurityNotice: text => setSecurityNotice(text ? { text } : undefined),
         onOwnership(state) {
           setOwnership(state);
           setTakeoverOpen(state === "busy");
@@ -378,6 +385,7 @@ function Workspace({opening}: AppProps) {
       }
     }}
     onKeyDownCapture={(event) => { event.currentTarget.dataset.input = "keyboard"; document.documentElement.dataset.input = "keyboard"; }}>
+    {securityNotice && <span className="security-notice" role="status">{securityNotice.text}</span>}
     <div id="upload-stack" className="upload-stack" />
     <div id="upload-drop" className="upload-drop" hidden>{t("dropUpload")}</div>
     <input type="file" id="upload-files" multiple hidden /><input type="file" id="upload-directory" multiple hidden />
@@ -477,6 +485,8 @@ function Workspace({opening}: AppProps) {
               </Menubar.CheckboxItem>}
               {!mobile && <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => invoke("keyboard-capture")}>{t(view.keyboardCaptured ? "releaseCapture" : "capture")}</Menubar.Item>}
               <Menubar.Separator className="session-menu-separator" />
+              {controls.requestSecurityOptions && <Menubar.Item className="session-menu-item" disabled={!controls.ready}
+                onSelect={() => controls.requestSecurityOptions?.()}>Ctrl+Alt+Del</Menubar.Item>}
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => showUtility("keyboard")}>{t("sendChord")}<span className="menu-trailing">…</span></Menubar.Item>
               <Menubar.Item className="session-menu-item" onSelect={() => {showSettings(1);setEditingShortcuts(true);}}>{t("shortcutSettings")}</Menubar.Item>
               {!mobile && <Menubar.Item className="session-menu-item" onSelect={() => showUtility("keyboard")}>{t("keyboardHelpTitle")}</Menubar.Item>}
