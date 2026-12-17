@@ -6,6 +6,20 @@ type Sample = RTCInboundRtpStreamStats & {
   estimatedPlayoutTimestamp?: number;
 };
 const show = (n?: number, digits=1) => n != null && Number.isFinite(n) ? n.toFixed(digits) : "—";
+// The WebRTC implementation string is optional and browser-specific.
+// Treat wrappers, codec names, energy hints and mixed fallbacks as unknown.
+function decoderState(name: string) {
+  const implementation = /^ExternalDecoder \(([^()]+)\)$/.exec(name)?.[1] ?? name;
+  switch (implementation) {
+    case "D3D11VideoDecoder": case "D3D12VideoDecoder":
+    case "VaapiVideoDecoder": case "V4L2VideoDecoder":
+      return "Hardware decoder";
+    case "OpenH264": case "OpenH264Decoder": case "libvpx": case "libaom": case "dav1d":
+      return "Software decoder";
+    default:
+      return "Acceleration unknown";
+  }
+}
 export class ReceiverStats {
   constructor(private translate: (text:string) => string) {}
   private last?: Sample;
@@ -16,6 +30,12 @@ export class ReceiverStats {
   private capability = "";
   private hint = "";
   private revision = 0;
+  private clearStream() {
+    this.revision++;
+    this.last = this.lastAudio = undefined;
+    this.capability = this.hint = this.details = "";
+    this.overloaded = this.bps = this.jitterMs = 0;
+  }
   details = "";
   private async inspect(pc: RTCPeerConnection, report: RTCStatsReport, video: Sample, fps: number) {
     const codec = report.get(video.codecId ?? "");
@@ -44,17 +64,24 @@ export class ReceiverStats {
     this.running = true;
     try {
       const receiver = pc.getReceivers().find(r=>r.track.kind==="video");
-      if (!receiver) return;
+      if (!receiver) return this.clearStream();
       const report = await pc.getStats();
-      if (pc.connectionState === "closed") return;
+      if (pc.connectionState === "closed") return this.clearStream();
       let row: Sample|undefined, audio: Sample|undefined;
       report.forEach(item=>{
         if (item.type !== "inbound-rtp") return;
         const kind = item.kind ?? item.mediaType;
-        if (kind === "video" && (!row || item.bytesReceived > (row.bytesReceived ?? 0))) row = item;
+        // Old SSRCs may remain in the report with a larger lifetime byte count.
+        if (kind === "video" && (!item.trackIdentifier || item.trackIdentifier === receiver.track.id)) {
+          const recent = item.lastPacketReceivedTimestamp ?? 0;
+          const prior = row?.lastPacketReceivedTimestamp ?? 0;
+          if (!row || recent > prior || (recent === prior && item.bytesReceived > (row.bytesReceived ?? 0))) row = item;
+        }
         if (kind === "audio" && (!audio || item.bytesReceived > (audio.bytesReceived ?? 0))) audio = item;
       });
-      if (!row) return;
+      if (!row) return this.clearStream();
+      if (this.last && (this.last.ssrc !== row.ssrc || this.last.codecId !== row.codecId ||
+          row.timestamp < this.last.timestamp || Number(row.bytesReceived) < Number(this.last.bytesReceived))) this.clearStream();
       const v = row, prev = this.last, prevAudio = this.lastAudio;
       this.lastAudio = audioEnabled ? audio : undefined;
       this.last = v;
@@ -75,14 +102,16 @@ export class ReceiverStats {
       this.bps = (Number(v.bytesReceived)-Number(prev.bytesReceived))*8000/ms;
       this.jitterMs = Number(v.jitter)*1000;
       const t = this.translate;
-      const power = t(v.powerEfficientDecoder === true ? "Power efficient" : v.powerEfficientDecoder === false ? "Not power efficient" : "Acceleration unknown");
+      const decoder = v.decoderImplementation?.trim() ?? "";
+      const power = v.powerEfficientDecoder === true ? t("Power efficient") :
+        v.powerEfficientDecoder === false ? t("Not power efficient") : "";
       // getStats retains the last inbound audio record while the audio track is muted.
       const skew = audioEnabled && audio && prevAudio && audio.ssrc === prevAudio.ssrc &&
         Number(audio.packetsReceived) > Number(prevAudio.packetsReceived) &&
         typeof v.estimatedPlayoutTimestamp === "number" && typeof audio.estimatedPlayoutTimestamp === "number"
         ? v.estimatedPlayoutTimestamp - audio.estimatedPlayoutTimestamp : NaN;
       this.details = [
-        [v.decoderImplementation || t("Decoder unknown"),power+this.hint].join(" · "),
+        [decoder || t("Decoder unknown"), t(decoderState(decoder)), power].filter(Boolean).join(" · ") + (power ? "" : this.hint),
         (frames === 0 ? t("No decoded frames this interval") : t("Decoded")+" " + show(fps) + " FPS · " + show(decode) + " ms") + " · "+t("Dropped frames")+" " + show(dropped,0),
         t("Jitter")+" " + show(this.jitterMs) + " ms · "+t("Buffer")+" " + show(buffer) + " ms",
         t("Browser freezes")+" " + show(v.freezeCount,0) + " · " + show(v.totalFreezesDuration,2) + " s",
@@ -113,7 +142,7 @@ export class ReceiverStats {
         this.overloaded = pressured && dropped>1 && loss<0.01 && this.jitterMs<12 ? this.overloaded+1 : 0;
         if (this.overloaded>=4) overload();
       } else this.overloaded=0;
-    } catch { /* A stats failure must never stop the desktop. */ }
+    } catch { this.clearStream(); /* A stats failure must never stop the desktop. */ }
     finally { this.running=false; }
   }
 }

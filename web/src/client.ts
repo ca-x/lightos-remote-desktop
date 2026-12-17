@@ -1793,7 +1793,7 @@ export function createClient(options: ClientOptions = {}) {
           (typeof m.capture_fps==="number" && m.capture_fps > 0 ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" FPS · " : "")+
           (m.encode_fps === 0 && m.source_fps === 0 ? translate("Video idle") :
             translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS")+
-          " · "+translate(m.hardware===true ? "Hardware encoder" : "Software encoder")+
+          " · "+translate(m.hardware===true ? "Hardware encoder" : m.hardware===false ? "Software encoder" : "Encoder acceleration unknown")+
           (Number.isInteger(m.fps_limit)?" · "+translate("Limit")+" "+m.fps_limit+" FPS":"")+
           (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · "+translate("Estimate")+" "+Math.round(m.budget/1000)+" kbps":"") : "";
       }

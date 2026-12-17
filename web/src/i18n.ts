@@ -158,6 +158,7 @@ const clientPairs: [string, string][] = [
   ["Dropped frames", "丢帧"], ["A/V offset", "音视频播放时差"], ["Input transport", "输入通道"],
   ["Likely power efficient", "预估节能"], ["Unlikely power efficient", "预估非节能"],
   ["Power efficient", "节能解码"], ["Not power efficient", "非节能解码"], ["Acceleration unknown", "加速未知"],
+  ["Hardware decoder", "硬解"], ["Software decoder", "软解"], ["Encoder acceleration unknown", "编码加速状态未知"],
   ["Decoder unknown", "解码器未知"], ["No decoded frames this interval", "本周期无解码输出"],
   ["No new video frames this interval", "本周期画面无更新"], ["Video idle", "视频暂无更新"],
   ["Capture work", "采集处理"], ["Queue", "排队"], ["Next refresh", "等待刷新"],
