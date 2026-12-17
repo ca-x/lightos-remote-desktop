@@ -107,6 +107,133 @@ fn start_primary(initial: Option<DisplayMode>, max_hz: u32) -> Result<String> {
     Ok(name.to_owned())
 }
 
+#[cfg(windows)]
+fn owner_process() -> Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    Ok(Command::new(std::env::current_exe()?)
+        .arg("--internal-display-owner")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()?)
+}
+
+// The physical display owner has one immutable target. Its pipe is private to
+// this session. On EOF, including a crashed capture host, restore the display.
+#[cfg(windows)]
+fn own_physical(mut input: impl std::io::Read) -> Result<()> {
+    use std::io::Write;
+
+    let mut len = [0u8];
+    input.read_exact(&mut len)?;
+    ensure!((1..32).contains(&len[0]), "invalid display name length");
+    let mut bytes = vec![0; usize::from(len[0])];
+    input.read_exact(&mut bytes)?;
+    let name = std::str::from_utf8(&bytes)?;
+    ensure!(
+        name.strip_prefix(r"\\.\DISPLAY")
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())),
+        "invalid physical display"
+    );
+    let name = CString::new(bytes)?;
+    let session = (|| -> Result<()> {
+        let mut output = std::io::stdout().lock();
+        let mut size = [0; 4];
+        while input.read(&mut size[..1])? != 0 {
+            input.read_exact(&mut size[1..])?;
+            let [a, b, c, d] = size;
+            let mode = DisplayMode {
+                width: u16::from_le_bytes([a, b]).into(),
+                height: u16::from_le_bytes([c, d]).into(),
+                scale: 1.,
+            };
+            mode.validate()?;
+            let mut target = [0u8; 128];
+            let status = unsafe {
+                lrd_viewport_apply(
+                    name.as_ptr(),
+                    mode.width,
+                    mode.height,
+                    1.,
+                    target.as_mut_ptr().cast(),
+                    target.len(),
+                    0,
+                )
+            };
+            output.write_all(&status.to_le_bytes())?;
+            output.flush()?;
+        }
+        Ok(())
+    })();
+    ensure!(unsafe { lrd_viewport_reset() } == 0, "无法恢复原显示布局");
+    session
+}
+
+#[cfg(windows)]
+struct PhysicalOwner {
+    name: String,
+    child: std::process::Child,
+}
+
+#[cfg(windows)]
+impl PhysicalOwner {
+    fn open(name: &str) -> Result<Self> {
+        use std::io::Write;
+        let mut owner = Self {
+            name: name.to_owned(),
+            child: owner_process()?,
+        };
+        let input = owner
+            .child
+            .stdin
+            .as_mut()
+            .context("missing display owner input")?;
+        input.write_all(&[2, name.len().try_into()?])?;
+        input.write_all(name.as_bytes())?;
+        Ok(owner)
+    }
+
+    fn apply(&mut self, name: &str, mode: DisplayMode) -> Result<String> {
+        use std::io::{Read, Write};
+        ensure!(name == self.name, "display changed during resize");
+        let [a, b] = u16::try_from(mode.width)?.to_le_bytes();
+        let [c, d] = u16::try_from(mode.height)?.to_le_bytes();
+        self.child
+            .stdin
+            .as_mut()
+            .context("missing display owner input")?
+            .write_all(&[a, b, c, d])?;
+        let mut result = [0u8; 4];
+        self.child
+            .stdout
+            .as_mut()
+            .context("missing display owner output")?
+            .read_exact(&mut result)?;
+        let status = i32::from_le_bytes(result);
+        ensure!(status == 0, "当前显示器不支持请求的尺寸或布局 ({status})");
+        Ok(self.name.clone())
+    }
+
+    fn close(&mut self) -> Result<()> {
+        self.child.stdin.take();
+        ensure!(
+            self.child.wait()?.success(),
+            "无法自动恢复显示模式，请检查本机显示设置"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PhysicalOwner {
+    fn drop(&mut self) {
+        if self.child.stdin.is_some() {
+            let _ = self.close();
+        }
+    }
+}
+
 // A temporary Windows topology can outlive a crashed capture process.
 // A companion holds the saved topology until the host closes its pipe.
 #[cfg(windows)]
@@ -115,6 +242,9 @@ pub fn display_owner() -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut command = [0u8];
     input.read_exact(&mut command)?;
+    if command == [2] {
+        return own_physical(input);
+    }
     ensure!(command == [1], "invalid display request");
     let mut dimensions = [0u8; 5];
     input.read_exact(&mut dimensions)?;
@@ -154,17 +284,8 @@ impl Primary {
 
     #[cfg(windows)]
     fn open(initial: Option<DisplayMode>, max_hz: u32) -> Result<(Self, String)> {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            os::windows::process::CommandExt,
-            process::{Command, Stdio},
-        };
-        let process = Command::new(std::env::current_exe()?)
-            .arg("--internal-display-owner")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn()?;
+        use std::io::{BufRead, BufReader, Write};
+        let process = owner_process()?;
         let mut owner = Self { process };
         let pipe = owner
             .process
@@ -218,6 +339,8 @@ impl Drop for Primary {
 pub(super) struct Lease {
     primary: Option<Primary>,
     #[cfg(windows)]
+    physical: Option<PhysicalOwner>,
+    #[cfg(windows)]
     max_hz: u32,
     changed: bool,
     _lock: tokio::sync::MutexGuard<'static, ()>,
@@ -252,6 +375,8 @@ impl Lease {
             Self {
                 primary,
                 #[cfg(windows)]
+                physical: None,
+                #[cfg(windows)]
                 max_hz: if virtual_primary { max_hz } else { 0 },
                 changed: false,
                 _lock: lock,
@@ -266,6 +391,18 @@ impl Lease {
         self.changed
     }
     pub fn apply(&mut self, output: &str, mode: DisplayMode) -> Result<String> {
+        #[cfg(windows)]
+        if !self.is_virtual() {
+            if self.physical.is_none() {
+                self.physical = Some(PhysicalOwner::open(output)?);
+            }
+            self.changed = true;
+            return self
+                .physical
+                .as_mut()
+                .context("missing display owner")?
+                .apply(output, mode);
+        }
         let name = CString::new(output)?;
         let mut target = [0u8; 128];
         self.changed = true;
@@ -288,6 +425,11 @@ impl Lease {
     }
     pub fn restore(&mut self) -> Result<()> {
         if self.active() {
+            #[cfg(windows)]
+            if let Some(mut owner) = self.physical.take() {
+                self.changed = false;
+                return owner.close();
+            }
             if unsafe { lrd_viewport_reset() } != 0 {
                 bail!("无法自动恢复显示模式，请检查本机显示设置")
             }

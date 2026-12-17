@@ -7,6 +7,18 @@
 #include <windows.h>
 #include <vector>
 #include <cwchar>
+#include <cstddef>
+#include "viewport_nv.h"
+
+namespace {
+DisplayTrial trial;
+void rememberLayout();
+bool layoutChanged();
+bool singlePrimary();
+void recordLayout();
+bool layoutStillOwned();
+bool restorePositions();
+}
 
 static WCHAR owned[CCHDEVICENAME] = {};
 static DEVMODEW original = {}, applied = {};
@@ -30,12 +42,24 @@ extern "C" int lrd_viewport_reset() {
     return 0;
   DEVMODEW now;
   // Respect a mode change made by the user while sharing.
-  if (readMode(owned, now) && sameMode(now, applied) &&
+  if (!readMode(owned, now) || !sameMode(now, applied)) {
+    trial.disown();
+    owned[0] = 0;
+    return 0;
+  }
+  const bool positionsOwned = layoutStillOwned();
+  if (trial.active()) {
+    trial.reset();
+    if (!readMode(owned, now))
+      return -1;
+  }
+  if (!sameMode(now, original) &&
       ChangeDisplaySettingsExW(owned, &original, nullptr, 0, nullptr) !=
           DISP_CHANGE_SUCCESSFUL)
     return -1;
+  trial.disown();
   owned[0] = 0;
-  return 0;
+  return !positionsOwned || restorePositions() ? 0 : -1;
 }
 
 extern "C" bool lrd_virtual_output(const char *name);
@@ -51,12 +75,19 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
     return -1;
   if (owned[0] && (wcscmp(owned, device) || !sameMode(now, applied))) {
     // Do not restore or override a newly selected local layout.
-    if (!wcscmp(owned, device))
+    if (!wcscmp(owned, device)) {
+      trial.disown();
       owned[0] = 0;
+    }
     return -2;
   }
-  if (!owned[0])
+  if (!owned[0]) {
     original = now;
+    rememberLayout();
+  } else if (layoutChanged()) {
+    // Do not let a later resize take ownership of a local layout change.
+    return -2;
+  }
   const DWORD orientation =
       (original.dmPelsWidth < original.dmPelsHeight) == (width < height)
           ? original.dmDisplayOrientation
@@ -89,6 +120,36 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
       ChangeDisplaySettingsExW(device, &best, nullptr, CDS_TEST, nullptr) !=
           DISP_CHANGE_SUCCESSFUL)
     best = {};
+  // A physical NVIDIA display can expose an independent source surface.
+  // Keep regular enumerated modes first. Never try this on a virtual head,
+  // a rotated physical output, a clone or an unverified layout.
+  if (!best.dmSize && !maxHz && !original.dmPosition.x &&
+      !original.dmPosition.y && !original.dmDisplayOrientation &&
+      !now.dmDisplayOrientation && now.dmBitsPerPel == 32 &&
+      width >= 640 && height >= 480 && singlePrimary() && layoutStillOwned() &&
+      !lrd_virtual_output(name)) {
+    DEVMODEW source = now;
+    if (trial.set(name, width, height, source)) {
+      if (readMode(device, applied) &&
+          applied.dmPelsWidth == source.dmPelsWidth &&
+          applied.dmPelsHeight == source.dmPelsHeight &&
+          applied.dmDisplayOrientation == now.dmDisplayOrientation) {
+        wcscpy_s(owned, device);
+        recordLayout();
+        memcpy(target, name, strlen(name) + 1);
+        return 0;
+      }
+      // Drivers may report success and still choose a different surface.
+      // Roll it back before trying a standard desktop mode.
+    }
+  }
+  if (trial.active()) {
+    if (!trial.reset() || !readMode(device, now))
+      return -4;
+    wcscpy_s(owned, device);
+    applied = now;
+    recordLayout();
+  }
   struct Candidate {
     double cost;
     DEVMODEW mode;
@@ -144,6 +205,7 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
                                  nullptr) != DISP_CHANGE_SUCCESSFUL)
       return -3;
     wcscpy_s(owned, device);
+    recordLayout();
     if (!readMode(device, applied) || applied.dmPelsWidth != best.dmPelsWidth ||
         applied.dmPelsHeight != best.dmPelsHeight) {
       if (ChangeDisplaySettingsExW(device, &original, nullptr, 0, nullptr) ==
@@ -240,6 +302,106 @@ bool apply(Layout &layout) {
         SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | operation);
   };
   return set(SDC_VALIDATE) == ERROR_SUCCESS && set(SDC_APPLY) == ERROR_SUCCESS;
+}
+
+// NVAPI and GDI can reposition an adjacent display even after they restore
+// the old desktop resolution. Keep the original positions, but only repair
+// them if the topology still matches our own last observed change.
+struct Placement {
+  Path path;
+  DEVMODEW mode;
+};
+using Positions = std::vector<Placement>;
+Positions before, last;
+
+bool positions(Positions &result) {
+  result.clear();
+  Layout layout;
+  if (!readLayout(QDC_ONLY_ACTIVE_PATHS, layout) || layout.paths.empty())
+    return false;
+  for (auto &path : layout.paths) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+    DEVMODEW mode;
+    if (!sourceName(path, name) || !readMode(name.viewGdiDeviceName, mode)) {
+      result.clear();
+      return false;
+    }
+    result.push_back({path, mode});
+  }
+  return true;
+}
+
+bool matches(const Positions &actual, const Positions &expected,
+             bool ignorePositions = false) {
+  if (expected.empty() || actual.size() != expected.size())
+    return false;
+  for (const auto &screen : actual) {
+    auto other = std::find_if(expected.begin(), expected.end(),
+                              [&](const Placement &item) {
+                                return sameTarget(item.path, screen.path);
+                              });
+    if (other == expected.end())
+      return false;
+    auto mode = screen.mode;
+    if (ignorePositions)
+      mode.dmPosition = other->mode.dmPosition;
+    if (!sameMode(mode, other->mode))
+      return false;
+  }
+  return true;
+}
+
+bool restorePositions() {
+  Positions current;
+  if (before.size() < 2 || !positions(current) ||
+      !matches(current, before, true) || matches(current, before))
+    return true;
+  Layout layout;
+  if (!readLayout(QDC_ONLY_ACTIVE_PATHS, layout) ||
+      layout.paths.size() != before.size())
+    return false;
+  for (auto &path : layout.paths) {
+    auto it = std::find_if(before.begin(), before.end(), [&](const Placement &p) {
+      return sameTarget(path, p.path);
+    });
+    if (it == before.end() || path.sourceInfo.modeInfoIdx >= layout.modes.size())
+      return false;
+    auto &mode = layout.modes[path.sourceInfo.modeInfoIdx];
+    if (mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE ||
+        mode.sourceMode.width != it->mode.dmPelsWidth ||
+        mode.sourceMode.height != it->mode.dmPelsHeight)
+      return false;
+    mode.sourceMode.position = it->mode.dmPosition;
+  }
+  for (auto action : {SDC_VALIDATE, SDC_APPLY}) {
+    if (SetDisplayConfig(static_cast<UINT32>(layout.paths.size()),
+                         layout.paths.data(),
+                         static_cast<UINT32>(layout.modes.size()),
+                         layout.modes.data(), action | SDC_USE_SUPPLIED_DISPLAY_CONFIG))
+      return false;
+  }
+  return positions(current) && matches(current, before);
+}
+
+void rememberLayout() {
+  positions(before);
+  last = before;
+}
+bool singlePrimary() {
+  return !before.empty() &&
+         std::count_if(last.begin(), last.end(), [](const Placement &item) {
+           return !item.mode.dmPosition.x && !item.mode.dmPosition.y;
+         }) == 1;
+}
+// CCD may be unavailable even when ordinary GDI mode changes work.
+bool layoutChanged() {
+  Positions active;
+  return !last.empty() && positions(active) && !matches(active, last);
+}
+void recordLayout() { positions(last); }
+bool layoutStillOwned() {
+  Positions active;
+  return positions(active) && matches(active, last);
 }
 
 // These are local to the short-lived display owner, never the HTTP host.
