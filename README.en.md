@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/lazycat-remote.svg" width="104" height="104" alt="Lazycat Remote" />
+  <img src="docs/assets/logo.png" width="104" height="104" alt="Lazycat Remote" />
 </p>
 <h1 align="center">Lazycat Remote</h1>
 <p align="center">Control Windows, macOS and Linux desktops from your browser</p>

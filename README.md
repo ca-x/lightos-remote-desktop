@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/lazycat-remote.svg" width="104" height="104" alt="懒猫远程" />
+  <img src="docs/assets/logo.png" width="104" height="104" alt="懒猫远程" />
 </p>
 <h1 align="center">懒猫远程</h1>
 <p align="center">通过浏览器访问 Windows、macOS 和 Linux 桌面</p>
