@@ -1296,12 +1296,9 @@ async fn stream_connection(
         tokio::pin!(removed);
         let mut capture_paused = false;
         let mut observed_epoch = state.backend.privacy_epoch();
-        // An old H264 encoder can retain raw pixels even when a lock and
-        // unlock complete before the next frame is published.
-        macro_rules! reset_private_video {
+        macro_rules! reset_video_delivery {
             () => {
                 scaler = None;
-                encoder.take();
                 codec = None;
                 applied_rate = None;
                 applied_jpeg_quality = None;
@@ -1312,6 +1309,14 @@ async fn stream_connection(
                 refine_deadline = None;
                 refinements = 0;
                 pacing_tx.send_modify(FrameScheduler::reset);
+            };
+        }
+        // An old H264 encoder can retain raw pixels even when a lock and
+        // unlock complete before the next frame is published.
+        macro_rules! reset_private_video {
+            () => {
+                encoder.take();
+                reset_video_delivery!();
             };
         }
         macro_rules! discard_stale_frame {
@@ -1745,8 +1750,17 @@ async fn stream_connection(
                     match event {
                         rtc::Event::Signal(body)=>Some(Message::Text(body.to_string().into())),
                         rtc::Event::Ready(backend,h265)=>{
+                            // Avoid tearing down and reopening the same VA display
+                            // on different workers during the WS to RTC handoff.
+                            // The encode path still checks dimensions and applies
+                            // the RTC rate before sending a fresh random access frame.
+                            let reuse = h264 && !link.live && !h265 && backend == EncoderBackend::Vaapi
+                                && selected_backend == Some(backend)
+                                && frame_privacy_current(state.backend.as_ref(), observed_epoch)
+                                && encoder.as_mut().is_some_and(|current| current.request_keyframe());
+                            if !reuse { encoder.take(); }
+                            reset_video_delivery!();
                             link.live=true;link.hevc=h265;link.refresh=true;
-                            reset_private_video!();
                             selected_backend=Some(backend);
                             tracing::info!(?backend,h265,"RTC media connected");
                             None
