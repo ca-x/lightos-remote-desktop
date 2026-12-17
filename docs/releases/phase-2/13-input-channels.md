@@ -1,6 +1,6 @@
 # 输入通道与断路回退
 
-固定使用 [lzc-rtc c66f21c](https://gitee.com/linakesi/lzc-rtc/commit/c66f21c752a0e54c8d256dfd2f9ab0d567a3a2e7)，Cargo.lock 新增 sctp-proto。Mac ARM64 独立 compact 消费程序开启通道后增加 216768 字节，gzip -6 后增加 131016 字节。实际运行包另测。
+固定使用 [lzc-rtc c66f21c](https://github.com/ponzS/lzc-rtc/commit/c66f21c752a0e54c8d256dfd2f9ab0d567a3a2e7)，Cargo.lock 新增 sctp-proto。Mac ARM64 独立 compact 消费程序开启通道后增加 216768 字节，gzip -6 后增加 131016 字节。实际运行包另测。
 
 已授权且开始播放画面后，流 2 无序发送绝对位置，流 0 有序发送点击、按键、组合键、滚动与释放。控制携带最后的位置和序号。服务端合并旧移动、暂存超前的拖动，所有输入复用原校验与剪贴板互斥。桌面切换、授权失效和隐私状态变更使旧队列失效。未确认控制通过原 WebSocket 带序号补发去重。旧客户端、锁屏和无 RTC 的会话继续使用 WebSocket。
 

@@ -1,6 +1,6 @@
 # 浏览器低延迟播放
 
-固定 [lzc-rtc 3525631](https://gitee.com/linakesi/lzc-rtc/commit/35256319897ab90b02674239f1cfbc701dae6d64)。浏览器主动协商 playout-delay 后，顺畅时请求立即显示视频，丢包、抖动、RTT 偏高和降速恢复时允许调节缓冲。未改音频、TWCC 拥塞反馈及浏览器兼容通道。回退时成对恢复 Cargo.toml 和 Cargo.lock。
+固定 [lzc-rtc 3525631](https://github.com/ponzS/lzc-rtc/commit/35256319897ab90b02674239f1cfbc701dae6d64)。浏览器主动协商 playout-delay 后，顺畅时请求立即显示视频，丢包、抖动、RTT 偏高和降速恢复时允许调节缓冲。未改音频、TWCC 拥塞反馈及浏览器兼容通道。回退时成对恢复 Cargo.toml 和 Cargo.lock。
 
 ## 桌面实测
 

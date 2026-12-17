@@ -108,6 +108,8 @@ AUR 检测到旧版手动安装时，会保留当前服务和桌面，不自动�
 
 ## 构建与测试
 
+WebRTC 传输库 [lzc-rtc](https://github.com/ponzS/lzc-rtc) 由 Cargo 从 GitHub 公开仓库获取。[Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock) 固定了当前使用的提交。涉及 WebRTC 协商、传输或拥塞控制的问题，欢迎到 [lzc-rtc](https://github.com/ponzS/lzc-rtc#参与贡献) 提交 Issue 或 PR。
+
 从源码构建时需要 Node.js 24.15+（24 LTS）或 26+。先构建锁定版本的前端，再编译 Rust，程序会内嵌 HTML、JavaScript、CSS 和 gzip 资源：
 
 ```sh

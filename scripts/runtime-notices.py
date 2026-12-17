@@ -36,9 +36,6 @@ while pending:
 missing = []
 notices = [f"Locked {arguments.target} runtime dependency notices ({arguments.features}).\n"]
 for package in sorted((packages[key] for key in visited), key=lambda p: (p["name"], p["version"])):
-    if package["name"]=="lzc-rtc" and (package["source"] or "").startswith("git+https://gitee.com/linakesi/lzc-rtc.git?"):
-        notices.append(f"\n=== lzc-rtc ({package['source']}) ===\n")
-        continue
     if package["source"] is None:
         continue
     label = f'{package["name"]}-{package["version"]}'

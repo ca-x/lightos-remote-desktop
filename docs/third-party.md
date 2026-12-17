@@ -9,6 +9,10 @@ unchanged.
 Cargo.lock pins Rust dependency resolution. Crate licenses remain their own;
 inventory the exact resolved graph before distributing a release.
 
+The WebRTC sender [lzc-rtc](https://github.com/ponzS/lzc-rtc) uses the
+[PolyForm Noncommercial License 1.0.0](https://github.com/ponzS/lzc-rtc/blob/main/LICENSE).
+Runtime packages include its license text in `NOTICE.runtime.txt`.
+
 The optional private Aquamarine build uses official source from
 `https://github.com/hyprwm/aquamarine` at commit
 `f31c47a1b9d300847d8fc3108ad959448103dfc1`, version 0.15.1. Source LICENSE declares
