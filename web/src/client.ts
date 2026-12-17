@@ -851,7 +851,9 @@ export function createClient(options: ClientOptions = {}) {
     presentFrame();
     if (pendingSurface && sourceWidth === pendingSurface.width && sourceHeight === pendingSurface.height) {
       finishViewport();
-      mobile?.refreshLayout();
+      // A newer size can arrive while the previous surface is still being
+      // painted. Resize commands are gated like input until this point.
+      scheduleAutoResize();
     }
     if (firstFit && (sourceWidth !== firstFit.width || sourceHeight !== firstFit.height)) finishFirstFit();
     if (typeof id === "number") {
@@ -1082,7 +1084,6 @@ export function createClient(options: ClientOptions = {}) {
           ? { ...output, width: sourceWidth, height: sourceHeight } : output);
         updateControls();
       }
-      if (remoteWindows && followsWindow()) mobile?.refreshLayout();
     }
     if (sourceChanged) pictureZoom.reset();
     if (changed) pictureZoom.layout();
@@ -1103,8 +1104,8 @@ export function createClient(options: ClientOptions = {}) {
     options.onSessionView(next);
   }
 
-  function viewerSize(forResize = false) {
-    const bounds = mobile?.bounds(forResize);
+  function viewerSize() {
+    const bounds = mobile?.bounds();
     const width = bounds?.width ?? viewport.clientWidth;
     const height = bounds ? bounds.height - bounds.bar : viewport.clientHeight;
     return pictureRotated ? { width: height, height: width, bounds } : { width, height, bounds };
@@ -1381,7 +1382,7 @@ export function createClient(options: ClientOptions = {}) {
     // Leave the first connection, physical output and manual layouts alone.
     if (desktopConfirmed && desktopMode === "virtual" && (remoteMac || remoteWindows) &&
         followsWindow() && !document.hidden && lockScreenEpoch === null) {
-      const view = viewerSize(true);
+      const view = viewerSize();
       if (view.width > 0 && view.height > 0) {
         const {width, height, scale} = sharedDesktopResolution(view.width, view.height,
           window.devicePixelRatio || 1, remoteMac, initialDisplayScale);
@@ -1787,14 +1788,13 @@ export function createClient(options: ClientOptions = {}) {
           pendingSurface = { width: value.width, height: value.height,
             timer: setTimeout(() => viewportFailed(), 5000) };
         }
-        if (!pendingSurface) mobile?.refreshLayout();
         reflectSize(value.width, value.height);
         desktopOutputs = desktopOutputs.map(output => output.name === selectedOutput
           ? { ...output, width: value.width, height: value.height, scale: value.scale ?? output.scale } : output);
         message(translate("当前桌面") + " · " + value.width + " × " + value.height);
-        // A rotation can finish while the previous resize is in flight.
-        // Apply the latest geometry before negotiating media again.
-        applyAutoResize();
+        // If the matching pixels have not arrived yet, recordFrame will
+        // remeasure the latest viewport after it releases the input gate.
+        if (!pendingSurface) scheduleAutoResize();
       }
       updateControls(); publishSessionView();
       if (!peer && !desktopPaused) offerPeer(videoPreference === "h264");
@@ -3120,7 +3120,7 @@ export function createClient(options: ClientOptions = {}) {
   listen(element("restore-display"), "click", () => { void displayMode("actual"); });
   function canAutoResize() {
     return ready && resizeAvailable && !desktopPaused && !enteringFullscreen && lockScreenEpoch === null &&
-      viewportTimeout === null && !mobile?.keyboardActive() && followsWindow() &&
+      !adjustingDisplay() && !mobile?.keyboardActive() && followsWindow() &&
       !document.hidden && viewport.clientWidth > 0 && viewport.clientHeight > 0;
   }
   function scheduleAutoResize() {
@@ -3131,7 +3131,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     // ResizeObserver, the visual viewport and panel layout often report the
     // same frame. Only an actual size change should restart the quiet period.
-    const view = viewerSize(true);
+    const view = viewerSize();
     const key = `${view.width}x${view.height}@${window.devicePixelRatio}`;
     if (autoResizeTimer !== null && pendingAutoSize === key) return;
     cancelTimer(autoResizeTimer);
@@ -3147,7 +3147,7 @@ export function createClient(options: ClientOptions = {}) {
   }
   function applyAutoResize(initial = false) {
     if (!canAutoResize()) return;
-    const {width: viewWidth, height: viewHeight, bounds} = viewerSize(true);
+    const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
     if (viewWidth <= 0 || viewHeight <= 0) return;
     // The mobile layout has already debounced the measured keyboard inset.
     // Include its settled height in the same deduplication as any window.
@@ -3503,8 +3503,6 @@ export function createClient(options: ClientOptions = {}) {
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },
     toggleAudio: () => { void toggleAudio(); }, audioAvailable: () => audioAvailable && lockScreenEpoch === null, rotated: () => pictureRotated,
     ready: () => ready && !desktopPaused && !adjustingDisplay(), lightBook: () => lightBookEnabled, zoom: pictureZoom, send, text: commitInputText, move, tools: (open) => setToolsOpen(open), translate,
-    fittedAspect: () => remoteWindows && nativeViewport && followsWindow() && lastAutoResolution &&
-      ready && !desktopPaused && lockScreenEpoch === null && !adjustingDisplay() ? sourceWidth / sourceHeight : null,
     landscape: () => mobileLandscape, directTouch: () => !screenTrackpadEnabled(),
     isToolsOpen: () => options.isToolsOpen?.() ?? !element("tool-panel").hidden,
     hardwareKey: (event) => hardwareKey(event, true), composition: release,

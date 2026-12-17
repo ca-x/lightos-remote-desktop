@@ -330,8 +330,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .settings-tabs button { border-radius: 9px; }
 .settings-tabs button[data-selected] { background: var(--surface); box-shadow: 0 1px 3px #1111; }
 
-/* All tabs share a keyboard-sized resize target. Only the pad and settings
-   may give space to the displayed desktop after Windows selects a mode. */
+/* Keep the same measured keyboard height across all tabs and hosts. */
 .touch-desktop .mobile-shortcuts {
   --strip: 54px; --edge: 48px; --gap: clamp(2px, .63vw, 6px);
   --inset: clamp(4px, 1.25vw, 12px);
@@ -354,9 +353,8 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 :root[data-theme=dark] .mobile-shortcuts { --key: #454549; --special-key: #323236; --keybed: #222225; }
 .touch-desktop .mobile-shortcuts[data-deck=true] {
-  --panel-height: var(--pad-height, var(--deck-height));
-  top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--panel-height)); bottom: auto;
-  height: var(--panel-height);
+  top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--deck-height)); bottom: auto;
+  height: var(--deck-height);
 }
 .touch-desktop .mobile-shortcuts[data-deck=true][data-system=true] {
   --estimate: min(380px, calc(var(--mobile-width, 100vw) * .75 + var(--safe)), calc(var(--room) * .48));
