@@ -1054,6 +1054,12 @@ test("video credit returns after decode, never before, and is session-scoped", a
 test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior window mode", async () => {
   const app = harness();
   const socket = app.ready();
+  assert.equal(app.nodes["mode-original"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
+  app.nodes.viewport.clientWidth = 941;
+  app.nodes.viewport.clientHeight = 642;
+  app.window.fire("resize");
+  assert.equal(app.timers.size, 0);
   app.nodes["mode-actual"].fire("click");
   await flush();
   assert.equal(app.nodes.viewport.classList.contains("fit"), false);
@@ -1075,6 +1081,23 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
   await flush();
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
   assert.match(app.nodes.message.textContent, /denied/);
+  socket.json({ type: "ready", width: 2560, height: 1440, desktop: "physical",
+    desktop_backend: "windows", viewport: true, resize: true });
+  app.nodes["restore-display"].fire("click");
+  await flush();
+  assert.equal(socket.sent.at(-1).type, "restore_display");
+  assert.equal(app.nodes["mode-original"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
+  const restored = socket.sent.length;
+  app.nodes.viewport.clientWidth = 1230;
+  app.nodes.viewport.clientHeight = 737;
+  app.window.fire("resize");
+  for (const [id, timer] of [...app.timers]) {
+    app.timers.delete(id);
+    timer.callback();
+  }
+  assert.equal(socket.sent.slice(restored).some(command => command.type === "resize"), false);
 });
 
 test("fullscreen temporarily follows browser resolution after actual-size mode, including Escape exit", async () => {
@@ -1174,6 +1197,7 @@ test("pipelined H.264 shares one watchdog until all rendered frames are acknowle
 test("automatic resolution follows viewport CSS pixels with debounce, even dimensions and manual opt-out", () => {
   const app = harness();
   const socket = app.ready();
+  app.nodes["mode-fit"].fire("click");
   app.nodes.viewport.clientWidth = 1919;
   app.nodes.viewport.clientHeight = 1079;
   for (let count = 0; count < 10; count++) app.window.fire("resize");
@@ -1198,6 +1222,7 @@ test("automatic resolution follows viewport CSS pixels with debounce, even dimen
 test("PC follows native pixel density and changes density without a CSS viewport resize", () => {
   const app = harness("/", new Map(), {}, 2);
   const socket = app.ready();
+  app.nodes["mode-fit"].fire("click");
   socket.json({ type: "ready", width: 1280, height: 800, resize_scale: true, resize_scales: [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3] });
   app.nodes.viewport.clientWidth = 1280; app.nodes.viewport.clientHeight = 800;
   app.window.fire("resize"); app.tick();
@@ -1214,6 +1239,7 @@ test("PC follows native pixel density and changes density without a CSS viewport
 test("PC uses only negotiated scales and retains manual resolution opt-out", () => {
   const app = harness("/", new Map(), {}, 1.25);
   const socket = app.ready();
+  app.nodes["mode-fit"].fire("click");
   socket.json({ type: "ready", width: 1280, height: 800, resize_scale: true });
   app.nodes.viewport.clientWidth = 1280; app.nodes.viewport.clientHeight = 800;
   app.window.fire("resize"); app.tick();
@@ -1227,6 +1253,7 @@ test("PC uses only negotiated scales and retains manual resolution opt-out", () 
 test("PC physical fit fills the available window without requesting a physical resize", () => {
   const app = harness("/", new Map(), {}, 2);
   const socket = app.ready();
+  app.nodes["mode-fit"].fire("click");
   socket.json({ type: "ready", desktop: "physical", width: 1920, height: 1080, resize: false });
   assert.equal(app.nodes.viewport.classList.contains("native-pixel-fit"), false);
   assert.equal(app.nodes.desktop.style.values["--desktop-native-width"], "960px");
@@ -1241,6 +1268,7 @@ test("PC physical fit fills the available window without requesting a physical r
 test("PC fit does not stretch rounded encoder pixels even on a standard-density screen", async () => {
   const app = harness();
   const socket = app.ready();
+  app.nodes["mode-fit"].fire("click");
   socket.json({ type: "ready", width: 1280, height: 720, resize_scale: true });
   app.nodes.viewport.clientWidth = 1919; app.nodes.viewport.clientHeight = 1079;
   app.window.fire("resize"); app.tick();
@@ -1255,6 +1283,7 @@ for (const acknowledgeInitialResize of [false, true]) {
   test(`fullscreen restores resolution after a manual downsize (${acknowledgeInitialResize ? "completed" : "pending"} earlier request)`, async () => {
     const app = harness();
     const socket = app.ready();
+    app.nodes["mode-fit"].fire("click");
     app.nodes.viewport.clientWidth = 640;
     app.nodes.viewport.clientHeight = 360;
     app.window.fire("resize");
@@ -2350,6 +2379,7 @@ test("shortcut sender can still send Ctrl+Space without a dedicated input-method
 
 test("rotated mobile fullscreen negotiates landscape encoding bounds while controls retain their screen axes", async () => {
   const app = harness("/", new Map(), {}, 2, 5, "Android");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
   app.window.innerWidth=390; app.window.innerHeight=844;
   const socket=app.ready();
   socket.json({type:"ready",width:1280,height:720,desktop:"virtual",resize:false,frame_ack:true,frame_ids:true,video_scaling:true});

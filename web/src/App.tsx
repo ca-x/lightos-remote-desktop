@@ -11,7 +11,7 @@ import { animateConnection } from "../../manager/web/connecting.js";
 import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
 import { ControlDock, initialPanel, type Panel } from "./ControlDock";
 import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
-import { isMobilePlatform } from "./platform";
+import { defaultWindowMode, isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
@@ -62,7 +62,7 @@ function Submenu({ label, children, disabled = false }: { label: string; childre
   </Menubar.Sub>;
 }
 
-const initialView: SessionView = { mode: "fit", fullscreen: false, strategy: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
+const initialView: SessionView = { mode: defaultWindowMode(), fullscreen: false, strategy: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
 
 function ToolbarChevron({ edge, direction, expanded }: { edge: ToolbarEdge; direction: ToolbarDirection; expanded: boolean }) {
   const pointsRight = (direction === "right") !== expanded;
@@ -452,7 +452,8 @@ function Workspace({opening}: AppProps) {
           {menusMounted && <Menubar.Root value={open ? menu : ""} onValueChange={setMenu} className="session-menubar" aria-label={t("toolbar")}>
             <ToolMenu edge={edge} id="display-menu" label={t("displayMenu")} icon={<Monitor size={18} aria-hidden="true" />}>
               <Menubar.Label className="session-menu-label">{t("pictureSize")}</Menubar.Label>
-              <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke(value === "actual" ? "mode-actual" : "mode-fit")}>
+              <Menubar.RadioGroup value={view.mode} onValueChange={(value) => invoke("mode-" + value)}>
+                {!mobile && <Choice value="original">{t("wholeDesktop")}</Choice>}
                 <Choice value="fit">{t("fit")}</Choice><Choice value="actual">{t("actual")}</Choice>
               </Menubar.RadioGroup>
               <Submenu label={`${t("resolution")} · ${view.width} × ${view.height}`} disabled={noResize}>
@@ -530,7 +531,7 @@ function Workspace({opening}: AppProps) {
     </aside>
     </div>
     <div hidden aria-hidden="true">
-      <button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
+      <button type="button" id="mode-original" /><button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
       <button type="button" id="connection" /><button type="button" id="takeover-connection" />

@@ -15,7 +15,7 @@ import { createUploads } from "./uploads";
 import { createClipboard } from "./clipboard";
 import { captureResolution, sharedDesktopResolution, unscaledResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
 import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
-import { androidDesktopWindow, isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
+import { androidDesktopWindow, defaultWindowMode, isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
 import audioWorkerUrl from "./audio-worker.js?url";
 import audioWorkletUrl from "./audio-worklet.js?url";
 
@@ -267,14 +267,13 @@ export function createClient(options: ClientOptions = {}) {
   let frameAcknowledgements = false;
   let losslessAvailable = false;
   let losslessChain = Promise.resolve();
-  // Fit drives both the presentation and the remote display. A manual
-  // resolution stays visible at window scale without issuing more resizes.
-  let windowMode: SessionView["mode"] = "fit";
+  // Only fit follows the window. Original and manual show the whole source
+  // at its current aspect ratio without changing the host on window resize.
+  let windowMode: SessionView["mode"] = defaultWindowMode();
   let fullscreenFit = false;
-  // Restoring the host resolution should keep the image inside the phone's
-  // touch surface. Desktop clients retain their scrollable 1:1 view.
+  // Reserve the scrollable 1:1 canvas for an explicit PC "Actual size".
   const containCanvas = () => windowMode !== "actual" || !!mobile?.isTouch();
-  const followsWindow = () => windowMode === "fit" || (fullscreenFit && !nativeViewport);
+  const followsWindow = () => windowMode === "fit" || (fullscreenFit && !nativeViewport && windowMode !== "original");
   let desktopFullscreen = false;
   let fullscreenFallback = false;
   let pictureRotated = false;
@@ -1725,7 +1724,7 @@ export function createClient(options: ClientOptions = {}) {
       desktopConfirmed = true;
       // Keep a manual opt-out across reconnects to the same desktop kind.
       const followsPrimary = value.viewport === true && (desktopMode === "physical" || remoteMac || remoteWindows);
-      if (nativeViewport !== followsPrimary && windowMode === "manual") windowMode = "fit";
+      if (nativeViewport !== followsPrimary && windowMode === "manual") windowMode = defaultWindowMode();
       nativeViewport = followsPrimary;
       finishViewport();
       updateCanvasDensity();
@@ -2067,7 +2066,8 @@ export function createClient(options: ClientOptions = {}) {
   function configureVideoScale() {
     if (!ready || !videoScaling || document.hidden || destroyed) return;
     const bounds = mobile?.bounds();
-    const native = strategyPreference === "quality_first" || pictureZoom.active() || (!isDesktopFullscreen() && windowMode === "actual");
+    const originalPixels = windowMode === "actual" || (nativeViewport && windowMode === "original");
+    const native = strategyPreference === "quality_first" || pictureZoom.active() || (!isDesktopFullscreen() && originalPixels);
     if (!native && mobile?.keyboardActive()) return;
     let width = bounds?.width ?? viewport.clientWidth;
     let height = bounds ? bounds.height - bounds.bar : viewport.clientHeight;
@@ -3097,7 +3097,7 @@ export function createClient(options: ClientOptions = {}) {
       if (request === discoveryRequest) { discoveryController = null; refreshingDesktops = false; updateControls(); }
     }
   }
-  async function displayMode(mode: string) {
+  async function displayMode(mode: SessionView["mode"] | "fullscreen", restore = false) {
     pictureZoom.reset();
     try {
       if (mode === "fullscreen") {
@@ -3117,15 +3117,14 @@ export function createClient(options: ClientOptions = {}) {
         viewport.classList.toggle("fit", true);
         synchronizeFullscreen();
       } else {
-        const next = mode === "actual" || mode === "manual" ? mode : "fit";
-        if (next !== windowMode) lastAutoResolution = lastRequestedSize = null;
-        windowMode = next;
+        if (mode !== windowMode) lastAutoResolution = lastRequestedSize = null;
+        windowMode = mode;
         androidWindow?.exit();
         fullscreenFallback = false;
         mobile?.setFullscreen(false);
         if (document.fullscreenElement) await document.exitFullscreen();
         synchronizeFullscreen();
-        if (windowMode === "actual") restoreDisplay();
+        if (restore) restoreDisplay();
       }
       if (!lightBookEnabled || mobileLandscape) canvas.focus({ preventScroll: true });
       if (mode === "fullscreen") await captureKeyboard();
@@ -3140,6 +3139,7 @@ export function createClient(options: ClientOptions = {}) {
     publishSessionView();
     updateCanvasDensity();
     const mode = isDesktopFullscreen() ? "fullscreen" : windowMode;
+    element("mode-original").setAttribute("aria-pressed", String(mode === "original"));
     element("mode-fit").setAttribute("aria-pressed", String(mode === "fit"));
     element("mode-actual").setAttribute("aria-pressed", String(mode === "actual"));
     element("fullscreen").setAttribute("aria-pressed", String(mode === "fullscreen"));
@@ -3147,7 +3147,8 @@ export function createClient(options: ClientOptions = {}) {
     for (const attribute of ["aria-label", "title", "data-tip"]) element("fullscreen").setAttribute(attribute, translate(mode === "fullscreen" ? "退出全屏" : "全屏"));
   }
   listen(element("mode-fit"), "click", () => { void displayMode("fit"); });
-  listen(element("mode-actual"), "click", () => { void displayMode("actual"); });
+  listen(element("mode-actual"), "click", () => { void displayMode("actual", true); });
+  listen(element("mode-original"), "click", () => { void displayMode("original", true); });
   function finishViewport() {
     cancelTimer(viewportTimeout);
     viewportTimeout = null;
@@ -3211,7 +3212,7 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     publishSessionView();
   }
-  listen(element("restore-display"), "click", () => { void displayMode("actual"); });
+  listen(element("restore-display"), "click", () => { void displayMode(mobile?.isTouch() ? "actual" : "original", true); });
   function canAutoResize() {
     return ready && resizeAvailable && !desktopPaused && !enteringFullscreen && lockScreenEpoch === null &&
       !adjustingDisplay() && !mobile?.keyboardActive() && followsWindow() &&
@@ -3298,8 +3299,8 @@ export function createClient(options: ClientOptions = {}) {
     if (entering && mobile?.isTouch()) release();
     mobile?.setFullscreen(fullscreen);
     settleModeLayout();
-    // Virtual desktops can temporarily match fullscreen while preserving
-    // the selected window mode for Escape. Never override a physical opt-out.
+    // Virtual desktops may temporarily follow fullscreen. The default PC
+    // mode keeps the host resolution even when the browser is fullscreen.
     if (entering || !fullscreen) fullscreenFit = fullscreen && !nativeViewport;
     if (!fullscreen) { if (!mobileLandscape) screenRotation.reset(); release(); unlockKeyboard(); }
     updateDisplayMode();
@@ -3421,7 +3422,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     editingSize = false;
     release();
-    if (windowMode === "fit") windowMode = "manual";
+    if (windowMode === "fit" || windowMode === "original") windowMode = "manual";
     fullscreenFit = false;
     updateDisplayMode();
     cancelTimer(autoResizeTimer);

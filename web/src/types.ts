@@ -43,7 +43,7 @@ export type ToolbarEdge = "left" | "right" | "top" | "bottom";
 export type ToolbarDirection = "left" | "right";
 
 export interface SessionView {
-  mode: "fit" | "actual" | "manual";
+  mode: "fit" | "original" | "actual" | "manual";
   fullscreen: boolean;
   strategy: "auto" | "low_latency" | "smooth" | "quality_first";
   width: number;
@@ -109,6 +109,7 @@ export interface Elements {
   audio: HTMLButtonElement;
   connection: HTMLButtonElement;
   "takeover-connection": HTMLButtonElement;
+  "mode-original": HTMLButtonElement;
   "mode-fit": HTMLButtonElement;
   "mode-actual": HTMLButtonElement;
   fullscreen: HTMLButtonElement;

@@ -15,6 +15,11 @@ export function isMobilePlatform() {
     || (/\bMac/i.test(platform) && (browser.maxTouchPoints ?? 0) > 1);
 }
 
+// A PC starts with the entire host desktop in view, without changing its mode.
+export function defaultWindowMode(): "fit" | "original" {
+  return isMobilePlatform() ? "fit" : "original";
+}
+
 export function isDesktopClient() {
   return /\b(?:LazyCatClientDesktop|lzc-client-desktop)\//i.test(navigator.userAgent || "");
 }
