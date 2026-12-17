@@ -104,6 +104,7 @@ export function createClient(options: ClientOptions = {}) {
   let retries = 0;
   let waitingForFrame = true;
   let retainedFrame = false;
+  let retainedFrameTimer: Timer | null = null;
   let firstFit: { width: number; height: number; timer: Timer } | null = null;
   let interruption = 0;
   let failures = 0;
@@ -806,10 +807,27 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
+  function discardPicture() {
+    cancelTimer(retainedFrameTimer);
+    retainedFrameTimer = null;
+    retainedFrame = false;
+    canvas.hidden = true;
+    // Hiding the element alone leaves the previous desktop readable.
+    drawing?.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function expireInterruptedPicture() {
+    if (!waitingForFrame || !retainedFrame) return;
+    discardPicture();
+    updateControls();
+  }
+
   function presentFrame() {
     canvas.hidden = false;
     retainedFrame = lockScreenEpoch === null;
     if (waitingForFrame) {
+      cancelTimer(retainedFrameTimer);
+      retainedFrameTimer = null;
       waitingForFrame = false;
       canvas.inert = false;
       clearInterruption();
@@ -1108,7 +1126,7 @@ export function createClient(options: ClientOptions = {}) {
     // Keep the first frame visible while the host changes mode. Input in
     // the old coordinate space must never land on the new desktop, including
     // via SCTP, and must not be queued for replay. Releases still pass.
-    if ((desktopPaused || adjustingDisplay()) &&
+    if ((desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
         ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
     if (openingVideo && ["button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) openingVideo.input = true;
@@ -1196,9 +1214,12 @@ export function createClient(options: ClientOptions = {}) {
     pendingChoices = null;
     openingEpoch++;
     cancelFirstFit();
-    // Keep the last presented image on transient loss only. Clear it on
-    // sign-out, ownership changes, switching desktops or a locked screen.
-    retainedFrame = retainedFrame && wanted && !switchingDesktop && lockScreenEpoch === null && !desktopPaused;
+    // Bridge a brief transport retry once. Failed attempts must never
+    // extend the visibility of a previously authorized desktop.
+    if (!retainedFrame || !wanted || socket || failures || switchingDesktop || lockScreenEpoch !== null ||
+        desktopPaused || authorizationPending || document.hidden || navigator.onLine === false) {
+      discardPicture();
+    }
     cancelOpeningVideo();
     waitingForFrame = true;
     canvas.inert = retainedFrame;
@@ -1231,9 +1252,6 @@ export function createClient(options: ClientOptions = {}) {
     discoveryRequest += 1;
     discoveryController?.abort(); discoveryController = null;
     refreshingDesktops = false;
-    canvas.hidden = !retainedFrame;
-    // Hiding the element alone leaves pixels readable until the next draw.
-    if (!retainedFrame) drawing?.clearRect(0, 0, canvas.width, canvas.height);
     canvas.style.setProperty("cursor", "default");
     unlockKeyboard();
     stopMetrics();
@@ -1462,6 +1480,13 @@ export function createClient(options: ClientOptions = {}) {
     cancelTimer(retryTimer);
     retryTimer = null;
     retryAt = 0;
+    // The first backoff is at most 600 ms. Bound the rest of the warm
+    // reconnect, including a stalled handshake, from the original loss.
+    if (retainedFrame && waitingForFrame && retainedFrameTimer === null) {
+      const remaining = interruption + 1500 - Date.now();
+      if (remaining <= 0) discardPicture();
+      else retainedFrameTimer = setTimeout(expireInterruptedPicture, Math.min(1500, remaining));
+    }
     updateControls();
     // A managed host may have rebooted and registered its agent without
     // starting the desktop service. Try the warm socket once before launch.
@@ -1495,7 +1520,11 @@ export function createClient(options: ClientOptions = {}) {
 
   function scheduleRetry() {
     if (!wanted || destroyed || retryTimer !== null) return;
-    if (navigator.onLine === false) { setText("state", "Waiting for network"); return; }
+    if (navigator.onLine === false) {
+      expireInterruptedPicture();
+      setText("state", "Waiting for network");
+      return;
+    }
     interruption ||= Date.now();
     failures++;
     const base = Math.min(30_000, 500 * 2 ** Math.min(retries++, 6));
@@ -1573,7 +1602,10 @@ export function createClient(options: ClientOptions = {}) {
       desktopInitializing = true;
       authorizationPending = value.requires_consent === true;
       // Never automatically reissue a system permission prompt.
-      if (value.requires_consent !== false) clearInterruption();
+      if (value.requires_consent !== false) {
+        discardPicture();
+        clearInterruption();
+      }
       updateControls();
       // Portal consent and first-frame capture have a bounded server deadline.
       // A broken initialization must not automatically reopen consent.
@@ -1587,8 +1619,7 @@ export function createClient(options: ClientOptions = {}) {
       markOpening("ready");
       sourceWidth = width; sourceHeight = height;
       if (lockEpoch(value.lock_screen_epoch) !== null) {
-        retainedFrame = false;
-        canvas.hidden = true;
+        discardPicture();
       }
       // Preparing the new backing store normally blanks the old picture.
       // Preserve it also when the desktop comes back at a different size.
@@ -3287,12 +3318,15 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
+  listen(window, "offline", expireInterruptedPicture);
   listen(window, "online", () => {
     if (!wanted || destroyed || socket) return;
     void retryConnection();
   });
   listen(document, "visibilitychange", () => {
-    if (!document.hidden) {
+    if (document.hidden) {
+      expireInterruptedPicture();
+    } else {
       lastServerActivity = performance.now();
       if (waitingForFrame && connectedAt !== null) connectedAt = lastServerActivity;
     }
