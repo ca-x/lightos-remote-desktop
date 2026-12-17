@@ -1,6 +1,6 @@
 # 从 GitHub 获取 lzc-rtc
 
-懒猫远程的 `Cargo.toml` 和 `Cargo.lock` 同时锁定 [lzc-rtc 的公开提交 1354324](https://github.com/ponzS/lzc-rtc/commit/13543249c6f7bd49a3db87834f52ca35790a18a9)，保留 `data-channel`。该提交沿用原有实现和历史，补充了与懒猫远程相同的许可证、仓库信息及[贡献说明](https://github.com/ponzS/lzc-rtc#参与贡献)。
+懒猫远程的 `Cargo.toml` 和 `Cargo.lock` 同时锁定 [lzc-rtc 的公开提交 1354324](https://github.com/ponzS/lzc-rtc/commit/13543249c6f7bd49a3db87834f52ca35790a18a9)，保留 `data-channel`。该提交沿用原有实现和历史，补充了与懒猫远程相同的许可证和[公开仓库信息](https://github.com/ponzS/lzc-rtc)。
 
 ## 验证记录
 

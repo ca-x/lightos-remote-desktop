@@ -43,7 +43,7 @@ already-running owner. Recovery of an older owned transport retains the legacy
 session-runtime environment so it reconnects to the existing owner.
 
 Custom or legacy `/etc/systemd/system` units/drop-ins are not silently replaced.
-Back them up and follow the README migration steps. The old migration path
+Back them up and follow the [migration steps](linux-guide.en.md#migrate-a-manual-installation). The old migration path
 remains available explicitly through `install-service --legacy` and
 `rollback-service --legacy`. The rest of this document describes that legacy
 transactional layout and compatibility-library provisioning.

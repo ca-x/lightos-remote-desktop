@@ -168,7 +168,7 @@ rewrite these live while the old desktop is running. Continue by
 preserving `/etc/lightos` and `/opt/lightos/remote-desktop` (the original Python
 payload/platform setup integration). Reload systemd, and run `sudo lightos-remoted install-service --package-managed`. Confirm the new
 service and browser login work before deleting any old configuration, state or
-binaries. The README has the explicit cleanup commands. Package hooks never run
+binaries. The [migration guide](linux-guide.en.md#migrate-a-manual-installation) lists the cleanup commands. Package hooks never run
 those cleanup commands.
 
 The old `/usr/local/lib/lightos-remote-desktop/current` deployment, releases,

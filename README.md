@@ -1,226 +1,76 @@
 <p align="center">
-  <img src="docs/assets/logo.png" width="160" height="160" alt="LightOS Remote Desktop logo" />
+  <img src="docs/assets/lazycat-remote.svg" width="104" height="104" alt="懒猫远程" />
+</p>
+<h1 align="center">懒猫远程</h1>
+<p align="center">通过浏览器访问 Windows、macOS 和 Linux 桌面</p>
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#桌面与显示器">桌面与显示器</a> ·
+  <a href="#构建与测试">构建与测试</a> ·
+  <a href="README.en.md">English</a>
 </p>
 
-# LightOS Remote Desktop
+懒猫远程（LightOS Remote Desktop）用 Rust 实现被控端，在浏览器中提供桌面画面、声音和键鼠控制。可以从另一台电脑接着操作已打开的应用，也可以用手机触控板操作家里的电脑，或进入 LightOS 容器的独立桌面。
 
-简体中文 | [English](README.en.md)
+## 快速开始
 
-使用 Rust 开发的跨平台远程桌面主机，通过浏览器连接和控制电脑，面向 Linux、Windows 和 macOS。
+### 通过懒猫微服连接
 
-Windows/macOS 物理桌面主机正在加入实验性支持：共用浏览器协议，支持前台 `serve` 和
-`install-service` 一键服务安装。Linux 保留现有虚拟桌面与 systemd 行为。
-安装方式、权限和验收边界见 [跨平台主机说明](docs/cross-platform-host.md)。
+1. 在被控电脑上登录懒猫微服客户端，在微服中打开「懒猫远程」。
+2. 找到这台电脑的设备卡片，选择「安装远程桌面」。已安装的设备可在同一位置更新。
+3. 开启远程桌面，按提示在被控电脑上允许屏幕和输入访问。授权完成后，从另一台设备打开对应卡片进入桌面。
 
-## 当前功能
+使用 **LightOS 容器** 时，在实例卡片的「设置 → 远程桌面」中安装或更新被控端。设备状态和权限说明见[管理指南](docs/management-lpk.md)。
 
-- 紧凑工具栏提供显示、键盘、剪贴板和连接信息菜单；独立的设置窗口管理分辨率、编码、外观和语言；「设置 → 关于」显示版本、许可证及项目链接。界面支持中文、英文或跟随浏览器，以及浅色、深色或跟随系统主题。使用懒猫远程时，快捷键和控件偏好按账号同步。无管理服务的独立直连保存在本地。主题只影响控制界面。
-- 通过浏览器查看和控制桌面，支持身份认证和自动重连。其他浏览器窗口已连接时显示占用提示，确认「抢占画面」后断开原窗口并在当前窗口重新连接；取消不影响原连接。被接管的窗口显示原因并停止自动重连，可由用户再次确认抢占。桌面及应用保持运行。
-- 拖动悬浮工具栏手柄可将其停靠在屏幕任意边缘，位置保存在当前浏览器。菜单支持悬停切换、方向键导航和二级选项；全屏按钮位于工具栏右侧。点击手柄展开工具栏，也可聚焦手柄后用 Alt + 方向键停靠。菜单向屏幕内侧展开，在边缘自动避让，小窗口中可滚动；菜单和设置在全屏模式下仍可使用。
-- 点击页面的全屏按钮后，会通过浏览器 Keyboard Lock API 请求捕获所有可用按键，不依赖应用专用快捷键映射。此功能需要浏览器支持和授权，通常还需要 HTTPS 等安全上下文；系统或合成器保留的快捷键仍可能无法到达页面。失去焦点、断开连接或退出全屏时，会释放捕获和按住的按键。Ctrl + Alt + Shift + Esc 可释放捕获并打开工具栏，浏览器长按 Escape 退出全屏的功能也保留。
-  键盘菜单可组合任意受支持的物理按键与 Ctrl / Alt / Shift / Super，直接发送到远程机器，绕过本地快捷键拦截，无需修改宿主机绑定。窗口模式不会自动进入全屏；浏览器 F11 全屏不会启用 Keyboard Lock API。每次通过页面进入全屏都会重新尝试捕获，包含上级元素覆盖桌面的情况；授权失败后，点击全屏桌面可重试。捕获状态下 Ctrl + V 使用远程剪贴板，窗口模式下粘贴会传入本地文本。
-  如果 Super 或 Alt + Tab 仍作用于本机 Omarchy / Hyprland，可用 `--ozone-platform=wayland` 让 Chrome / Chromium 原生运行在 Wayland 上，以便请求合成器的快捷键抑制协议。以顶层 HTTPS 或 localhost 页面打开桌面，并允许键盘权限。参见 [Chrome Keyboard Lock 要求](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock)和 [Chromium Wayland 实现](https://chromium.googlesource.com/chromium/src/+/main/ui/ozone/platform/wayland/host/wayland_keyboard.cc)。
-- 工具栏的连接信息菜单显示实际绘制 FPS、编码和分辨率，以及连接 RTT，包括最新值和最近 30 次响应的 P95。RTT 不等于输入到画面的延迟。
-- 独立光标显示远端真实形状、热点、缩放与隐藏状态，支持输入框、链接、窗口边缘、拖拽及应用自定义光标。
-- 自动模式优先协商 WebRTC，提供 H.265、H.264 与 Opus。连接或解码失败时保留 WebSocket 兼容路径。详见[媒体与显示器](docs/management-lpk.md#媒体与显示器)。
-- 保存编码选择（自动 / H.264 / JPEG）和传输调度策略（自动 / 低延迟 / 流畅 / 清晰优先）。浏览器使用 H.264 需要 HTTPS 或 localhost 等安全上下文；不可用时可使用 JPEG。
-- 适应窗口和全屏时自动调整画面大小；清晰优先和原始大小保持原生尺寸。
-- 支持动态分辨率、文本与图片剪贴板，以及可选的私有 PipeWire / Pulse 音频 sink 和浏览器音频播放。
-- 提供受监督的健康检查、就绪检查，以及现有 `lightos-remote-desktop.service` 的事务迁移和回退。
+### 独立安装
 
-当前尚未支持麦克风上行、文件传输、手柄和多显示器同时控制。
-
-旋转屏、Portal 输入及独显/混合显卡的兼容范围见[桌面与显卡兼容说明](docs/desktop-gpu-compatibility.md)；指定编码显卡的方法见[硬件编码设置](docs/hardware-encoding.md#dedicated-and-hybrid-gpu-selection)。
-
-## Linux：AUR 安装与更新
-
-包名为 `lightos-remoted-bin`，命令为 `lightos-remoted`，可执行文件安装到 `/usr/lib/lightos-remoted/lightos-remoted`。GitHub 二进制压缩包名为 `lightos-remoted-linux-x86_64.tar.gz`。本版主程序直接探测 VA-API 和 NVENC，不依赖外部 FFmpeg 编码进程。硬件能力不足时仍可使用内置软件 H.264 和 JPEG。
+被控端 `lightos-remoted` 也可以独立运行。参阅 [Windows](docs/cross-platform-host.md#windows)、[macOS](docs/cross-platform-host.md#macos) 或 [Linux](docs/linux-guide.md) 安装指南。Arch Linux 和 Omarchy 可以直接从 AUR 安装。
 
 ```sh
 yay -S lightos-remoted-bin
-yay -Syu
 ```
 
-需要可选硬件编码时，安装扩展包：
+已有手动安装的 Linux 服务时，请先阅读[迁移步骤](docs/linux-guide.md#迁移旧版手动安装)。切换服务会结束旧桌面中的应用。
 
-```sh
-yay -S lightos-codec-ffmpeg-bin
-```
+## 桌面与显示器
 
-全新安装会自动初始化认证并启动服务，无需手动安装 unit 或执行 `enable`。配置和认证信息保存在 `/etc/lightos/remote-desktop.env`，已有值会保留。LightOS 平台脚本依赖原有服务名，因此继续使用 `lightos-remote-desktop.service` 和 `lightos-remote-desktop-session.service`。服务定义和初始化逻辑以二进制内置版本为准：AUR 打包时从二进制导出两个 unit，安装钩子调用程序完成激活，文件由 pacman 管理。常规包升级只重启 HTTP 传输服务，保留常驻桌面及其应用。参见 [AUR 服务与打包说明](docs/aur.md)。
+默认使用「适应窗口」。在支持动态分辨率的桌面上，调整窗口或旋转手机时，画面会跟随可用区域和像素密度调整。选择「原始大小」可停止自动调整。多屏设备可以在工具栏中切换显示器。
 
-### 老用户迁移与清理（旧版手动安装）
+在「显示 → 桌面来源」中可以切换物理桌面和虚拟桌面。没有活动显示器时，支持虚拟主屏且已登录的 Mac 和 Windows 电脑会自动使用虚拟主屏。
 
-AUR 检测到旧版手动安装时，会保留当前服务和桌面，不自动切换。以下是你决定迁移时手动执行的步骤，普通 AUR 新安装不需要这些操作。
+| 被控端 | 虚拟桌面的工作方式 |
+| --- | --- |
+| macOS | 沿用当前登录会话，保留原来的窗口和文件。物理屏可能同步显示远端画面。 |
+| Windows | 沿用当前登录会话。虚拟主屏需要已签名的 MttVDD 驱动，启用期间物理屏会变黑。使用物理桌面无需该驱动。 |
+| Linux | LightOS 容器使用独立图形会话。支持的 Linux 电脑还可以[切换到已有桌面](docs/desktop-switching.md)。 |
 
-**先保存桌面应用中的工作。停止 `lightos-remote-desktop-session.service` 会结束它管理的桌面应用，包括终端和 v2rayN。**
+## 日常操作
 
-1. 备份旧配置、unit 和回滚记录。备份目录仅 root 可读，不要把其中的认证信息贴到日志或 issue。
-
-   ```sh
-   backup="/root/lightos-remote-desktop-backup-$(date +%Y%m%d-%H%M%S)"
-   sudo install -d -m 0700 "$backup"
-   for path in /etc/lightos \
-     /etc/systemd/system/lightos-remote-desktop.service \
-     /etc/systemd/system/lightos-remote-desktop.service.d \
-     /etc/systemd/system/lightos-remote-desktop-session.service \
-     /var/lib/lightos-remote-desktop; do
-     if sudo test -e "$path"; then
-       sudo cp -a --parents "$path" "$backup/"
-     fi
-   done
-   ```
-
-   如使用自定义状态目录，也先单独备份。
-
-2. 保存工作后停止旧桌面，再移除旧的本机 unit 覆盖，让 AUR 提供的同名 unit 生效。
-
-   ```sh
-   sudo systemctl disable --now lightos-remote-desktop.service
-   sudo systemctl stop lightos-remote-desktop-session.service
-   sudo rm -f -- /etc/systemd/system/lightos-remote-desktop.service \
-     /etc/systemd/system/lightos-remote-desktop-session.service
-   sudo rm -rf -- /etc/systemd/system/lightos-remote-desktop.service.d
-   sudo systemctl daemon-reload
-   sudo lightos-remoted install-service --package-managed
-   ```
-
-   旧的 `90-native.conf`、`95-session.conf` 随上述旧 drop-in 目录一起移除；AUR 的完整 unit 已包含程序路径和 session 依赖，无需重新安装这两个文件。pacman 不会自动删除这些旧手动安装的文件。若目录内还有自定义配置，先备份并逐项迁移。
-
-   `/etc/lightos/remote-desktop.env` 要保留：LightOS 仍通过它管理认证和开关。新服务沿用这个文件中有效的非 root 用户和认证配置。
-
-3. 登录浏览器确认画面、输入和应用启动正常，并检查服务。
-
-   ```sh
-   lightos-remoted --version
-   systemctl status lightos-remote-desktop.service --no-pager
-   systemctl status lightos-remote-desktop-session.service --no-pager
-   ```
-
-4. 确认新版本正常、无需回退后，才清理旧 Rust 安装目录。先确认服务已使用 `/usr/lib/lightos-remoted/lightos-remoted`，并检查保留的 `/etc/lightos/remote-desktop-native.env`：若它仍引用旧安装目录中的兼容库，先按 [AUR 文档](docs/aur.md)切换到包提供的兼容库并验证重启正常，再执行删除。
-
-   ```sh
-   sudo rm -rf -- /usr/local/lib/lightos-remote-desktop
-   sudo rm -rf -- /var/lib/lightos-remote-desktop
-   ```
-
-   **不要删除** `/etc/lightos`、`/opt/lightos/remote-desktop` 或 `/usr/local/bin/lightos-remote-desktop-*.sh`：它们仍属于 LightOS 平台集成。备份目录可在确认不再需要回退后自行清理。
+- **键盘与触控板**　电脑默认使用远端输入法。手机和平板支持触控板、双指滚动和本机输入法，切换到全键盘可直接发送按键。按 `Ctrl + Alt + Shift + Esc` 释放键盘捕获。[键盘说明](docs/viewer-input.md) · [移动端手势](docs/mobile-input.md)
+- **文件与剪贴板**　把文件或文件夹拖入浏览器窗口即可上传，右上角显示进度。文本和图片可以双向复制粘贴，文件仅支持上传到远端。
+- **连接与画质**　自动模式优先通过 [lzc-rtc](https://github.com/ponzS/lzc-rtc) 建立 WebRTC 连接，支持 H.265、H.264 和 Opus。优先使用两端可用的硬件加速，连接或解码失败时可回退到 WebSocket。[媒体与显示设置](docs/management-lpk.md#媒体与显示器)
 
 ## 构建与测试
 
-WebRTC 传输库 [lzc-rtc](https://github.com/ponzS/lzc-rtc) 由 Cargo 从 GitHub 公开仓库获取。[Cargo.toml](Cargo.toml) 和 [Cargo.lock](Cargo.lock) 固定了当前使用的提交。涉及 WebRTC 协商、传输或拥塞控制的问题，欢迎到 [lzc-rtc](https://github.com/ponzS/lzc-rtc#参与贡献) 提交 Issue 或 PR。
+在仓库根目录使用 Rust 1.91+、Node.js 24.15+（24 LTS）或 26+、CMake、NASM 和本机 C/C++ 工具链。Linux 还需安装[桌面与媒体开发依赖](docs/linux-guide.md#从源码构建)。
 
-从源码构建时需要 Node.js 24.15+（24 LTS）或 26+。先构建锁定版本的前端，再编译 Rust，程序会内嵌 HTML、JavaScript、CSS 和 gzip 资源：
+先构建浏览器端。Rust 编译时会嵌入静态资源，安装后无需单独运行 Node.js。
 
 ```sh
 npm ci
 npm run build
 npm test
-cargo test --locked --features bundled-jpeg,portal
+```
+
+以下命令使用 Linux 发布包的功能配置。macOS 和 Windows 请将两条命令中的 `bundled-jpeg,portal` 换成 `bundled-jpeg`。
+
+```sh
 cargo build --release --locked --features bundled-jpeg,portal
+cargo test --locked --features bundled-jpeg,portal
 ```
 
-安装后的程序不需要 Node.js，也不需要单独的前端目录或服务器。`npm run dev` 只预览界面，认证桌面和 WebSocket 集成应使用 Rust 服务验证。资源使用相对 URL，兼容已有路径前缀。
-
-在 Linux 上，工具栏的桌面来源选择器可以在常驻虚拟桌面与同一用户已有的 Wayland 桌面之间切换。物理模式列出活动输出，只捕获并控制选定显示器，不改变它的分辨率。没有物理会话时，该选项显示为不可用，不会创建新的物理登录；Linux 物理桌面暂不支持音频。发现方式、非标准 socket 配置与协议要求参见[桌面切换说明](docs/desktop-switching.md)。
-
-GitHub Actions 自动运行前端、Rust、安装器检查，并分别构建 Linux x86_64、Windows x86_64、macOS ARM64 与 Intel x86_64 发布包和 SHA256 文件。macOS ARM64 使用原生 `macos-15` ARM runner，Intel 使用 `macos-15-intel`，构建前校验 Rust host 架构。推送 `v*` tag 后，所有平台任务通过才发布到 GitHub Releases；也可通过 `workflow_dispatch` 运行验证。Linux 发布构建使用 Ubuntu 22.04，静态内置 SIMD JPEG 库；Wayland、xkbcommon 和 glibc 由 Linux 系统提供。
-
-### Linux：安装下载的可执行文件
-
-```sh
-./lightos-remoted install-service --dry-run
-sudo ./lightos-remoted install-service
-sudo ./lightos-remoted rollback-service
-```
-
-`install-service` 默认按新约定安装程序、命令入口和两个完整 systemd unit，自动初始化非 root 账户与认证，再启用服务。配置仍使用 `/etc/lightos/remote-desktop.env`，已有值会保留。无需源码目录；桌面依赖和所需的 Aquamarine 兼容库仍须预先安装，程序不下载软件包。
-
-`--dry-run` 只显示安装计划，`--stage-only` 只部署文件，不创建账户、认证或启动服务。常规更新只重启传输服务，保留桌面 owner。`rollback-service` 恢复上一次独立安装事务，保留认证；若回退首次安装会移除服务文件，须先保存工作并主动停止两个服务，再用 `--stage-only` 回退。AUR 已管理的文件不会被独立安装器覆盖，请通过包管理器升级。
-
-检测到旧版或自定义的 `/etc/systemd/system` unit 时，不会直接覆盖或停止旧桌面，应按上文迁移。若要继续使用旧路径的事务迁移流程，可显式指定 `install-service --legacy` 和 `rollback-service --legacy`。
-
-### 桌面操作
-
-手机和平板默认显示上方桌面和下方触控板，点「键盘」可打开系统输入法或所选全键盘。左侧按钮可在三个标签与快捷键之间切换，右侧房屋按钮返回主页。系统键盘、全键盘、触控板和设置列表共用固定空间。画面和触控板都默认相对移动光标，双指可自然滚动。手势区别和输入法设置见[移动端输入](docs/mobile-input.md)。在移动设备上可从设置顶部切换控件模式。
-
-PC 端桌面占满页面，右侧图标打开悬浮工具栏，通过图标提示和焦点标签识别操作。显示模式包括适应窗口、按配置分辨率以 1:1 显示并滚动，以及浏览器全屏。全屏时保留工具栏，Escape 恢复此前的窗口模式。默认跟随浏览器分辨率，在 250 ms 防抖后按有界、偶数的 CSS 像素尺寸调整桌面。手动指定分辨率或切换到 1:1 模式会关闭跟随；关闭后，只改变显示缩放不会调整远程分辨率。剪贴板与分辨率输入位于相应菜单或设置中。
-
-请使用当前稳定版 Rust。原生链接需要 Wayland、libxkbcommon、libpulse、libturbojpeg 3+，以及用于从源码构建 OpenH264 和 libopus 的 C / C++ 工具链与 NASM。`bundled-jpeg` feature 可静态内置 libjpeg-turbo，需要 CMake 和 NASM。Linux 正式二进制启用 `bundled-jpeg,portal`；`portal` 编译还需要 PipeWire / SPA 开发包、pkg-config 和 libclang，运行时动态链接 `libpipewire-0.3.so.0`。不启用此 feature 的自编译版本会明确报告 Portal 不可用。
-
-Ubuntu 22.04 的发布构建使用带 SHA-256 校验的 SPA 1.0.5 头文件，放在私有目录中，仍链接发行版自带的 PipeWire 库。系统自带的 SPA 0.3.48 头文件无法编译当前 Rust 绑定。参见[构建辅助脚本](.github/scripts/prepare-spa-build-sdk.sh)，通过导出的 `PKG_CONFIG_PATH` 选择构建头文件，无需更换运行库；发布包包含 SDK 来源、校验值和版权声明。
-
-owned 虚拟桌面需要 Cage、Hyprland 和 D-Bus；附着现有桌面不要求启动这些组件。原生 Wayland 文本剪贴板使用可选的 wl-clipboard；X11 需要 xauth 和可用的 XTest。私有音频需要 libpulse、pactl、pipewire、pipewire-pulse 和 WirePlumber 0.5+。`doctor` 按实际启动模式区分必需和可选依赖，安装了某个命令不代表采集和输入已可用。
-
-独立桌面需要访问 `/dev/dri/renderD128`。音频配置参见[音频说明](docs/audio-channel.md)。
-
-```sh
-npm ci
-npm run build
-cargo build --release --locked
-cargo fmt --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-bash tests/installer.sh
-bash scripts/test-install-compat.sh
-npm test
-```
-
-10 秒启动超时测试需显式运行：
-
-```sh
-cargo test --locked unresponsive_compositor -- --ignored
-```
-
-## 运行独立候选版本
-
-私下设置 `LIGHTOS_REMOTE_DESKTOP_AUTH_PASSWORD`，使用至少 12 字节、非占位的密码。不要提交环境文件，也不要通过命令行参数传入生产凭据。
-
-```sh
-target/release/lightos-remoted doctor
-target/release/lightos-remoted serve --listen 127.0.0.1 --port 18766
-```
-
-连接已有合成器时，使用 `--wayland-socket /absolute/socket`，目标必须提供所需的捕获、seat 和虚拟输入协议。附着模式不拥有该桌面，也不能调整其分辨率。
-
-默认的 `--desktop-shell auto` 会检测桌面环境。在 Omarchy 4.x 中，沿用用户或系统已安装的 Hyprland 配置，包括快捷键、主题和窗口规则。配置错误会直接报告。
-
-`--desktop-shell minimal` 使用通用终端桌面，`--desktop-shell omarchy` 则要求 Omarchy。通用方案检查已安装的终端启动器，缺少前置条件时会报告。显式指定 `--desktop-config FILE` 或附着到 Wayland socket 会绕过自动 shell 启动。这是独立桌面，但同一用户共用主题与应用数据。
-
-更新或重启传输服务 `lightos-remote-desktop.service` 时，桌面及已打开的应用保持运行。首次从旧版升级时，桌面需要重建一次；重启 `lightos-remote-desktop-session.service`、合成器崩溃、注销或重启系统仍会关闭应用。参见[安装与会话生命周期](docs/install.md#persistent-desktop-session)。
-
-### Aquamarine 兼容性
-
-使用 Aquamarine 0.15.1 的环境可通过以下方式构建并使用兼容库：
-
-```sh
-bash scripts/build-aquamarine.sh
-target/release/lightos-remoted serve --port 18766 \
-  --aquamarine-dir "$PWD/.local/aquamarine/build"
-```
-
-构建脚本会拒绝其他已安装的 Aquamarine 版本，系统更新后应重新验证兼容性，不要绕过检查。构建工具包括 CMake、Ninja 和匹配的原生开发依赖。
-
-## 安装与回退
-
-修改运行中的服务前，请先阅读[安装说明](docs/install.md)。安装器保留 `/etc/lightos/remote-desktop.env`、原始 unit 和原有平台文件，原生专用设置放在独立、可选的环境文件中。旧迁移安装器要求已有服务，不负责发行版初始化，不会安装软件包或下载可执行依赖。
-
-```sh
-sudo bash scripts/install-compat.sh --check
-sudo bash scripts/install-compat.sh
-sudo bash scripts/install.sh --check
-sudo bash scripts/install.sh --activate
-sudo bash scripts/install.sh --rollback --activate
-```
-
-先在独立端口验证真实浏览器的画面、输入和所需功能，再激活版本。激活检查要求原生健康响应匹配 systemd MainPID，并检查重启计数稳定；失败会恢复之前的版本。
-
-## 配置
-
-运行 `serve --help` 查看准确的命令行和环境变量接口。已有认证、端口、开关、画面和 URL 子目录变量会被读取，不执行其中的 shell 代码。`LIGHTOS_REMOTE_DESKTOP_SESSION` 和 `SESSION_ID` 不是任意 shell 执行入口，本后端明确启动 Hyprland。
-
-`GET /healthz` 公开返回就绪状态、PID 和传输信息，不包含凭据。桌面、静态资源和 WebSocket 路由均要求 Basic Auth。在可信网关使用 HTTPS / WSS，原始 HTTP 用于 localhost 或受保护网络。代理应保留 Host 和配置的 URL 前缀，不接受跨源 WebSocket 连接。
+编译产物位于 `target/release/`。运行 `lightos-remoted doctor` 检查环境，或按[本机验证步骤](docs/linux-guide.md#在独立端口验证)测试 Linux 桌面的画面、输入和声音。
 
 ## 许可证
 
-LightOS Remote Desktop 使用 [PolyForm Noncommercial License 1.0.0](LICENSE)，SPDX 标识为 `PolyForm-Noncommercial-1.0.0`，允许许可证规定的非商业用途。第三方组件保留各自许可证，参见[第三方声明](docs/third-party.md)。
+[PolyForm Noncommercial License 1.0.0](LICENSE) 允许许可证规定的非商业用途。第三方组件保留各自的[许可证](docs/third-party.md)。
