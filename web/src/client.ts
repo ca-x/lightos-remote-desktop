@@ -355,7 +355,9 @@ export function createClient(options: ClientOptions = {}) {
   let remoteInput = !isMobilePlatform() && readPreference(remoteInputKey,["on","off"] as const,"on") === "on";
   let localPasteShift = false;
   const keyboardInput = element("mobile-input");
-  const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput;
+  const tabletInput = document.getElementById("tablet-input") as HTMLTextAreaElement | null;
+  const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput ||
+    (tabletInput !== null && document.activeElement === tabletInput);
   const nativeInput = createNativeInput((code, pressed) => {
     if (!remoteInput || !canCaptureKeyboard(nativeInput.ownsWaylandFocus())) return;
     if (pressed) pressKey(code, keys.has(code));
@@ -501,7 +503,7 @@ export function createClient(options: ClientOptions = {}) {
   let lastMobileEscape = -Infinity;
   let mobileEscapeDown = false;
   let tabletSwitchActive = false;
-  let androidSwitchHeld = false;
+  let alternateSwitchHeld = false;
   let androidFullscreenExit = -Infinity;
   let enteringFullscreen = false;
   function sendEscapeTap() {
@@ -1164,7 +1166,8 @@ export function createClient(options: ClientOptions = {}) {
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
       sendCommandSpace: lockScreenEpoch === null && appleClipboard && !mobile?.isTouch() ? sendCommandSpace : undefined,
-      switchAppShortcut: remoteMac && isAndroidPlatform() ? "Ctrl+Alt+Tab" : undefined,
+      switchAppShortcut: remoteMac && mobile?.isTouch()
+        ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
@@ -1215,7 +1218,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function release() {
     clipboardKeyEvent = null;
-    tabletSwitchActive = androidSwitchHeld = false;
+    tabletSwitchActive = alternateSwitchHeld = false;
     mobile?.endModifiedAction();
     lightBook?.reset();
     screenTrackpad?.reset();
@@ -2914,7 +2917,7 @@ export function createClient(options: ClientOptions = {}) {
     return ready && !desktopPaused && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
       !composing && !mobile?.composing() && !options.isToolsOpen?.() &&
       !document.querySelector('.settings-shell.is-open,[role="menu"][data-state="open"],[role="listbox"]') &&
-      (document.activeElement === keyboardInput || !document.activeElement?.matches("input,textarea,select,[contenteditable=true]"));
+      (keyboardFocused() || !document.activeElement?.matches("input,textarea,select,[contenteditable=true]"));
   }
   function remoteEscapeAllowed(event: KeyboardEvent) {
     return !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && remoteKeyAllowed(event);
@@ -2925,9 +2928,9 @@ export function createClient(options: ClientOptions = {}) {
   listen(window, "keydown", event => {
     if (!mobile?.isTouch() || physicalCode(event) !== "Tab") return;
     const command = event.metaKey && !event.altKey && !event.ctrlKey;
-    // Android reserves Meta+Tab before it reaches Chrome or a WebView.
-    // Only translate the alternative for Android viewers of a Mac.
-    const alternative = isAndroidPlatform() && remoteMac && event.ctrlKey && event.altKey && !event.metaKey;
+    // iPadOS and Android may handle Meta+Tab before the page receives Tab.
+    // Option reports altKey on iPad. Keep Ctrl+Alt+Tab native on other hosts.
+    const alternative = remoteMac && event.ctrlKey && event.altKey && !event.metaKey;
     if ((!command && !alternative) || !remoteKeyAllowed(event) || document.hidden || !document.hasFocus() ||
         lockScreenEpoch !== null || element("mobile-shortcuts").dataset?.panel === "settings") return;
     event.preventDefault();
@@ -2935,7 +2938,7 @@ export function createClient(options: ClientOptions = {}) {
     if (event.repeat || adjustingDisplay()) return;
     if (alternative) {
       switchApp(event.shiftKey);
-      androidSwitchHeld = true;
+      alternateSwitchHeld = true;
       return;
     }
     // Leave Command held so repeated Tab presses cycle across several apps.
@@ -2966,10 +2969,10 @@ export function createClient(options: ClientOptions = {}) {
     if (nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; }
     const escape = mobileEscape(event);
     const code = escape ? KEY_CODES.Escape : KEY_CODES[physicalCode(event)];
-    if (androidSwitchHeld) {
+    if (alternateSwitchHeld) {
       // sendChord already released the physical modifiers. Don't re-press
       // them from the modifier flags on the trailing keyup events.
-      if (!event.ctrlKey && !event.altKey) androidSwitchHeld = false;
+      if (!event.ctrlKey && !event.altKey) alternateSwitchHeld = false;
       if (!keys.has(code) && (code === KEY_CODES.Tab || ["Control", "Alt", "Shift"].includes(event.key) ||
           /^(Control|Alt|Shift)(Left|Right)$/.test(event.code))) {
         event.preventDefault();
@@ -3017,7 +3020,8 @@ export function createClient(options: ClientOptions = {}) {
   listen(document,"pointerdown",()=>{clipboardKeyEvent=null;},{capture:true});
   // Native browser/Electron menu accelerators can invoke Copy/Cut without
   // delivering the matching keydown. Never copy the hidden IME sentinel.
-  for (const target of [canvas,keyboardInput]) {
+  for (const target of [canvas,keyboardInput,tabletInput]) {
+    if (!target) continue;
     for (const type of ["copy","cut"] as const) listen(target,type,(event)=>{
       event.preventDefault();
       if(!ready||desktopPaused)return;
@@ -3033,8 +3037,9 @@ export function createClient(options: ClientOptions = {}) {
   listen(canvas, "focus", () => { focusDesktopInput(); void captureKeyboard(); });
   listen(keyboardInput, "focus", () => { void captureKeyboard(); });
   listen(keyboardInput, "blur", () => { release(); unlockKeyboard(); });
+  if (tabletInput) listen(tabletInput, "blur", release);
   for (const type of ["copy","cut"] as const) listen(document,type,(event)=>{
-    if(event.target!==canvas&&event.target!==keyboardInput&&!event.defaultPrevented)clipboard.localChanged();
+    if(event.target!==canvas&&event.target!==keyboardInput&&event.target!==tabletInput&&!event.defaultPrevented)clipboard.localChanged();
   });
   listen(window, "focus", () => { clipboard.localFocusEntered(); void captureKeyboard(); });
   listen(canvas, "blur", (event) => { if (!event.relatedTarget && nativeInput.ownsWaylandFocus()) return; if (event.relatedTarget !== keyboardInput) { release(); unlockKeyboard(); } });
@@ -3581,6 +3586,7 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     },
     engage: () => setToolsOpen(false),
+    needsHardwareFocus: () => mobile?.needsHardwareFocus() ?? false,
     rotated: () => pictureRotated,
     position: () => cursor.position(), dimensions: () => canvas.getBoundingClientRect(),
     move(point: { x: number; y: number }) {
@@ -3622,7 +3628,7 @@ export function createClient(options: ClientOptions = {}) {
     actionEnded: () => { if (lightBookEnabled) lightBook?.consumeLatches(); else mobile?.endModifiedAction(); },
   });
   mobile = createMobileControls({
-    canvas, viewport, input: element("mobile-input"), bar: element("mobile-shortcuts"), toggle: element("landscape-keyboard"),
+    canvas, viewport, input: keyboardInput, tabletInput, bar: element("mobile-shortcuts"), toggle: element("landscape-keyboard"),
     fullscreenExit: element("mobile-fullscreen-exit"), exitFullscreen: () => { void displayMode(windowMode); },
     fullscreenRotate: element("mobile-fullscreen-rotate"), rotateScreen: toggleLandscape,
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },

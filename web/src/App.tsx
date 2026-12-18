@@ -11,7 +11,7 @@ import { animateConnection } from "../../manager/web/connecting.js";
 import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
 import { ControlDock, initialPanel, type Panel } from "./ControlDock";
 import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
-import { defaultWindowMode, isMobilePlatform } from "./platform";
+import { defaultWindowMode, isIPadPlatform, isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
@@ -417,6 +417,8 @@ function Workspace({opening}: AppProps) {
     <div className="mobile-chrome">
     <textarea id="mobile-input" className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
       autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} inputMode="text" enterKeyHint="enter" />
+    {isIPadPlatform() && <textarea id="tablet-input" className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
+      autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} inputMode="none" />}
     <button id="mobile-fullscreen-exit" className="mobile-fullscreen-exit" type="button" hidden aria-label={t("exitFullscreen")} title={t("exitFullscreen")}><Shrink size={22} aria-hidden="true"/></button>
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <p id="mobile-rotation-hint" className="mobile-rotation-hint" role="status" hidden>{t("rotateForSystemKeyboard")}</p>

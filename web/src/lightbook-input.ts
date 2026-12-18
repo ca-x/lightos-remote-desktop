@@ -13,6 +13,7 @@ interface TrackpadOptions {
   active: () => boolean;
   ready: () => boolean;
   touchOnly?: boolean;
+  needsHardwareFocus?: () => boolean;
   rotated?: () => boolean;
   buttonHeld?: () => boolean;
   actionStarted?: () => void;
@@ -303,7 +304,13 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
   // and cancelled pointerdown. Claim the trackpad touch stream itself, without
   // suppressing the header buttons' clicks or the real text input's gestures.
   for (const name of ["touchstart", "touchmove", "selectstart"]) {
-    listen(pad, name, (event: Event) => { if (options.active() && event.cancelable) event.preventDefault(); });
+    listen(pad, name, (event: Event) => {
+      if (!options.active() || !event.cancelable) return;
+      // Cancelling the first touchstart also suppresses the trusted click
+      // that allows iPadOS to activate hardware keyboard input.
+      if (name === "touchstart" && options.needsHardwareFocus?.() && (event as TouchEvent).touches.length === 1) return;
+      event.preventDefault();
+    });
   }
   const cancelHold=()=>{if(hold!==null)clearTimeout(hold);hold=null;};
   const mouse = buttonRow && bindTrackpadButtons(buttonRow, options, lifecycle.signal, () => {

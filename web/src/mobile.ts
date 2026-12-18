@@ -46,6 +46,7 @@ interface MobileOptions {
   canvas: HTMLCanvasElement;
   viewport: HTMLElement;
   input: HTMLTextAreaElement;
+  tabletInput?: HTMLTextAreaElement | null;
   bar: HTMLElement;
   toggle: HTMLButtonElement;
   fullscreenExit?: HTMLButtonElement;
@@ -94,7 +95,7 @@ for (const [code, plain, shifted] of [
 }
 
 export function createMobileControls(options: MobileOptions) {
-  const { canvas, viewport, input, bar, toggle } = options;
+  const { canvas, viewport, input, tabletInput, bar, toggle } = options;
   const floating = viewport.querySelector?.<HTMLButtonElement>("#tools-toggle");
   const docked = () => !!options.lightBook?.();
   const rotationHint = viewport.querySelector?.<HTMLElement>("#mobile-rotation-hint");
@@ -161,7 +162,7 @@ export function createMobileControls(options: MobileOptions) {
   const cancelHold = () => { if (holdTimer !== null) clearTimeout(holdTimer); holdTimer = null; };
   const cancelRepeat = () => { if (repeatTimer !== null) clearTimeout(repeatTimer); repeatTimer = null; };
   const focused = () => document.activeElement === input;
-  const resetField = () => { input.value = SENTINEL; input.setSelectionRange?.(1, 1); };
+  const resetField = (field = input) => { field.value = SENTINEL; field.setSelectionRange?.(1, 1); };
 
   function hideFullscreenExit() {
     if (fullscreenTimer !== null) clearTimeout(fullscreenTimer);
@@ -388,12 +389,23 @@ export function createMobileControls(options: MobileOptions) {
 
   function hideKeyboard() {
     if (focused()) input.blur?.();
+    if (tabletInput && document.activeElement === tabletInput) tabletInput.blur();
     composing = false;
     committed = "";
     resetField();
     update();
     requestLayout();
   }
+
+  // WKWebView needs a click and an editable responder for hardware keys.
+  // Reusing the IME field with inputMode=none can suppress its next opening.
+  const needsHardwareFocus = () => !!tabletInput && options.ready() && !options.isToolsOpen() &&
+    !focused() && document.activeElement !== tabletInput && (!docked() || bar.dataset.panel === "trackpad");
+  if (tabletInput) listen(window, "click", (event: MouseEvent) => {
+    if (!needsHardwareFocus() || !(event.target as Element)?.closest?.("#desktop,#lightbook-trackpad,#tab-trackpad")) return;
+    resetField(tabletInput);
+    tabletInput.focus({ preventScroll: true });
+  });
 
   function showKeyboard() {
     if (!options.ready()) return;
@@ -578,51 +590,60 @@ export function createMobileControls(options: MobileOptions) {
     waitForKeyboardClose();
     update(); requestLayout();
   });
-  listen(input, "compositionstart", () => {
-    composing = true;
+  if (tabletInput) listen(tabletInput, "blur", () => {
+    composing = physicalInput = false;
     committed = "";
-    physicalInput = false;
-    options.composition?.();
+    resetField(tabletInput);
   });
-  listen(input, "compositionend", (event: CompositionEvent) => {
-    composing = false;
-    committed = event.data;
-    text(event.data);
-    resetField();
-  });
-  listen(input, "beforeinput", (event: InputEvent) => {
-    if (composing || event.isComposing || !event.cancelable) return;
-    if (physicalInput) { event.preventDefault(); physicalInput = false; resetField(); return; }
-    const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
-    if (code) { event.preventDefault(); key(code); resetField(); }
-  });
-  listen(input, "input", (event: InputEvent) => {
-    if (composing || event.isComposing) return;
-    const value = input.value.startsWith(SENTINEL) ? input.value.slice(1) : input.value;
-    const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
-    if (physicalInput) physicalInput = false;
-    else if (code) key(code);
-    else if (value && (!committed || value !== committed)) text(value);
-    committed = "";
-    resetField();
-  });
-  listen(input, "keydown", (event: KeyboardEvent) => {
-    if (event.isComposing || composing || event.keyCode === 229) { physicalInput = false; return; }
-    committed = "";
-    if (!touch && options.hardwareKey) { physicalInput = options.hardwareKey(event); return; }
-    const code = event.code || ({ Enter: "Enter", Backspace: "Backspace", Delete: "Delete", Tab: "Tab", Escape: "Escape" } as Record<string, string>)[event.key];
-    if (!code || MODIFIERS.has(code)) return;
-    if (code === "KeyV" && (event.ctrlKey || event.metaKey)) return;
-    if (event.ctrlKey || event.altKey || event.metaKey || !event.key || event.key.length !== 1) {
-      event.preventDefault();
-      key(code, [event.ctrlKey ? "ControlLeft" : "", event.altKey ? "AltLeft" : "", event.shiftKey ? "ShiftLeft" : "", event.metaKey ? "MetaLeft" : ""].filter(Boolean));
-    }
-  });
-  listen(input, "paste", (event: ClipboardEvent) => {
-    if (options.paste) options.paste(event);
-    else { event.preventDefault(); text(event.clipboardData?.getData("text/plain") ?? ""); }
-    physicalInput = false; committed = ""; resetField();
-  });
+  function bindTextField(field: HTMLTextAreaElement) {
+    listen(field, "compositionstart", () => {
+      composing = true;
+      committed = "";
+      physicalInput = false;
+      options.composition?.();
+    });
+    listen(field, "compositionend", (event: CompositionEvent) => {
+      composing = false;
+      committed = event.data;
+      text(event.data);
+      resetField(field);
+    });
+    listen(field, "beforeinput", (event: InputEvent) => {
+      if (composing || event.isComposing || !event.cancelable) return;
+      if (physicalInput) { event.preventDefault(); physicalInput = false; resetField(field); return; }
+      const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
+      if (code) { event.preventDefault(); key(code); resetField(field); }
+    });
+    listen(field, "input", (event: InputEvent) => {
+      if (composing || event.isComposing) return;
+      const value = field.value.startsWith(SENTINEL) ? field.value.slice(1) : field.value;
+      const code = ({ deleteContentBackward: "Backspace", deleteContentForward: "Delete", insertLineBreak: "Enter", insertParagraph: "Enter" } as Record<string, string>)[event.inputType];
+      if (physicalInput) physicalInput = false;
+      else if (code) key(code);
+      else if (value && (!committed || value !== committed)) text(value);
+      committed = "";
+      resetField(field);
+    });
+    listen(field, "keydown", (event: KeyboardEvent) => {
+      if (event.isComposing || composing || event.keyCode === 229) { physicalInput = false; return; }
+      committed = "";
+      if (!touch && options.hardwareKey) { physicalInput = options.hardwareKey(event); return; }
+      const code = event.code || ({ Enter: "Enter", Backspace: "Backspace", Delete: "Delete", Tab: "Tab", Escape: "Escape" } as Record<string, string>)[event.key];
+      if (!code || MODIFIERS.has(code)) return;
+      if (code === "KeyV" && (event.ctrlKey || event.metaKey)) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || !event.key || event.key.length !== 1) {
+        event.preventDefault();
+        key(code, [event.ctrlKey ? "ControlLeft" : "", event.altKey ? "AltLeft" : "", event.shiftKey ? "ShiftLeft" : "", event.metaKey ? "MetaLeft" : ""].filter(Boolean));
+      }
+    });
+    listen(field, "paste", (event: ClipboardEvent) => {
+      if (options.paste) options.paste(event);
+      else { event.preventDefault(); text(event.clipboardData?.getData("text/plain") ?? ""); }
+      physicalInput = false; committed = ""; resetField(field);
+    });
+  }
+  bindTextField(input);
+  if (tabletInput) bindTextField(tabletInput);
 
   function cancelTouches() {
     nativePair.reset();
@@ -798,6 +819,7 @@ export function createMobileControls(options: MobileOptions) {
     },
     isFullscreen: () => touch && fullscreen,
     isTouch: () => touch,
+    needsHardwareFocus,
     composing: () => composing,
     refreshLayout,
     focusDesktop: () => {

@@ -4,15 +4,22 @@ export function isAndroidPlatform() {
     || /\bAndroid\b/i.test(browser.userAgent);
 }
 
+function browserPlatform() {
+  const browser = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return browser.userAgentData?.platform || browser.platform || "";
+}
+
+export function isIPadPlatform() {
+  const platform = browserPlatform();
+  return /\biPad\b/i.test(platform) || /\biPad\b/i.test(navigator.userAgent)
+    || (/\bMac/i.test(platform) && (navigator.maxTouchPoints ?? 0) > 1);
+}
+
 // Match WebShell's OS classification. Touch capability also exists on desktop
 // Windows/Linux machines and does not select the mobile interface.
 export function isMobilePlatform() {
-  const browser = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const platform = browser.userAgentData?.platform || browser.platform || "";
-  const userAgent = browser.userAgent || "";
-  return isAndroidPlatform()
-    || /\b(iPhone|iPad|iPod)\b/i.test(platform) || /\b(iPhone|iPad|iPod)\b/i.test(userAgent)
-    || (/\bMac/i.test(platform) && (browser.maxTouchPoints ?? 0) > 1);
+  return isAndroidPlatform() || isIPadPlatform()
+    || /\b(iPhone|iPod)\b/i.test(browserPlatform()) || /\b(iPhone|iPod)\b/i.test(navigator.userAgent);
 }
 
 // A virtual desktop has no physical screen to supply its dimensions.
