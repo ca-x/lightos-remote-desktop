@@ -203,7 +203,7 @@ To retry publication after the release and its assets are available, use
 the matching release tag.
 
 ```sh
-tag=v0.1.29
+tag=v0.1.30
 gh workflow run aur.yml --repo ca-x/lightos-remote-desktop --ref "$tag" -f "version=$tag"
 ```
 
