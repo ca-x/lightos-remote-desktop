@@ -46,7 +46,7 @@ export function ModePicker({mobile, change}: {mobile: boolean; change: (mobile: 
   ]}/>;
 }
 
-function Switch({label, checked, disabled, onChange}: {label:string; checked:boolean; disabled?:boolean; onChange:()=>void}) {
+export function Switch({label, checked, disabled, onChange}: {label:string; checked:boolean; disabled?:boolean; onChange:()=>void}) {
   return <label className="touch-option"><span>{label}</span><input type="checkbox" role="switch"
     className="lightbook-switch" checked={checked} disabled={disabled} onChange={onChange}/></label>;
 }

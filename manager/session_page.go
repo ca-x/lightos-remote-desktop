@@ -27,6 +27,17 @@ func decorateDesktopPage(response *http.Response, user, name string, preview, ma
 		return http.ErrContentLength
 	}
 	text := desktopHTML(localViewerLinks(string(body)), user, name, preview, managed, false)
+	// A LightOS instance has two entry points. Use the same stable instance
+	// reference here as on a direct /remote-desktop/<ref>/ navigation.
+	if preview && response.Request != nil && response.Request.URL != nil {
+		path := strings.TrimSuffix(response.Request.URL.Path, "/index.html")
+		if ref, ok := strings.CutPrefix(path, "/remote-desktop/"); ok {
+			key := "instance-" + strings.TrimSuffix(ref, "/")
+			if head := desktopHeadEnd.FindStringIndex(text); head != nil && targetPreference.MatchString("desktop-source-"+key) {
+				text = text[:head[0]] + `<meta name="lazycat-desktop-target" content="` + html.EscapeString(key) + `">` + text[head[0]:]
+			}
+		}
+	}
 	response.Body = io.NopCloser(strings.NewReader(text))
 	response.ContentLength = int64(len(text))
 	response.Header.Set("Content-Length", strconv.Itoa(len(text)))

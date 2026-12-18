@@ -10,7 +10,7 @@ import "../../manager/web/connection.css";
 import { animateConnection } from "../../manager/web/connecting.js";
 import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
 import { ControlDock, initialPanel, type Panel } from "./ControlDock";
-import { DockSettings, ModePicker, Picker, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
+import { DockSettings, ModePicker, Picker, Switch, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
 import { defaultWindowMode, isIPadPlatform, isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
@@ -360,7 +360,7 @@ function Workspace({opening}: AppProps) {
   const showUtility = (mode: "clipboard" | "keyboard") => { setMenu(""); setUtility(mode); };
   const noResize = !controls.ready || !controls.resizeAvailable;
   const sharedPrimary = controls.choices.find(choice => choice.mode === "virtual" && choice.shared_session);
-  const canReturn = !ownership && sharedPrimary && controls.desktopMode === "virtual"
+  const canReturn = !ownership && controls.desktopMode === "virtual"
     && controls.choices.some(choice => choice.mode === "physical" && choice.available);
   const canUseVirtual = !ownership && controls.desktopMode !== "virtual"
     && controls.choices.some((choice) => choice.mode === "virtual" && choice.available);
@@ -407,7 +407,9 @@ function Workspace({opening}: AppProps) {
       <div className="desktop-recovery-actions">
         {ownership && ownership !== "unavailable" && <button type="button" className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</button>}
         {(!ownership || ownership === "unavailable") && <button type="button" className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</button>}
-        {canReturn && <button type="button" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</button>}
+        {!ownership && controls.standby && controls.toggleStandby && controls.choices.some(choice => choice.available)
+          ? <button type="button" disabled={controls.switchingDesktop} onClick={controls.toggleStandby}>{t("retryWithoutStandby")}</button>
+          : canReturn && <button type="button" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</button>}
         {canUseVirtual && <button type="button" className="recovery-primary" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "virtual")}>{t("useVirtualDesktop")}</button>}
       </div>
     </div>
@@ -593,6 +595,11 @@ function Workspace({opening}: AppProps) {
       </div>
     </Dialog> : <div hidden>{displayFields.dialog}{preferences.dialog}{about.dialog}</div>}
     {displayFields.render(<>
+        {controls.toggleStandby && <section className="settings-section">
+          <Switch label={t("displayStandby")} checked={!!controls.standby}
+            disabled={!controls.ready || controls.switchingDesktop || (!controls.standby && !canUseVirtual && controls.desktopMode !== "virtual")}
+            onChange={controls.toggleStandby}/>
+        </section>}
         <section id="settings-section" className="settings-section"><h3>{t("resolution")}</h3>
           {controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
           <div hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}><button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</button></div>

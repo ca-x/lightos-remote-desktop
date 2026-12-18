@@ -1,6 +1,7 @@
 import type { ScreenControlMode, TouchPreferences } from "./preferences";
 
 export interface DesktopChoice {
+  standby_supported?: boolean;
   shared_session?: boolean;
   mode: string;
   label: string;
@@ -20,6 +21,8 @@ export interface DesktopOutput {
 
 export interface ControlState {
   ready: boolean;
+  standby?: boolean;
+  toggleStandby?: () => void;
   authorizationPending?: boolean;
   requestSecurityOptions?: () => void;
   switchApp?: () => void;

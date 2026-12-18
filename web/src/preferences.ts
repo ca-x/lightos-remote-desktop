@@ -85,7 +85,7 @@ let revision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let failed = false;
 let account = !!meta;
-let initialLoad: Promise<Record<string, unknown> | null> | undefined;
+let initialLoad: Promise<Record<string, unknown> | null | undefined> | undefined;
 const initialKeys = new Set<string>();
 
 export function preferenceValue(key: string) {
@@ -106,16 +106,53 @@ function accept(values: Record<string,unknown> | null, notify: boolean) {
 }
 if (meta) accept(JSON.parse(meta.content),false);
 
+// Use the same key for a LightOS instance opened directly or through the
+// manager. Host IDs are stable across desktop restarts and device renames.
+export function desktopPreferences() {
+  // Never reuse a previous account's display routing from browser storage.
+  if (!account && !initialLoad) return {};
+  const path = location.pathname ?? "";
+  const instance = path.match(/^\/remote-desktop\/([\w-]{1,256})\//)?.[1];
+  const target = document.querySelector?.<HTMLMetaElement>('meta[name="lazycat-desktop-target"]')?.content
+    ?? (instance ? "instance-" + instance : path.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1]);
+  if (!target) return {};
+  const sourceKey = prefix + "desktop-source-" + target;
+  const standbyKey = prefix + "display-standby-" + target;
+  const source = preferenceValue(sourceKey);
+  return {
+    sourceKey, standbyKey,
+    source: source === "physical" || source === "virtual" ? source : undefined,
+    standby: preferenceValue(standbyKey) === "on",
+  } as const;
+}
+
+export function openingDesktopURL(source?: string, standby = false) {
+  const url = new URL("./ws", location.href);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  if (standby) {
+    url.searchParams.set("desktop", "virtual");
+    url.searchParams.set("standby", "true");
+  } else if (source) url.searchParams.set("desktop", source);
+  return url;
+}
+
 // A direct link from LightOS uses its own authenticated gateway instead of
 // the remote manager's decorated HTML. An independent viewer stays local.
 export function loadLightOSPreferences() {
   if (account || initialLoad) return;
-  // Fetch concurrently with the first connection. Apply after the viewer's
-  // listeners mount, preserving edits made while the gateway was starting.
-  initialLoad = fetch(endpoint, {cache:"no-store",signal:AbortSignal.timeout(1800)})
-    .then(response => response.ok && response.headers.get("content-type")?.includes("application/json")
-      ? response.json() : null)
-    .catch(() => null);
+  // Resolve the device preference before opening capture on a direct link.
+  initialLoad = fetch(endpoint, {cache:"no-store",signal:AbortSignal.timeout(4000)})
+    .then(async response => {
+      if (response.status === 404) return null;
+      if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
+      const values = await response.json();
+      if (values && typeof values === "object" && !Array.isArray(values)) return values;
+    })
+    .catch(() => undefined);
+}
+
+export function pendingDesktopPreferences() {
+  return initialLoad?.then(values => accept(values ?? null, true));
 }
 
 function useLocalPreferences(key: string, value: string) {
@@ -154,13 +191,20 @@ async function flush() {
 }
 
 export function savePreference(key: string,value: string) {
-  if (!account && !initialLoad) return useLocalPreferences(key,value);
-  if (current.get(key) === value) return;
-  revision++;
-  current.set(key,value);
-  pending.set(key,value);
+  savePreferences([[key, value]]);
+}
+
+export function savePreferences(entries: [string, string][]) {
+  for (const [key, value] of entries) {
+    if (!account && !initialLoad) { useLocalPreferences(key, value); continue; }
+    if (current.get(key) === value) continue;
+    revision++;
+    current.set(key,value);
+    pending.set(key,value);
+  }
+  if (!pending.size) return;
   clearTimeout(timer);
-  if (key.endsWith("-touch")) timer = setTimeout(flush,140);
+  if (entries.length === 1 && entries[0][0].endsWith("-touch")) timer = setTimeout(flush,140);
   else void flush();
 }
 
@@ -170,9 +214,12 @@ export function watchControlPreferences() {
   if (initialLoad) void initialLoad.then(values => {
     if (disposed) return;
     initialLoad = undefined;
-    if (values && typeof values === "object" && !Array.isArray(values)) {
+    if (values !== null) {
+      // Keep retrying temporary gateway failures instead of silently
+      // switching to device-local storage for the rest of the session.
       account = true;
-      accept(values,true);
+      if (values) accept(values,true);
+      else failure(true);
       void flush();
     } else {
       for (const [key,value] of pending) useLocalPreferences(key,value);
@@ -195,7 +242,7 @@ export function watchControlPreferences() {
       const response = await fetch(endpoint,{cache:"no-store",signal:AbortSignal.timeout(6000)});
       if (!response.ok) return;
       const values = await response.json();
-      if (start === revision) accept(values,true);
+      if (start === revision) { accept(values,true); failure(false); }
     } catch { /* Keep the last confirmed values when offline. */ }
     finally { reading = false; }
   };

@@ -15,11 +15,12 @@ import (
 	"unicode/utf8"
 )
 
-// The viewer may be served by any host. Keep control preferences on the box,
-// keyed only by the authenticated account, independent of the selected host.
+// Preferences live on the box under the authenticated account. Only display
+// routing is specific to a target. Never use a mutable host name as identity.
 type controlPreferences map[string]json.RawMessage
 
 var preferenceLock sync.Mutex
+var errPreferencesTooLarge = errors.New("preferences exceed LightOS response limit")
 
 func preferenceFile(user string) string {
 	return filepath.Join(storageDirectory(), "controls", hostID(user, "controls")+".json")
@@ -53,6 +54,10 @@ func savePreferences(user string, patch controlPreferences) (controlPreferences,
 	data, err := json.Marshal(prefs)
 	if err != nil {
 		return nil, err
+	}
+	// The LightOS preference proxy forwards up to 64 KiB, including any newline.
+	if len(data) >= 64<<10 {
+		return nil, errPreferencesTooLarge
 	}
 	path := preferenceFile(user)
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -93,6 +98,16 @@ type shortcut struct {
 }
 
 func validPreference(key string, value json.RawMessage) bool {
+	if targetPreference.MatchString(key) {
+		var choice string
+		if json.Unmarshal(value, &choice) != nil {
+			return false
+		}
+		if strings.HasPrefix(key, "desktop-source-") {
+			return choice == "physical" || choice == "virtual"
+		}
+		return choice == "on" || choice == "off"
+	}
 	if choices, ok := preferenceOptions[key]; ok {
 		var s string
 		return json.Unmarshal(value, &s) == nil && slices.Contains(choices, s)
@@ -141,6 +156,8 @@ func validPreference(key string, value json.RawMessage) bool {
 	return false
 }
 
+var targetPreference = regexp.MustCompile(`^(desktop-source|display-standby)-([a-f0-9]{32}|instance-[a-zA-Z0-9_-]{1,256})$`)
+
 func preferences(w http.ResponseWriter, r *http.Request) {
 	user := owner(r)
 	if user == "" {
@@ -175,6 +192,10 @@ func preferences(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		prefs, err = savePreferences(user, patch)
+		if errors.Is(err, errPreferencesTooLarge) {
+			writeFailure(w, http.StatusRequestEntityTooLarge, "preferences_too_large")
+			return
+		}
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

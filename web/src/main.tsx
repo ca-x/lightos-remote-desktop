@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./i18n";
 import "./style.css";
-import { loadLightOSPreferences } from "./preferences";
+import { desktopPreferences, loadLightOSPreferences, openingDesktopURL } from "./preferences";
 import type { ClientOptions } from "./types";
 
 if (location.pathname.startsWith("/remote-desktop/") && document.querySelector("[data-lightos-remote-desktop-title]")) {
@@ -18,8 +18,8 @@ function initialConnection(): ClientOptions["opening"] {
       !/^\/desktop\/[a-f0-9]{32}\/(?:index\.html)?$/.test(location.pathname) ||
       !document.querySelector('meta[name="lightos-version"]') ||
       document.querySelector('meta[name="lazycat-managed-desktop"][content="launch"]')) return;
-  const url = new URL("./ws", location.href);
-  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const {source, standby} = desktopPreferences();
+  const url = openingDesktopURL(source, standby);
   const started = performance.now();
   try {
     return { started, socket: new WebSocket(url) };

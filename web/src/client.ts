@@ -1,4 +1,5 @@
 import { DesktopPeer } from "./rtc";
+import { desktopPreferences, openingDesktopURL, pendingDesktopPreferences, savePreferences } from "./preferences";
 import { createSessionPreview } from "./preview";
 import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
@@ -317,12 +318,16 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardCaptureWanted = true;
   let keyboardRequest: "native" | "browser" | null = null;
   let keyboardToken = 0;
-  let desktopMode = "virtual";
+  let desktopMode: DisplaySource = "virtual";
   let remoteMac = false;
   let macCursor = readPreference(macCursorKey, macCursorModes, "always");
   let remoteWindows = false;
   let securityOptionsSupported = false;
   let desktopConfirmed = false;
+  let preferredSource: DisplaySource | undefined;
+  let standby = false;
+  let standbySupported = false;
+  let pendingSelection: {source?: DisplaySource; standby: boolean} | undefined;
   let selectedOutput: string | null = null;
   let desktopChoices: DesktopChoice[] = [];
   let desktopOutputs: DesktopOutput[] = [];
@@ -453,14 +458,18 @@ export function createClient(options: ClientOptions = {}) {
     layoutTools();
   }
 
-  function switchDesktop(mode: string, output: string | null = null) {
+  function switchDesktop(mode: string, output: string | null = null, powerChange?: boolean) {
+    if (mode !== "virtual" && mode !== "physical") return;
+    const nextStandby = powerChange ?? (standby && mode === "virtual");
     const choice = desktopChoices.find((desktop) => desktop.mode === mode);
     if (!choice || choice.available !== true) {
       element("desktop-source").value = desktopMode;
       desktopStatus(choice?.reason || "桌面不可用");
       return;
     }
-    if (ready && mode === desktopMode && output === selectedOutput) return;
+    if (ready && mode === desktopMode && output === selectedOutput && nextStandby === standby) return;
+    pendingSelection = {source: powerChange === undefined ? mode : undefined, standby: nextStandby};
+    standby = nextStandby;
     const canRelease = ready && controlRelease && socket?.readyState === WebSocket.OPEN;
     const releasePending = socket !== null && releasingSocket === socket;
     release();
@@ -479,6 +488,7 @@ export function createClient(options: ClientOptions = {}) {
     clearInterruption();
     retainedFrame = false;
     resetSession();
+    discardPicture();
     // Select before connect() so a virtual primary can use initial_viewport.
     selectWindowSource(mode);
     updateDisplayMode();
@@ -490,6 +500,31 @@ export function createClient(options: ClientOptions = {}) {
       socket.send(JSON.stringify({ type: "disconnect" }));
     } else if (socket && !releasePending) closeSocket(socket, 1000, "Switch desktop");
     else connect();
+  }
+
+  function toggleStandby() {
+    if (switchingDesktop || (!ready && !standby)) return;
+    // This is a temporary override. Turning it off restores the user's
+    // original source, even when the temporary desktop has been reconnected.
+    const restore = preferredSource ?? "physical";
+    const available = (mode: string) => desktopChoices.some(d => d.mode === mode && d.available);
+    const fallback = available(restore) ? restore : available("virtual") ? "virtual" : "physical";
+    switchDesktop(standby ? fallback : "virtual", null, !standby);
+  }
+
+  function commitDesktopSelection(actual: DisplaySource) {
+    const pending = pendingSelection;
+    pendingSelection = undefined;
+    if (!pending) return;
+    const {sourceKey, standbyKey} = desktopPreferences();
+    const patch: [string, string][] = [];
+    // Never remember an automatic headless fallback as a manual choice.
+    if (pending.source && pending.source === actual) {
+      preferredSource = actual;
+      if (sourceKey) patch.push([sourceKey, actual]);
+    }
+    if (standbyKey) patch.push([standbyKey, pending.standby ? "on" : "off"]);
+    savePreferences(patch);
   }
 
   function updateKeyboardCapture() {
@@ -1164,6 +1199,8 @@ export function createClient(options: ClientOptions = {}) {
     const recovery = wanted && failures >= 4 && !authorizationPending
       ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
     options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
+      standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
+        ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
       sendCommandSpace: lockScreenEpoch === null && appleClipboard && !mobile?.isTouch() ? sendCommandSpace : undefined,
       switchAppShortcut: remoteMac && mobile?.isTouch()
@@ -1415,9 +1452,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!wanted || destroyed || socket || retryTimer !== null) return;
     if (navigator.onLine === false) { setText("state", "Waiting for network"); return; }
     setText("state", "Connecting");
-    const url = new URL("./ws", location.href);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    if (desktopConfirmed) url.searchParams.set("desktop", desktopMode);
+    const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby);
     // Only a previously identified native host can use a virtual primary.
     // Leave the first connection, physical output and manual layouts alone.
     if (desktopConfirmed && desktopMode === "virtual" && (remoteMac || remoteWindows) &&
@@ -1685,6 +1720,19 @@ export function createClient(options: ClientOptions = {}) {
       // A broken initialization must not automatically reopen consent.
       armReadinessTimeout(socket, 60000);
     } else if (value.type === "ready") {
+      // A proxy or an older host may have discarded a source request. Do not
+      // display or control the physical screen under a virtual desktop label.
+      if ((desktopMode === "virtual" && (pendingSelection?.source ?? preferredSource) === "virtual" && value.desktop !== "virtual") ||
+          (standby && (value.standby !== true || value.desktop !== "virtual"))) {
+        wanted = false;
+        connectionFailure = standby ? "Monitor standby could not be verified." : "Virtual desktop was not activated.";
+        discardPicture();
+        message(connectionFailure);
+        desktopStatus(connectionFailure);
+        if (socket) closeSocket(socket);
+        void refreshDesktops();
+        return;
+      }
       const { width, height } = value;
       if (!validDimensions(width, height)) {
         message("Server supplied an invalid desktop size.");
@@ -1735,6 +1783,9 @@ export function createClient(options: ClientOptions = {}) {
         setText("software-version", `v${value.version}`);
       }
       desktopMode = value.desktop === "physical" ? "physical" : "virtual";
+      standby = value.standby === true;
+      standbySupported = value.standby_supported === true;
+      commitDesktopSelection(desktopMode);
       remoteMac = value.desktop_backend === "macos";
       remoteWindows = value.desktop_backend === "windows";
       securityOptionsSupported = remoteWindows && value.security_options === true;
@@ -3659,9 +3710,26 @@ export function createClient(options: ClientOptions = {}) {
   setToolsOpen(false);
   updateDisplayMode();
   updateControls();
-  if (drawing && managedID) void retryConnection();
-  else if (drawing) connect();
-  else { disconnect(); message("Canvas rendering is unavailable in this browser."); }
+  function startDesktop() {
+    if (destroyed || !wanted) return;
+    const settings = desktopPreferences();
+    preferredSource = settings.source;
+    standby = settings.standby === true;
+    const source = standby ? "virtual" : preferredSource;
+    if (source) {
+      desktopConfirmed = true;
+      desktopMode = source;
+      selectWindowSource(source);
+      updateDisplayMode();
+      updateControls();
+    }
+    if (managedID) void retryConnection();
+    else connect();
+  }
+  const loading = pendingDesktopPreferences();
+  if (!drawing) { disconnect(); message("Canvas rendering is unavailable in this browser."); }
+  else if (loading) void loading.then(startDesktop);
+  else startDesktop();
   return {
     destroy, setLightBook, toggleLandscape, refreshDesktops,
     setMacCursor(mode: typeof macCursor) {

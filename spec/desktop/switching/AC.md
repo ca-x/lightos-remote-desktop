@@ -7,6 +7,28 @@ When 用户切换到物理桌面，再切回虚拟桌面
 Then 每次切换完成后显示所选桌面的画面
 And 虚拟桌面原有应用继续运行
 
+# 同一账号在其他控制端恢复该设备的桌面来源
+ID: SC-DESKTOP-SOURCE-PREFERENCE
+Profile: draft
+Gate: required
+Given 同一微服账号可以连接两台同时支持物理与虚拟桌面的设备
+When 先在一台设备切换到虚拟桌面，再在另一台设备选择物理桌面
+Then 每台设备的画面和输入均对应选中的桌面，切换时旧画面不可操作
+When 重新打开窗口或换一台控制端访问
+Then 分别连接上次成功选择的桌面，其他账号的选择不受影响
+And 切换失败或临时无屏回退不会覆盖上次成功的选择
+
+# 远程访问时让本机显示器待机
+ID: SC-DESKTOP-MONITOR-STANDBY
+Profile: draft
+Gate: required
+Given 被控机支持虚拟桌面与显示器待机，初次连接时该选项关闭
+When 用户开启“远程访问时关闭显示器”并获得控制权
+Then 亮屏的显示器可以进入待机，已待机的显示器保持待机，远程画面和键鼠仍可使用
+And 再次访问该设备沿用开关状态，不改变原先保存的桌面来源
+When 关闭选项或结束会话
+Then 释放本次临时接管的显示布局，关闭选项后优先返回原先选择的桌面
+
 # 场景 2：关闭旧连接不会无限等待
 ID: SC-RECOVER-FROM-STALLED-CLOSE
 Profile: draft

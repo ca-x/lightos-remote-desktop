@@ -24,6 +24,8 @@ const en = {
   useVirtualDesktop: "Use virtual desktop",
   usePhysicalDesktop: "Return to physical desktop",
   sharedDesktopHint: "The virtual desktop uses your current account, apps, keyboard and mouse. The local screen may go blank.",
+  displayStandby: "Turn off monitors during remote access",
+  retryWithoutStandby: "Turn off standby and reconnect",
 
   virtualDesktopHint: "Open a separate desktop. Its apps stay open when you reconnect.",
   authorizationWaiting: "Waiting for permission on the controlled computer",
@@ -91,6 +93,8 @@ const zh: Record<keyof typeof en, string> = {
   useVirtualDesktop: "使用虚拟桌面",
   usePhysicalDesktop: "返回物理桌面",
   sharedDesktopHint: "虚拟桌面沿用当前账号和应用，共用键鼠。切换后本机屏幕可能变黑。",
+  displayStandby: "远程访问时关闭显示器",
+  retryWithoutStandby: "关闭待机并重新连接",
 
   virtualDesktopHint: "打开独立桌面，断线重连后可继续使用原来的应用。",
   authorizationWaiting: "等待被控电脑确认权限",
@@ -220,6 +224,8 @@ const clientPairs: [string, string][] = [
   ["Desktop locked or temporarily unavailable.", "桌面已锁定或暂时不可用。"],
   ["Enter your password on the system lock screen to unlock.", "在系统锁屏界面输入密码以解锁。"],
   ["Monitor disconnected. Select an available display.", "显示器已断开，请选择可用的显示器。"],
+  ["Monitor standby could not be verified.", "未能确认本机显示器已停用，请检查虚拟显示器或切回物理桌面。"],
+  ["Virtual desktop was not activated.", "未能切换到虚拟桌面，请重试或切回物理桌面。"],
   ["Choose a physical monitor", "选择一块物理显示器"],
 ];
 
