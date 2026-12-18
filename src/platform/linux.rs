@@ -12,6 +12,28 @@ use std::sync::atomic::Ordering;
 mod idle;
 pub struct LinuxHost;
 
+// Discovery must resolve the same user's physical login. Never target
+// DISPLAY inherited from a virtual desktop or a container.
+pub(crate) fn monitor_standby(config: &Config, apply: bool) -> Result<()> {
+    ensure!(
+        config.on_demand_desktops()
+            && (config.physical_runtime_dir.is_some() || config.x11_display.is_some()),
+        "未配置独立的物理登录会话"
+    );
+    let target = Session::physical_target(config)?;
+    ensure!(
+        target.wayland_socket.is_none() && target.x11_display.is_some(),
+        "当前桌面不支持显示器待机"
+    );
+    if apply {
+        // Revalidate the login at the time of the request. The desktop
+        // listed by an earlier menu probe may already have signed out.
+        backend::guarded::require_attachable(&target, crate::backend::BackendKind::X11)
+            .context("无法确认本机显示器所属的登录会话")?;
+    }
+    backend::x11::monitor_standby(&target, apply).context("无法让本机显示器待机，请检查 DPMS 设置")
+}
+
 struct PendingLifecycle;
 impl SessionLifecycle for PendingLifecycle {
     fn healthy(&mut self) -> bool {

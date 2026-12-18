@@ -66,6 +66,8 @@ struct DesktopRequest {
     output: Option<String>,
     #[serde(default)]
     takeover: bool,
+    #[serde(default)]
+    standby: bool,
     initial_viewport: Option<String>,
 }
 
@@ -97,6 +99,7 @@ struct BrowserController {
 
 struct DesktopSelection {
     desktop: DesktopMode,
+    standby: bool,
     output: Option<String>,
 }
 
@@ -120,6 +123,7 @@ pub struct AppState {
     audio_hub: Arc<AudioHub>,
     cursor_hub: Arc<crate::cursor::Hub>,
     desktop: DesktopMode,
+    standby: bool,
     output: Option<String>,
     outputs: Vec<DisplayOutput>,
     transient_backend: bool,
@@ -193,6 +197,7 @@ impl AppState {
             audio_hub: Arc::new(AudioHub::default()),
             cursor_hub: Arc::new(crate::cursor::Hub::default()),
             desktop,
+            standby: false,
             output,
             outputs,
             transient_backend: false,
@@ -280,13 +285,21 @@ impl AppState {
         // Its base configuration determines whether the retained virtual
         // desktop can be selected again.
         let virtual_available = self.host.supports_virtual(&self.config);
+        #[cfg(target_os = "linux")]
+        let standby = virtual_available
+            && physical
+                .as_ref()
+                .is_ok_and(|report| report.selected == Some(BackendKind::X11))
+            && crate::platform::linux::monitor_standby(&self.config, false).is_ok();
+        #[cfg(not(target_os = "linux"))]
+        let standby = false;
         let virtual_reason = if virtual_available {
             String::new()
         } else {
             self.host.virtual_unavailable_reason(&self.config)
         };
         json!([
-            {"mode":"virtual","label":"虚拟桌面","available":virtual_available,"reason":virtual_reason},
+            {"mode":"virtual","label":"虚拟桌面","available":virtual_available,"reason":virtual_reason,"standby_supported":standby},
             {"mode":"physical","label":"物理桌面","available":reason.is_none(),"reason":reason,"capabilities":physical.ok()}
         ])
     }
@@ -302,6 +315,11 @@ impl AppState {
         let started = Instant::now();
         let primary = self.host.primary_displays();
         let mut mode = request.desktop.unwrap_or(self.desktop);
+        ensure!(
+            !request.standby || (mode == DesktopMode::Virtual && request.output.is_none()),
+            "显示器待机需要虚拟桌面"
+        );
+        self.standby = request.standby;
         if let Some(displays) = &primary {
             // A reconnect can carry the old physical output after hot-unplug.
             // Only confirmed absence triggers fallback, never a capture error.
@@ -339,6 +357,7 @@ impl AppState {
             );
         }
         if mode == self.desktop
+            && !request.standby
             && request.output.is_none()
             && !self.backend.is_deferred()
             && (mode == DesktopMode::Virtual || self.backend.frame_is_fresh(Duration::from_secs(5)))
@@ -348,14 +367,24 @@ impl AppState {
         if mode == DesktopMode::Virtual && primary.is_none() {
             let _ = authorization.send(false);
             self.virtual_desktop
-                .acquire(self.host.as_ref(), &self.config, cancelled)?
+                .acquire(self.host.as_ref(), &self.config, cancelled.clone())?
                 .apply(&mut self);
+            #[cfg(target_os = "linux")]
+            if request.standby {
+                ensure!(!cancelled.load(Ordering::Acquire), "连接已取消");
+                crate::platform::linux::monitor_standby(&self.config, true)?;
+            }
             return Ok(self);
         }
         let context = if mode == DesktopMode::Virtual {
             let _ = authorization.send(false);
             self.host
-                .open_virtual_primary(&self.config, cancelled, request.initial_viewport())
+                .open_virtual_primary(
+                    &self.config,
+                    cancelled,
+                    request.initial_viewport(),
+                    request.standby,
+                )
                 .context("虚拟主屏初始化失败")?
         } else {
             self.host
@@ -389,6 +418,7 @@ impl AppState {
             host: self.host,
             audio,
             desktop: mode,
+            standby: request.standby,
             output,
             outputs,
             transient_backend: true,
@@ -702,7 +732,7 @@ async fn desktops(State(state): State<AppState>) -> impl IntoResponse {
             }
             state.host.physical_displays(&state.config)?.outputs()
         })();
-        (state.desktop, options, outputs)
+        (selected.unwrap_or(state.desktop), options, outputs)
     })
     .await;
     let (current, options, outputs, reason) = match result {
@@ -802,7 +832,13 @@ async fn upgrade(
             if occupied && browser_active && request.takeover && request.desktop.is_none() {
                 let target = owner.as_ref().unwrap().target.lock().unwrap_or_else(|error| error.into_inner());
                 request.desktop = Some(target.desktop);
-                if request.output.is_none() { request.output = target.output.clone(); }
+                request.standby = target.standby;
+                // Virtual display names are private to the outgoing lease.
+                if target.desktop == DesktopMode::Virtual {
+                    request.output = None;
+                } else if request.output.is_none() {
+                    request.output = target.output.clone();
+                }
             }
             let failure = if state.input_failed() {
                 Some(json!({"type":"error", "message":"Input release failed. Restart the remote desktop service before reconnecting.", "retryable":false}))
@@ -834,6 +870,7 @@ async fn upgrade(
             let _controller_finished = takeover.clone().drop_guard();
             let selected_target = Arc::new(Mutex::new(DesktopSelection {
                 desktop: request.desktop.unwrap_or(state.desktop),
+                standby: request.standby,
                 output: request.output.clone(),
             }));
             *owner = Some(BrowserController { cancelled: takeover.clone(), target: selected_target.clone() });
@@ -850,6 +887,7 @@ async fn upgrade(
                 let selected = state.select_desktop(request, initialize_cancelled, connection_id, authorization)?;
                 *selected_target.lock().unwrap_or_else(|error| error.into_inner()) = DesktopSelection {
                     desktop: selected.desktop,
+                    standby: selected.standby,
                     output: selected.output.clone(),
                 };
                 Ok::<_, anyhow::Error>(selected)
@@ -1207,6 +1245,8 @@ async fn stream_connection(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["standby"] = state.standby.into();
+    manifest["standby_supported"] = cfg!(any(windows, target_os = "macos")).into();
     #[cfg(windows)]
     {
         manifest["security_options"] = true.into();

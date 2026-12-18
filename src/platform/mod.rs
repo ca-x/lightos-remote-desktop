@@ -70,6 +70,7 @@ pub trait HostPlatform: Send + Sync {
         config: &Config,
         cancelled: Arc<AtomicBool>,
         _initial: Option<display_control::DisplayMode>,
+        _standby: bool,
     ) -> Result<HostSession> {
         self.open_virtual(config, cancelled)
     }

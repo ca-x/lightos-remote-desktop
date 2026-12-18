@@ -1,7 +1,10 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdbool.h>
+#include <dlfcn.h>
+#include <stdatomic.h>
 
 // After the first display mode query, WindowServer mode lists for newly
 // attached displays can stay empty until AppKit processes display events.
@@ -98,6 +101,11 @@ static CGDirectDisplayID physical;
 static CGDisplayModeRef original;
 static CGDisplayModeRef applied;
 static BOOL virtualPrimary;
+static BOOL exclusivePrimary;
+static IOPMAssertionID idleSleepAssertion = kIOPMNullAssertionID;
+// Only this session's disconnected outputs may be re-enabled on release.
+static CGDirectDisplayID detached[64];
+static atomic_uint detachedCount;
 static unsigned primaryHz;
 static BOOL setCanvas(unsigned width, unsigned height, double scale);
 
@@ -134,13 +142,79 @@ int lrd_virtual_status(void) {
     uint32_t count = 0;
     if (CGGetOnlineDisplayList(64, online, &count) != kCGErrorSuccess)
       return -1;
-    int flags = supported() ? 1 : 0;
+    int flags = (supported() ? 1 : 0) | (atomic_load(&detachedCount) ? 4 : 0);
     // Mirror sinks are online even though only the source is captured.
     for (uint32_t i = 0; i < count; ++i)
       if (physicalOutput(online[i]))
         return flags | 2;
     return flags;
   }
+}
+
+// Like CGVirtualDisplay, this optional WindowServer API is resolved at
+// runtime. Never switch off the sole working output or save a permanent
+// layout. An app-scoped transaction also rolls back if the process exits.
+typedef CGError (*DisplayEnable)(CGDisplayConfigRef, CGDirectDisplayID, bool);
+static DisplayEnable displayEnable(void) {
+  return (DisplayEnable)dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled");
+}
+
+static BOOL changeOutputs(const CGDirectDisplayID *ids, unsigned count,
+                          BOOL enabled, CGDirectDisplayID primary) {
+  DisplayEnable change = displayEnable();
+  CGDisplayConfigRef config = NULL;
+  if (!change || CGBeginDisplayConfiguration(&config) != kCGErrorSuccess)
+    return NO;
+  for (unsigned i = 0; i < count; ++i) {
+    if (change(config, ids[i], enabled) != kCGErrorSuccess) {
+      CGCancelDisplayConfiguration(config);
+      return NO;
+    }
+  }
+  if (primary && CGConfigureDisplayOrigin(config, primary, 0, 0) != kCGErrorSuccess) {
+    CGCancelDisplayConfiguration(config);
+    return NO;
+  }
+  return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
+}
+
+static BOOL useVirtualOnly(CGDirectDisplayID source) {
+  if (!isOnline(source) || CGDisplayIsActive(source) != 1 ||
+      CGDisplayIsInMirrorSet(source) || source != retained.displayID)
+    return NO;
+  CGDirectDisplayID online[64];
+  uint32_t count = 0;
+  if (CGGetOnlineDisplayList(64, online, &count) != kCGErrorSuccess)
+    return NO;
+  unsigned n = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (online[i] != source && physicalOutput(online[i])) {
+      if (atomic_load(&detachedCount))
+        return NO; // Do not take over a newly attached display.
+      detached[n++] = online[i];
+    }
+  }
+  if (!n)
+    return CGMainDisplayID() == source;
+  if (!changeOutputs(detached, n, NO, source))
+    return NO;
+  atomic_store(&detachedCount, n);
+  return YES;
+}
+
+static BOOL restoreOutputs(void) {
+  unsigned n = atomic_load(&detachedCount);
+  if (!n)
+    return YES;
+  unsigned failed = 0;
+  if (!changeOutputs(detached, n, YES, physical)) {
+    // A detached cable must not prevent the remaining outputs recovering.
+    for (unsigned i = 0; i < n; ++i)
+      if (!changeOutputs(&detached[i], 1, YES, 0))
+        detached[failed++] = detached[i];
+  }
+  atomic_store(&detachedCount, failed);
+  return failed == 0;
 }
 
 static BOOL mirror(CGDirectDisplayID display, CGDirectDisplayID source) {
@@ -253,6 +327,19 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
           if (result == kCGErrorSuccess && ++attempts >= 4)
             return NO;
         }
+      } else if (exclusivePrimary) {
+        if (!atomic_load(&detachedCount)) {
+          if (!useVirtualOnly(source))
+            return NO;
+        }
+        int flags = lrd_virtual_status();
+        if (flags >= 0 && !(flags & 2) && CGMainDisplayID() == source &&
+            CGDisplayIsActive(source) == 1) {
+          if (++stable >= 3)
+            return YES;
+        } else {
+          stable = 0;
+        }
       } else if (virtualPrimary && !isOnline(physical)) {
         // A headless source has no sink to mirror. Only report success
         // after it has become the actual desktop, never an empty extension.
@@ -270,9 +357,8 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
         stable = 0;
         if (CGDisplayIsInMirrorSet(physical) || !mirror(physical, source))
           return NO;
-      } else if (virtualPrimary && CGMainDisplayID() != source &&
-                 CGMainDisplayID() != physical) {
-        return NO;
+      } else if (virtualPrimary && CGMainDisplayID() != source) {
+        stable = 0;
       } else if (++stable >= 3) {
         // Mirroring can replace the mode a moment after the call succeeds.
         return YES;
@@ -336,16 +422,28 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
 }
 
 int lrd_virtual_stop(void) {
+  if (idleSleepAssertion != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(idleSleepAssertion);
+    idleSleepAssertion = kIOPMNullAssertionID;
+  }
+  BOOL restored = restoreOutputs();
+  exclusivePrimary = NO;
   virtualPrimary = NO;
   primaryHz = 0;
-  return lrd_viewport_reset();
+  BOOL released = lrd_viewport_reset() == 0;
+  if (!restored)
+    restored = restoreOutputs();
+  return released && restored ? 0 : -1;
 }
 
 int lrd_virtual_start(char *target, size_t length, unsigned width,
-                      unsigned height, double scale, unsigned maxHz) {
+                      unsigned height, double scale, unsigned maxHz,
+                      bool standby) {
   @autoreleasepool {
     if (retained || physical || virtualPrimary || !supported() || length < 32)
       return -1;
+    if (!restoreOutputs())
+      return -5;
     int error = -2;
     @try {
       CGDirectDisplayID main = CGMainDisplayID();
@@ -354,15 +452,21 @@ int lrd_virtual_start(char *target, size_t length, unsigned width,
       physical = physicalOutput(main) ? main : 0;
       primaryHz = maxHz == 120 || maxHz == 90 ? maxHz : 60;
       virtualPrimary = YES;
+      exclusivePrimary = standby;
       // The controller may already know its backing size when switching
       // desktops. Start there so WindowServer only has to move windows once.
       if ((width && height && setCanvas(width, height, scale)) ||
           setCanvas(1600, 1000, 1)) {
+        if (standby &&
+            IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep,
+                                        kIOPMAssertionLevelOn, CFSTR("Lazycat Remote"),
+                                        &idleSleepAssertion) != kIOReturnSuccess)
+          idleSleepAssertion = kIOPMNullAssertionID;
         snprintf(target, length, "display-%u", retained.displayID);
         return 0;
       }
       if (retained)
-        error = -3;
+        error = standby ? -5 : -3;
     } @catch (NSException *exception) {
       // Restore the original console even when the optional SPI throws.
       error = -4;

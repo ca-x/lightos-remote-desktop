@@ -175,15 +175,16 @@ impl HostPlatform for NativeHost {
         })
     }
     fn open_virtual(&self, config: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
-        self.open_virtual_primary(config, cancelled, None)
+        self.open_virtual_primary(config, cancelled, None, false)
     }
     fn open_virtual_primary(
         &self,
         config: &Config,
         cancelled: Arc<AtomicBool>,
         initial: Option<DisplayMode>,
+        standby: bool,
     ) -> Result<HostSession> {
-        self.open_primary(config, None, cancelled, true, initial)
+        self.open_primary(config, None, cancelled, true, initial, standby)
     }
     fn open_physical(
         &self,
@@ -192,7 +193,7 @@ impl HostPlatform for NativeHost {
         cancelled: Arc<AtomicBool>,
         _: tokio::sync::oneshot::Sender<bool>,
     ) -> Result<HostSession> {
-        self.open_primary(config, output, cancelled, false, None)
+        self.open_primary(config, output, cancelled, false, None, false)
     }
 }
 
@@ -204,6 +205,7 @@ impl NativeHost {
         cancelled: Arc<AtomicBool>,
         virtual_primary: bool,
         initial: Option<DisplayMode>,
+        standby: bool,
     ) -> Result<HostSession> {
         ensure!(
             !cancelled.load(Ordering::Acquire),
@@ -215,11 +217,11 @@ impl NativeHost {
             .platform
             .session_surface(&key)?
             .context("desktop is locked or unavailable")?;
-        if surface == NativeSurface::LockScreen {
+        if surface == NativeSurface::LockScreen && !standby {
             self.platform.wake_lock_display()?;
         }
         let initial = initial.filter(|_| virtual_primary && surface == NativeSurface::Desktop);
-        let (lease, primary) = Lease::acquire(virtual_primary, initial, config.fps)?;
+        let (lease, primary) = Lease::acquire(virtual_primary, initial, config.fps, standby)?;
         let requested = primary.as_deref().or_else(|| {
             (surface == NativeSurface::Desktop)
                 .then_some(output.as_deref())
@@ -243,6 +245,12 @@ impl NativeHost {
                     .find(|d| requested.is_none_or(|name| d.name == name))
                     .context("所选显示器尚未就绪")?
                     .clone();
+                if virtual_primary {
+                    ensure!(
+                        viewport::is_virtual(&selected.name),
+                        "虚拟主屏尚未就绪，已停止连接物理屏"
+                    );
+                }
                 Ok((outputs, selected))
             });
             match result {
@@ -257,6 +265,11 @@ impl NativeHost {
             // Keep the measured backing scale for the ready message, without
             // offering this synthetic output in the physical monitor menu.
             outputs.retain(|d| d.name == selected.name);
+            if standby && surface == NativeSurface::LockScreen {
+                // Only prepare sign-in once the local monitors are detached.
+                ensure!(viewport::virtual_only(), "本机显示器尚未停用");
+                self.platform.wake_lock_display()?;
+            }
         }
         let backend = Arc::new(NativeBackend::start(
             self.platform.clone(),
@@ -957,10 +970,22 @@ fn run_capture(
     let mut stream_produced_frame = false;
     #[cfg(windows)]
     let mut display_request = None;
+    #[cfg(windows)]
+    let _prevent_sleep = lease
+        .standby
+        .then(super::windows::DisplayRequest::system_only);
+    let mut check_standby = Instant::now();
     let mut last_frame = Instant::now();
     let mut waiting_for_first = true;
     while keep_running(shared, cancelled) {
         let current_surface = platform.session_surface(key)?;
+        if lease.standby && Instant::now() >= check_standby {
+            ensure!(
+                viewport::virtual_only(),
+                "本机显示布局已改变，无法保持显示器待机"
+            );
+            check_standby = Instant::now() + Duration::from_secs(2);
+        }
         // Only an active viewer of the unlocked physical desktop may keep
         // the monitor awake. Probes and virtual desktops never request it.
         #[cfg(windows)]
@@ -1099,6 +1124,9 @@ fn run_capture(
                 }
                 Err(error) => return Err(error),
             };
+            if lease.is_virtual() {
+                ensure!(current.name == target.name, "虚拟主屏已改变，停止采集");
+            }
             if current.name != old.name
                 || current.width != old.width
                 || current.height != old.height

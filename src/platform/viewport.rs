@@ -31,6 +31,7 @@ unsafe extern "C" {
         height: u32,
         scale: f64,
         max_hz: u32,
+        #[cfg(target_os = "macos")] standby: bool,
     ) -> i32;
     fn lrd_virtual_stop() -> i32;
 }
@@ -81,7 +82,12 @@ pub(super) fn is_virtual(name: &str) -> bool {
     CString::new(name).is_ok_and(|name| unsafe { lrd_virtual_output(name.as_ptr()) })
 }
 
-fn start_primary(initial: Option<DisplayMode>, max_hz: u32) -> Result<String> {
+pub(super) fn virtual_only() -> bool {
+    let flags = unsafe { lrd_virtual_status() };
+    flags >= 0 && flags & 3 == 1
+}
+
+fn start_primary(initial: Option<DisplayMode>, max_hz: u32, _standby: bool) -> Result<String> {
     let mut target = [0u8; 128];
     let (width, height, scale) = initial.map_or((0, 0, 1.), |m| (m.width, m.height, m.scale));
     let code = unsafe {
@@ -92,6 +98,8 @@ fn start_primary(initial: Option<DisplayMode>, max_hz: u32) -> Result<String> {
             height,
             scale,
             max_hz,
+            #[cfg(target_os = "macos")]
+            _standby,
         )
     };
     #[cfg(target_os = "macos")]
@@ -99,6 +107,7 @@ fn start_primary(initial: Option<DisplayMode>, max_hz: u32) -> Result<String> {
         -2 => bail!("macOS 未能创建虚拟显示器，请重新连接"),
         -3 => bail!("macOS 已创建虚拟显示器，但未能将它设为主屏，请重新连接"),
         -4 => bail!("macOS 配置虚拟显示器时发生异常，请重新连接"),
+        -5 => bail!("macOS 无法停用本机显示器，请切回普通桌面或重试"),
         _ => {}
     }
     ensure!(code == 0, "无法启用虚拟主屏 ({code})");
@@ -258,7 +267,8 @@ pub fn display_owner() -> Result<()> {
         height: u16::from_le_bytes([c, d]).into(),
         scale: 1.,
     };
-    let name = start_primary(mode.validate().ok().map(|_| mode), u32::from(rate))?;
+    // The Windows display owner always activates only the MttVDD path.
+    let name = start_primary(mode.validate().ok().map(|_| mode), u32::from(rate), false)?;
     let session = (|| -> std::io::Result<()> {
         let mut output = std::io::stdout().lock();
         writeln!(output, "{name}")?;
@@ -277,13 +287,13 @@ struct Primary {
 }
 impl Primary {
     #[cfg(target_os = "macos")]
-    fn open(initial: Option<DisplayMode>, max_hz: u32) -> Result<(Self, String)> {
-        let name = start_primary(initial, max_hz)?;
+    fn open(initial: Option<DisplayMode>, max_hz: u32, standby: bool) -> Result<(Self, String)> {
+        let name = start_primary(initial, max_hz, standby)?;
         Ok((Self {}, name))
     }
 
     #[cfg(windows)]
-    fn open(initial: Option<DisplayMode>, max_hz: u32) -> Result<(Self, String)> {
+    fn open(initial: Option<DisplayMode>, max_hz: u32, _standby: bool) -> Result<(Self, String)> {
         use std::io::{BufRead, BufReader, Write};
         let process = owner_process()?;
         let mut owner = Self { process };
@@ -338,6 +348,7 @@ impl Drop for Primary {
 
 pub(super) struct Lease {
     primary: Option<Primary>,
+    pub standby: bool,
     #[cfg(windows)]
     physical: Option<PhysicalOwner>,
     #[cfg(windows)]
@@ -350,6 +361,7 @@ impl Lease {
         virtual_primary: bool,
         initial: Option<DisplayMode>,
         fps: u32,
+        standby: bool,
     ) -> Result<(Self, Option<String>)> {
         let lock = GOVERNOR
             .try_lock()
@@ -365,7 +377,11 @@ impl Lease {
             _ => 60,
         };
         let (primary, name) = if virtual_primary {
-            let (owner, name) = Primary::open(initial, max_hz)?;
+            let (owner, name) = Primary::open(initial, max_hz, standby)?;
+            ensure!(
+                !standby || virtual_only(),
+                "本机显示器仍在输出，无法进入待机"
+            );
             PRIMARY_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
             (Some(owner), Some(name))
         } else {
@@ -374,6 +390,7 @@ impl Lease {
         Ok((
             Self {
                 primary,
+                standby,
                 #[cfg(windows)]
                 physical: None,
                 #[cfg(windows)]

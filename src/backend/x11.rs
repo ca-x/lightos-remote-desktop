@@ -240,6 +240,28 @@ fn connect(target: &XTarget, socket_slot: &Mutex<Option<UnixStream>>) -> Result<
     Ok(connection)
 }
 
+/// Only the authenticated physical login is eligible. Never change DPMS
+/// timeouts or turn DPMS on behind the user's back.
+pub(crate) fn monitor_standby(target: &SessionTarget, apply: bool) -> Result<()> {
+    use x11rb::protocol::dpms::{ConnectionExt as _, DPMSMode};
+    let connection = connect(&XTarget::from_session(target)?, &Mutex::new(None))?;
+    connection.dpms_get_version(1, 1)?.reply()?;
+    ensure!(
+        connection.dpms_capable()?.reply()?.capable,
+        "显示器不支持 DPMS"
+    );
+    let info = connection.dpms_info()?.reply()?;
+    ensure!(info.state, "本机已停用 DPMS");
+    if apply && info.power_level == DPMSMode::ON {
+        connection.dpms_force_level(DPMSMode::OFF)?.check()?;
+        ensure!(
+            connection.dpms_info()?.reply()?.power_level != DPMSMode::ON,
+            "显示器未进入待机"
+        );
+    }
+    Ok(())
+}
+
 fn visual_and_format(
     connection: &XConnection,
     screen: usize,

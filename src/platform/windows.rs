@@ -31,7 +31,10 @@ use windows::{
         Security::Authorization::ConvertSidToStringSidW,
         Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
         System::{
-            Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, EXECUTION_STATE, SetThreadExecutionState},
+            Power::{
+                ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+                SetThreadExecutionState,
+            },
             RemoteDesktop::{
                 ProcessIdToSessionId, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSActive,
                 WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW,
@@ -137,6 +140,15 @@ pub(super) struct DisplayRequest {
 }
 
 impl DisplayRequest {
+    pub(super) fn system_only() -> Self {
+        // Keep the machine available without requesting display power.
+        let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+        if previous.0 == 0 {
+            tracing::warn!("could not prevent idle sleep during remote access");
+        }
+        Self { previous }
+    }
+
     pub(super) fn acquire() -> Self {
         // A continuous request can leave an already dark console asleep.
         // Reset its display timer once before holding the thread request.
