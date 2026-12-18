@@ -77,12 +77,12 @@ button:not(:disabled):active { background: var(--hover); }
 #warning, #order-error { font-size: 12px; line-height: 1.6; padding: 12px 14px; background: var(--surface); border-radius: 10px; color: var(--secondary); }
 #desktops { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 18px; align-items: start; }
 .device-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 13px; background: var(--surface); }
-.cover { aspect-ratio: 16 / 9; position: relative; display: grid; place-items: center; background: var(--preview) center / cover no-repeat; overflow: hidden; border-bottom: 1px solid color-mix(in srgb, var(--ink) 4%, transparent); }
-.cover[data-wallpaper="macos"] { background-image: url("./wallpapers/macos.webp"); }
-.cover[data-wallpaper="windows"] { background-image: url("./wallpapers/windows.webp"); }
-.cover[data-wallpaper="linux"] { background-image: url("./wallpapers/linux.webp"); }
+.cover { aspect-ratio: 16 / 9; position: relative; display: grid; place-items: center; background: var(--preview) center / cover no-repeat; overflow: hidden; }
+.cover:not(.has-preview)[data-wallpaper="macos"] { background-image: url("./wallpapers/macos.webp"); }
+.cover:not(.has-preview)[data-wallpaper="windows"] { background-image: url("./wallpapers/windows.webp"); }
+.cover:not(.has-preview)[data-wallpaper="linux"] { background-image: url("./wallpapers/linux.webp"); }
 /* Leave the image in layout so lazy loading still works when the card scrolls into view. */
-.cover-image { position: absolute; width: 100%; height: 100%; object-fit: cover; pointer-events: none; opacity: 0; }
+.cover-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; opacity: 0; }
 .has-preview .cover-image { opacity: 1; }
 .preview-link { position: absolute; inset: 0; z-index: 1; display: flex; align-items: flex-end; justify-content: center; padding: 8px 14px; text-decoration: none; cursor: pointer; background: linear-gradient(to top, rgb(0 0 0 / .66), rgb(0 0 0 / .46) 24%, transparent 58%); }
 .preview-action { display: block; max-width: 100%; color: #fff; font-size: 12px; font-weight: 500; line-height: 20px; text-align: center; transition: opacity .12s ease-out; }
