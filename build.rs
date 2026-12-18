@@ -25,6 +25,7 @@ fn main() {
             println!("cargo:rerun-if-changed=native/viewport.cpp");
             println!("cargo:rerun-if-changed=native/viewport_nv.h");
             println!("cargo:rustc-link-lib=delayimp");
+            println!("cargo:rustc-link-lib=powrprof");
             println!("cargo:rustc-link-arg=/DELAYLOAD:mfplat.dll");
         }
         _ => {}

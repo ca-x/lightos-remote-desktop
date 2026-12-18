@@ -102,6 +102,8 @@ static CGDisplayModeRef original;
 static CGDisplayModeRef applied;
 static BOOL virtualPrimary;
 static BOOL exclusivePrimary;
+static BOOL restoreStandby;
+static IOPMAssertionID layoutActivity = kIOPMNullAssertionID;
 static IOPMAssertionID idleSleepAssertion = kIOPMNullAssertionID;
 // Only this session's disconnected outputs may be re-enabled on release.
 static CGDirectDisplayID detached[64];
@@ -159,6 +161,48 @@ static DisplayEnable displayEnable(void) {
   return (DisplayEnable)dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled");
 }
 
+// A display-sleep request applies to the whole console. Never blank an
+// awake second monitor or a display whose original state was unknown.
+static BOOL monitorsAsleep(void) {
+  CGDirectDisplayID ids[64];
+  uint32_t count = 0;
+  if (CGGetOnlineDisplayList(64, ids, &count) != kCGErrorSuccess)
+    return NO;
+  BOOL found = NO;
+  for (unsigned i = 0; i < count; ++i) {
+    if (!physicalOutput(ids[i]))
+      continue;
+    if (CGDisplayIsAsleep(ids[i]) != 1)
+      return NO;
+    found = YES;
+  }
+  return found;
+}
+
+static BOOL sleepRestoredMonitors(void) {
+  if (monitorsAsleep())
+    return YES;
+  // Only the display should sleep. Do not change power preferences or
+  // schedule a delayed command that could affect the following session.
+  @autoreleasepool {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/pmset"];
+    task.arguments = @[ @"displaysleepnow" ];
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    if (![task launchAndReturnError:nil])
+      return NO;
+    [task waitUntilExit];
+    if (task.terminationStatus != 0)
+      return NO;
+    for (unsigned i = 0; i < 40; ++i) {
+      if (monitorsAsleep())
+        return YES;
+      [NSThread sleepForTimeInterval:.05];
+    }
+    return NO;
+  }
+}
+
 static BOOL changeOutputs(const CGDirectDisplayID *ids, unsigned count,
                           BOOL enabled, CGDirectDisplayID primary) {
   DisplayEnable change = displayEnable();
@@ -174,6 +218,24 @@ static BOOL changeOutputs(const CGDirectDisplayID *ids, unsigned count,
   if (primary && CGConfigureDisplayOrigin(config, primary, 0, 0) != kCGErrorSuccess) {
     CGCancelDisplayConfiguration(config);
     return NO;
+  }
+  // On some Macs WindowServer blocks this transaction until it can
+  // process a display wake. Submit the virtual-only layout first, then
+  // request remote activity only if the transaction is still pending.
+  if (!enabled && restoreStandby && monitorsAsleep()) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC)) &&
+          monitorsAsleep()) {
+        IOPMAssertionDeclareUserActivity(CFSTR("Lazycat Remote"), kIOPMUserActiveRemote,
+                                        &layoutActivity);
+      }
+    });
+    CGError error = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+    dispatch_semaphore_signal(done);
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    return error == kCGErrorSuccess;
   }
   return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
 }
@@ -422,6 +484,13 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
 }
 
 int lrd_virtual_stop(void) {
+  BOOL sleepAgain = restoreStandby && (lrd_virtual_status() & 3) == 1 &&
+                    atomic_load(&detachedCount) != 0;
+  restoreStandby = NO;
+  if (layoutActivity != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(layoutActivity);
+    layoutActivity = kIOPMNullAssertionID;
+  }
   if (idleSleepAssertion != kIOPMNullAssertionID) {
     IOPMAssertionRelease(idleSleepAssertion);
     idleSleepAssertion = kIOPMNullAssertionID;
@@ -433,6 +502,8 @@ int lrd_virtual_stop(void) {
   BOOL released = lrd_viewport_reset() == 0;
   if (!restored)
     restored = restoreOutputs();
+  if (sleepAgain && restored && released && !sleepRestoredMonitors())
+    return -1;
   return released && restored ? 0 : -1;
 }
 
@@ -453,6 +524,7 @@ int lrd_virtual_start(char *target, size_t length, unsigned width,
       primaryHz = maxHz == 120 || maxHz == 90 ? maxHz : 60;
       virtualPrimary = YES;
       exclusivePrimary = standby;
+      restoreStandby = standby && monitorsAsleep();
       // The controller may already know its backing size when switching
       // desktops. Start there so WindowServer only has to move windows once.
       if ((width && height && setCanvas(width, height, scale)) ||

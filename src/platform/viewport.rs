@@ -31,7 +31,7 @@ unsafe extern "C" {
         height: u32,
         scale: f64,
         max_hz: u32,
-        #[cfg(target_os = "macos")] standby: bool,
+        standby: bool,
     ) -> i32;
     fn lrd_virtual_stop() -> i32;
 }
@@ -87,7 +87,7 @@ pub(super) fn virtual_only() -> bool {
     flags >= 0 && flags & 3 == 1
 }
 
-fn start_primary(initial: Option<DisplayMode>, max_hz: u32, _standby: bool) -> Result<String> {
+fn start_primary(initial: Option<DisplayMode>, max_hz: u32, standby: bool) -> Result<String> {
     let mut target = [0u8; 128];
     let (width, height, scale) = initial.map_or((0, 0, 1.), |m| (m.width, m.height, m.scale));
     let code = unsafe {
@@ -98,8 +98,7 @@ fn start_primary(initial: Option<DisplayMode>, max_hz: u32, _standby: bool) -> R
             height,
             scale,
             max_hz,
-            #[cfg(target_os = "macos")]
-            _standby,
+            standby,
         )
     };
     #[cfg(target_os = "macos")]
@@ -254,7 +253,9 @@ pub fn display_owner() -> Result<()> {
     if command == [2] {
         return own_physical(input);
     }
-    ensure!(command == [1], "invalid display request");
+    // 1 = virtual primary, 2 = physical, 3 = virtual with monitor standby.
+    let standby = command == [3];
+    ensure!(command == [1] || standby, "invalid display request");
     let mut dimensions = [0u8; 5];
     input.read_exact(&mut dimensions)?;
     let [a, b, c, d, rate] = dimensions;
@@ -268,7 +269,7 @@ pub fn display_owner() -> Result<()> {
         scale: 1.,
     };
     // The Windows display owner always activates only the MttVDD path.
-    let name = start_primary(mode.validate().ok().map(|_| mode), u32::from(rate), false)?;
+    let name = start_primary(mode.validate().ok().map(|_| mode), u32::from(rate), standby)?;
     let session = (|| -> std::io::Result<()> {
         let mut output = std::io::stdout().lock();
         writeln!(output, "{name}")?;
@@ -293,7 +294,7 @@ impl Primary {
     }
 
     #[cfg(windows)]
-    fn open(initial: Option<DisplayMode>, max_hz: u32, _standby: bool) -> Result<(Self, String)> {
+    fn open(initial: Option<DisplayMode>, max_hz: u32, standby: bool) -> Result<(Self, String)> {
         use std::io::{BufRead, BufReader, Write};
         let process = owner_process()?;
         let mut owner = Self { process };
@@ -318,7 +319,7 @@ impl Primary {
             .stdin
             .as_mut()
             .context("missing display control pipe")?
-            .write_all(&[1, a, b, c, d, max_hz as u8])?;
+            .write_all(&[if standby { 3 } else { 1 }, a, b, c, d, max_hz as u8])?;
         let name = wait
             .recv_timeout(Duration::from_secs(8))
             .context("虚拟主屏初始化超时")?

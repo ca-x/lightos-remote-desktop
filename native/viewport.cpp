@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <windows.h>
+#include <powrprof.h>
+#include <powersetting.h>
+#include <atomic>
 #include <vector>
 #include <cwchar>
 #include <cstddef>
@@ -408,6 +411,74 @@ bool layoutStillOwned() {
 Layout saved;
 Path attached = {};
 bool changed = false;
+
+// Remote input can wake the virtual output. Only restore standby if the
+// console was already off before this display owner changed the layout.
+std::atomic<LONG> consolePower{-1};
+ULONG CALLBACK powerChanged(PVOID, ULONG type, PVOID data) {
+  if (type == PBT_POWERSETTINGCHANGE && data) {
+    const auto *setting = static_cast<const POWERBROADCAST_SETTING *>(data);
+    if (setting->DataLength == sizeof(DWORD)) {
+      DWORD power;
+      memcpy(&power, setting->Data, sizeof(power));
+      consolePower = static_cast<LONG>(power);
+    }
+  }
+  return ERROR_SUCCESS;
+}
+
+class MonitorPower {
+  HPOWERNOTIFY notification = nullptr;
+  DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS subscription = {powerChanged, nullptr};
+  bool wasOff = false;
+
+public:
+  void remember() {
+    if (PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_CALLBACK, &subscription, &notification) != ERROR_SUCCESS)
+      return;
+    // Registration delivers the initial state asynchronously. An unknown
+    // state must never turn off a monitor that was previously lit.
+    for (int i = 0; i < 25 && consolePower == -1; ++i)
+      Sleep(10);
+    wasOff = consolePower == PowerMonitorOff;
+  }
+
+  void restoreStandby() {
+    if (!wasOff || consolePower == PowerMonitorOff)
+      return;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER,
+                        2, SMTO_ABORTIFHUNG, 20, nullptr);
+    for (int i = 0; i < 50 && consolePower != PowerMonitorOff; ++i)
+      Sleep(10);
+  }
+
+  bool verifyAfterReconnect() {
+    if (!wasOff)
+      return true;
+    // Some drivers wake the console while restoring the original paths.
+    // Retry only for those same displays, never a newly attached one.
+    Sleep(150);
+    if (consolePower != PowerMonitorOff) {
+      Layout current;
+      if (!readLayout(QDC_ONLY_ACTIVE_PATHS, current) ||
+          current.paths.size() != saved.paths.size())
+        return false;
+      for (const auto &path : current.paths)
+        if (std::none_of(saved.paths.begin(), saved.paths.end(),
+                         [&](const Path &p) { return sameTarget(p, path); }))
+          return false;
+      restoreStandby();
+    }
+    return consolePower == PowerMonitorOff;
+  }
+
+  ~MonitorPower() {
+    if (notification)
+      PowerSettingUnregisterNotification(notification);
+  }
+};
+MonitorPower monitorPower;
 }
 
 extern "C" bool lrd_virtual_output(const char *name) {
@@ -451,24 +522,25 @@ extern "C" int lrd_virtual_stop() {
   // A local display change or hotplug supersedes our temporary selection.
   if (current.paths.size() != 1 || !sameTarget(current.paths[0], attached))
     return 0;
-  if (apply(saved))
-    return 0;
+  monitorPower.restoreStandby();
   // A cable may have been unplugged. Let Windows resolve the last saved
   // configuration for the currently connected devices, without saving it.
-  return SetDisplayConfig(0, nullptr, 0, nullptr,
-                          SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS
-             ? 0
-             : -1;
+  if (!apply(saved) &&
+      SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) != ERROR_SUCCESS)
+    return -1;
+  return monitorPower.verifyAfterReconnect() ? 0 : -1;
 }
 
 extern "C" int lrd_virtual_start(char *target, size_t capacity,
                                  unsigned width, unsigned height, double,
-                                 unsigned maxHz) {
+                                 unsigned maxHz, bool standby) {
   if (changed || !readLayout(QDC_ONLY_ACTIVE_PATHS, saved))
     return -1;
   Layout candidates;
   if (!readLayout(QDC_ALL_PATHS, candidates))
     return -1;
+  if (standby)
+    monitorPower.remember();
   const auto devices = virtualDevices();
   for (const auto &path : candidates.paths) {
     if (!(path.flags & DISPLAYCONFIG_PATH_ACTIVE) &&
