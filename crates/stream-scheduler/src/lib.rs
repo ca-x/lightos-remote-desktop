@@ -274,14 +274,10 @@ impl FrameScheduler {
                     .unwrap_or(elapsed)
                     .as_nanos()
                     .div_ceil(interval.as_nanos()) as usize;
-                // A single delayed paint can starve a fast sender when the
-                // measured floor is under one frame. Allow one extra frame
-                // only for viewers opting into a bounded predictive window.
-                let reserve = match self.strategy {
-                    SchedulingStrategy::LowLatency | SchedulingStrategy::DataSaver => 0,
-                    SchedulingStrategy::RefreshFirst => 2,
-                    _ => 1,
-                };
+                let reserve = usize::from(!matches!(
+                    self.strategy,
+                    SchedulingStrategy::LowLatency | SchedulingStrategy::DataSaver
+                ));
                 (flight + reserve).clamp(1, limit)
             } else {
                 match (self.sequenced, self.strategy) {
