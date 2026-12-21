@@ -51,6 +51,8 @@ const en = {
   viewerRate: "Viewer", screenRate: "Screen", frameMeterHint: "Browser FPS (up to 120) and estimated screen refresh rate. Video updates are counted separately.",
   toolbar: "Session toolbar", displayMenu: "Display", connectionInfo: "Connection information", dismissMenu: "Close menu", closeSettings: "Close settings",
   autoCodec: "Auto · H.265 first", encoderBackend: "Hardware encoder", softwareEncoding: "Software (OpenH264)",
+  videoTransport: "Video transport", transportHelp: "Changing the video transport reconnects the session. Automatic tries WebRTC first and falls back to WebSocket. Manual choices never switch transports.",
+  useAutoTransport: "Switch to automatic and reconnect",
   streamSettings: "Video & streaming", videoCodec: "Video encoding", streamStrategy: "Streaming strategy", automatic: "Automatic", qualityFirst: "Quality first", refreshFirst: "Frame rate first", dataSaver: "Data saver",
   streamHelp: "If H.265 is unavailable, the session uses H.264, then JPEG if needed. Your preference stays saved.",
   title: "Remote desktop", viewport: "Remote desktop viewport", canvas: "Remote desktop. Focus here to send keyboard and pointer input.",
@@ -120,6 +122,8 @@ const zh: Record<keyof typeof en, string> = {
   viewerRate: "控制端", screenRate: "屏幕", frameMeterHint: "浏览器帧率最高显示 120 FPS，屏幕刷新率按浏览器刷新间隔估算。视频更新单独统计。",
   toolbar: "会话工具栏", displayMenu: "显示", connectionInfo: "连接信息", dismissMenu: "关闭菜单", closeSettings: "关闭设置",
   autoCodec: "自动 · H.265 优先", encoderBackend: "硬件编码器", softwareEncoding: "软件编码（OpenH264）",
+  videoTransport: "画面传输方式", transportHelp: "切换画面传输方式会重新连接。自动优先使用 WebRTC，失败时改用 WebSocket。手动选择后仅使用指定方式。",
+  useAutoTransport: "改用自动并重连",
   streamSettings: "视频与传输", videoCodec: "视频编码", streamStrategy: "传输策略", automatic: "自动", qualityFirst: "清晰度优先", refreshFirst: "刷新率优先", dataSaver: "省流量优先",
   streamHelp: "H.265 不可用时改用 H.264，仍不可用时使用 JPEG。回退只影响本次连接。",
   title: "远程桌面", viewport: "远程桌面视口", canvas: "远程桌面，聚焦此处发送键盘和鼠标输入。",
@@ -141,6 +145,7 @@ const zh: Record<keyof typeof en, string> = {
 };
 
 const clientPairs: [string, string][] = [
+  ["WebRTC video is unavailable. Retry or change the video transport in settings.", "WebRTC 画面连接失败。请重试，或在设置中更改画面传输方式。"],
   ["Windows policy does not allow remote Ctrl+Alt+Del.", "Windows 系统策略不允许远程发送 Ctrl+Alt+Del。"],
   ["Enable or update lock screen access on this PC first.", "请先在被控电脑上启用或更新锁屏访问服务。"],
   ["Security options requested. Confirm any UAC prompt on the PC.", "已请求 Windows 安全选项。管理员授权须在被控电脑上确认。"],

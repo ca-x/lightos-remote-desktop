@@ -61,8 +61,21 @@ enum DesktopMode {
     Physical,
 }
 
+// Negotiate before the first frame. WebRTC still uses the authenticated
+// socket for signaling and control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VideoTransport {
+    #[default]
+    Auto,
+    WebRtc,
+    WebSocket,
+}
+
 #[derive(Default, Deserialize)]
 struct DesktopRequest {
+    #[serde(default)]
+    video_transport: VideoTransport,
     desktop: Option<DesktopMode>,
     output: Option<String>,
     #[serde(default)]
@@ -820,6 +833,7 @@ async fn upgrade(
     }
     let connection_id = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let mode = request.desktop.unwrap_or(state.desktop);
+    let transport = request.video_transport;
     let started = Instant::now();
     tracing::info!(connection_id, desktop = ?mode, "desktop connection accepted");
     upgrade
@@ -935,7 +949,7 @@ async fn upgrade(
             match result {
                 Ok(Ok(selected)) => {
                     lease.state = selected.clone();
-                    let end = connection(socket, selected, connection_id, started, takeover.clone()).await;
+                    let end = connection(socket, selected, connection_id, started, takeover.clone(), transport).await;
                     takeover.cancel();
                     let released = lease.release().await;
                     tracing::info!(connection_id, "desktop controller released");
@@ -1082,6 +1096,7 @@ async fn connection(
     connection_id: u64,
     connection_started: Instant,
     takeover: tokio_util::sync::CancellationToken,
+    transport: VideoTransport,
 ) -> Option<ConnectionEnd> {
     let (mut writer, reader) = socket.split();
     // Cover readiness probes as well as the streaming loop: a forgotten
@@ -1089,7 +1104,7 @@ async fn connection(
     let result = tokio::select! {
         biased;
         _ = takeover.cancelled() => None,
-        result = stream_connection(&mut writer, reader, state, connection_id, connection_started) => Some(result),
+        result = stream_connection(&mut writer, reader, state, connection_id, connection_started, transport) => Some(result),
     };
     if result.is_none() {
         let _ = timeout(
@@ -1113,6 +1128,7 @@ async fn stream_connection(
     state: AppState,
     connection_id: u64,
     connection_started: Instant,
+    transport: VideoTransport,
 ) -> Option<bool> {
     let (control_tx, mut controls) = mpsc::channel(16);
     let (pacing_tx, mut pacing) =
@@ -1209,8 +1225,8 @@ async fn stream_connection(
     let mut lock_screen_epoch = state.backend.lock_screen_epoch();
     let mut manifest = json!({
         "type":"ready",
-        "rtc": true,
-        "data_channel": true,
+        "rtc": transport != VideoTransport::WebSocket,
+        "data_channel": transport != VideoTransport::WebSocket,
         "viewport": display_capabilities.resize && cfg!(any(windows,target_os="macos")),
         "lock_screen_epoch": lock_screen_epoch,
         "key_chords": true,
@@ -1250,6 +1266,7 @@ async fn stream_connection(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["video_transport"] = json!(transport);
     manifest["stream_strategies_v2"] = json!(true);
     manifest["standby"] = state.standby.into();
     manifest["standby_supported"] = cfg!(any(windows, target_os = "macos")).into();
@@ -1342,6 +1359,7 @@ async fn stream_connection(
     let transmit = async {
         let removed = wait_for_output_removal(&state);
         tokio::pin!(removed);
+        let socket_video = transport != VideoTransport::WebRtc;
         let mut capture_paused = false;
         let mut observed_epoch = state.backend.privacy_epoch();
         macro_rules! reset_video_delivery {
@@ -1375,6 +1393,13 @@ async fn stream_connection(
                 }
             };
         }
+        macro_rules! pause_capture {
+            () => {
+                capture_paused = true;
+                let paused = Message::Text(json!({"type":"desktop_state","available":false}).to_string().into());
+                if !matches!(timeout(STREAM_WRITE_TIMEOUT, writer.send(paused)).await, Ok(Ok(()))) { break; }
+            };
+        }
         macro_rules! stop_rtc {
             () => {
                 if let Some(old)=rtc.take() {
@@ -1387,6 +1412,13 @@ async fn stream_connection(
                     if was_live {
                         reset_private_video!();
                         selected_backend=if h264 {choose_h264_backend(backend_preference,&codec_capabilities,&excluded_backends)}else{None};
+                    }
+                    // A lock or display change can stop RTC before the capture
+                    // notification arrives. Retire the viewer's peer as paused,
+                    // not failed, and recheck even a very fast unlock.
+                    if !socket_video && !capture_paused && !frame_privacy_current(state.backend.as_ref(), observed_epoch) {
+                        pause_capture!();
+                        frames.mark_changed();
                     }
                     let stopped=Message::Text(json!({"type":"rtc_stopped","id":id}).to_string().into());
                     if !matches!(timeout(STREAM_WRITE_TIMEOUT,writer.send(stopped)).await,Ok(Ok(()))){break;}
@@ -1423,7 +1455,7 @@ async fn stream_connection(
             let can_encode = if live {
                 rtc.as_ref().is_some_and(|link| link.writable)
             } else {
-                !pacing.borrow().waiting()
+                socket_video && !pacing.borrow().waiting()
             };
             let hevc = live && rtc.as_ref().is_some_and(|link| link.hevc);
             // Do not attribute the opening JPEG's cost to the negotiated
@@ -1467,7 +1499,7 @@ async fn stream_connection(
                     let _ = timeout(STREAM_WRITE_TIMEOUT,writer.send(message)).await;
                     break;
                 }
-                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline.map(|(at,_)| at)), if ((!first_video_sent && !live) || state.codec_capabilities.initialized()) && (can_encode || state.backend.paused()) => {
+                changed = wait_for_capture(&mut frames, refresh_requested, frame_deadline, refine_deadline.map(|(at,_)| at)), if ((!first_video_sent && !live) || state.codec_capabilities.initialized()) && (can_encode || capture_paused || state.backend.paused()) => {
                     if changed.is_err() { break; }
                     // A cold hardware probe may take seconds. Send one current,
                     // privacy-checked JPEG without changing the negotiated codec.
@@ -1499,13 +1531,11 @@ async fn stream_connection(
                     let Some(frame) = frame else {
                         if state.backend.is_stopped() { break; }
                         if !capture_paused {
-                            capture_paused = true;
+                            pause_capture!();
                             stop_rtc!();
                             scaler = None;
                             encoder.take(); codec = None;
                             pacing_tx.send_modify(FrameScheduler::reset);
-                            let paused = Message::Text(json!({"type":"desktop_state","available":false}).to_string().into());
-                            if !matches!(timeout(STREAM_WRITE_TIMEOUT, writer.send(paused)).await, Ok(Ok(()))) { break; }
                         }
                         continue;
                     };
@@ -1518,6 +1548,9 @@ async fn stream_connection(
                         if !matches!(timeout(STREAM_WRITE_TIMEOUT, writer.send(resumed)).await, Ok(Ok(()))) { break; }
                         discard_stale_frame!(frame_epoch);
                     }
+                    // Observe resume even while waiting for ICE, without
+                    // bootstrapping a WebSocket image or a fallback encoder.
+                    if !live && !socket_video { continue; }
                     let cursor_embedded = frame.cursor_embedded;
                     let source_size = (frame.width, frame.height);
                     let bounds = {
@@ -1723,7 +1756,7 @@ async fn stream_connection(
                             }
                             Err(error) => {
                                 if live {
-                                    tracing::warn!(%error,"RTC encoder failed, restoring WebSocket");
+                                    tracing::warn!(%error, ?transport, "RTC encoder failed");
                                     if !hevc && let Some(b)=selected_backend && !excluded_backends.contains(&b) {excluded_backends.push(b);}
                                     stop_rtc!();
                                     continue;
@@ -1892,10 +1925,14 @@ async fn stream_connection(
                                 && let Some(id)=value["id"].as_u64(){
                                 match value["type"].as_str(){
                                     Some("rtc_offer")=>{
+                                        if transport == VideoTransport::WebSocket { continue; }
                                         if id<=last_offer || id>9_007_199_254_740_991 {continue;}
                                         last_offer=id;
                                         stop_rtc!();
                                         let Some(sdp)=value["sdp"].as_str().filter(|s|s.len()<=65536) else{continue;};
+                                        if !socket_video && let Some(preference) = value.get("backend").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                                            backend_preference = preference;
+                                        }
                                         let avc_only = value["video_codec"] == "h264";
                                         rtc_events.input.activate(id);
                                         rtc=Some(rtc::Link::open(id,sdp.to_owned(),avc_only,backend_preference,excluded_backends.clone(),&state,rtc_events.clone()));
@@ -1956,7 +1993,7 @@ async fn stream_connection(
                                     "ack":flow.ack_summary(),"encode":encode_samples.summary(),"send":send_samples.summary(),
                                     "capture_age":capture_age_samples.summary(),"capture_encode":capture_encode_samples.summary(),
                                     "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
-                                    "transport":if live {"webrtc"} else {"websocket"},
+                                    "transport":if live {"webrtc"} else if socket_video {"websocket"} else {"pending"},
                                     "encoder_pipeline":if selected_backend.is_some_and(|b| b.is_hardware())
                                         || encoder.as_ref().is_some_and(|encoder| encoder.accepts_native()) {
                                         "native"
@@ -1996,6 +2033,7 @@ async fn stream_connection(
                             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
                                 && value.get("type").and_then(|kind| kind.as_str()) == Some("video")
                             {
+                                if !socket_video { continue; }
                                 stop_rtc!();
                                 video_request_id = value.get("request_id").and_then(|id| id.as_u64()).filter(|id| (1..=9_007_199_254_740_991).contains(id));
                                 fallback_reason = None;
@@ -2052,7 +2090,7 @@ async fn stream_connection(
                     audio.take();
                     continue;
                 }
-                if video_packet && state.backend.paused() {
+                if video_packet && (!socket_video || state.backend.paused()) {
                     continue;
                 }
                 let started = Instant::now();

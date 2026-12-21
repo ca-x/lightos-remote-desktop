@@ -90,7 +90,7 @@ impl Link {
                 enabled,
             };
             if let Err(error) = session.run(offer, avc_only, preference, &excluded).await {
-                tracing::info!(%error,"WebRTC stopped, retaining WebSocket");
+                tracing::info!(%error,"WebRTC media stopped");
             }
             let _ = events.media.send((id, Event::Stop)).await;
         });

@@ -17,7 +17,7 @@ import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
 import type { ClientOptions, ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+import { videoTransports, streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
 
 const strategyLabels = {
   auto: "automatic", quality_first: "qualityFirst", refresh_first: "refreshFirst", data_saver: "dataSaver",
@@ -66,7 +66,7 @@ function Submenu({ label, children, disabled = false }: { label: string; childre
   </Menubar.Sub>;
 }
 
-const initialView: SessionView = { mode: defaultWindowMode(), fullscreen: false, strategy: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
+const initialView: SessionView = { mode: defaultWindowMode(), fullscreen: false, strategy: "auto", transport: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
 
 function ToolbarChevron({ edge, direction, expanded }: { edge: ToolbarEdge; direction: ToolbarDirection; expanded: boolean }) {
   const pointsRight = (direction === "right") !== expanded;
@@ -412,6 +412,7 @@ function Workspace({opening}: AppProps) {
       <div className="desktop-recovery-actions">
         {ownership && ownership !== "unavailable" && <button type="button" className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</button>}
         {(!ownership || ownership === "unavailable") && <button type="button" className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</button>}
+        {!ownership && view.transport !== "auto" && <button type="button" onClick={() => { choose("video-transport","auto"); invoke("connection"); }}>{t("useAutoTransport")}</button>}
         {!ownership && controls.standby && controls.toggleStandby && controls.choices.some(choice => choice.available)
           ? <button type="button" disabled={controls.switchingDesktop} onClick={controls.toggleStandby}>{t("retryWithoutStandby")}</button>
           : canReturn && <button type="button" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</button>}
@@ -599,12 +600,20 @@ function Workspace({opening}: AppProps) {
         </DialogPanel>
       </div>
     </Dialog> : <div hidden>{displayFields.dialog}{preferences.dialog}{about.dialog}</div>}
-    {strategyField.render(<div className="preference-field">
+    {strategyField.render(<>
+    <div className="preference-field">
       <label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</label>
       <Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto">
         {streamStrategies.map(value => <option key={value} value={value}>{t(strategyLabels[value])}</option>)}
       </Select>
-    </div>)}
+    </div>
+    <div className="preference-field">
+      <label htmlFor="video-transport-trigger">{t("videoTransport")}</label>
+      <Select active={settingsVisible} id="video-transport" disabled={controls.switchingDesktop || controls.authorizationPending} aria-label={t("videoTransport")} defaultValue="auto">
+        {videoTransports.map(value => <option key={value} value={value}>{value === "auto" ? t("automatic") : value === "webrtc" ? "WebRTC" : "WebSocket"}</option>)}
+      </Select>
+    </div>
+    </>)}
     {displayFields.render(<>
         {controls.toggleStandby && <section className="settings-section">
           <Switch label={t("displayStandby")} checked={!!controls.standby}
@@ -630,16 +639,17 @@ function Workspace({opening}: AppProps) {
         <section id="stream-section" className="settings-section"><h3>{t("streamSettings")}</h3>
           <div className="preference-field"><label htmlFor="video-codec-trigger">{t("videoCodec")}</label>
             <Select active={settingsVisible} id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
-              <option value="auto">{t("autoCodec")}</option>
-              <option value="h265">H.265</option>
+              <option value="auto">{view.transport === "websocket" ? t("automatic") : t("autoCodec")}</option>
+              <option value="h265" disabled={view.transport === "websocket"}>H.265</option>
               <option value="h264">H.264</option>
-              <option value="jpeg">JPEG</option>
+              <option value="jpeg" disabled={view.transport === "webrtc"}>JPEG</option>
             </Select>
           </div>
           <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={settingsVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
           <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
           {strategyField.dialog}
-          {!showDeck && <p>{t("streamHelp")}</p>}
+          <p>{t("transportHelp")}</p>
+          {!showDeck && view.transport === "auto" && <p>{t("streamHelp")}</p>}
         </section>
     </>)}
     {preferences.render(<>

@@ -40,3 +40,23 @@ When 刷新、重新连接或重启浏览器，并在另一台主控上用同一
 Then 恢复本机选择，首次下发与实际生效值一致，自动按当前条件重新评估
 And 旧清晰优先、流畅优先分别恢复为清晰度优先、刷新率优先，低延迟优先、未知值和空值恢复为自动
 And 存储不可用时本次会话仍能切换，账号偏好延迟返回不会覆盖本地选择
+
+# 场景 5：设置画面传输方式并在本地恢复
+ID: SC-STREAM-STRATEGY-TRANSPORT
+Profile: draft
+Gate: required
+Given 在桌面、手机和平板打开没有站点偏好的远程桌面，远端持续显示变化的序号
+When 查看「画面传输方式」，依次切换三个选项，每次刷新页面并重启浏览器
+Then 选项顺序为自动、WebRTC、WebSocket，首次默认自动，切换后重新连接同一桌面，画面持续更新
+And 首次握手采用保存的选择，传输策略不变，切回兼容的方式后恢复原先的编码偏好
+
+# 场景 6：自动优先 WebRTC，手动仅使用指定方式
+ID: SC-STREAM-STRATEGY-TRANSPORT-FAILURE
+Profile: draft
+Gate: required
+Given 使用支持两种方式的被控端，保持控制连接可用，分别记录画面帧、协商消息和实际显示
+When 分别让 WebRTC 在首次协商时超时和显示画面后中断，再测试手动 WebSocket 断线重连
+Then 自动优先尝试 WebRTC，失败时 WebSocket 画面持续更新，偏好仍为自动
+And 手动 WebRTC 从首帧到失败期间没有 WebSocket 画面包，失败可见，重试仍为 WebRTC，只有用户明确选择自动才恢复自动
+And 手动 WebSocket 在首次连接、切换策略和重连时均无 WebRTC 协商，WebSocket 画面恢复后可操作
+And 锁屏或显示调整的正常暂停不触发跨方式回退，恢复后仍遵守手动选择

@@ -3,6 +3,7 @@ import { InputChannels } from "./input-channel";
 import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
+  backend?: string;
   send: Send;
   translate: (text: string) => string;
   frame(video: HTMLVideoElement | VideoFrame, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
@@ -78,7 +79,7 @@ export class DesktopPeer {
     if (this.closed) return;
     await this.pc.setLocalDescription(offer);
     if (!this.closed && !this.hooks.send({type:"rtc_offer",id:this.id,sdp:this.pc.localDescription?.sdp,
-      video_codec:this.preference})) this.fail();
+      video_codec:this.preference,backend:this.hooks.backend})) this.fail();
   }
   private reader?: ReadableStreamDefaultReader<VideoFrame>;
   private pending?: VideoFrame;
@@ -260,7 +261,7 @@ export class DesktopPeer {
   }
   private fail() {
     // A rejected HEVC answer can fail before ICE connects. Retry AVC once
-    // while the socket keeps rendering, without changing the saved choice.
+    // on WebRTC without changing the saved choice.
     if (!this.closed) this.hooks.failed(this.preference !== "h264" && this.codec === "H.265");
   }
   close(flush = true) {

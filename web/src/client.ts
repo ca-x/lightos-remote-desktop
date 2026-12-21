@@ -5,7 +5,7 @@ import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
+import { readVideoTransport, saveVideoTransport, videoTransport, preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
@@ -156,7 +156,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function beginVideo() {
     cancelOpeningVideo();
-    if (videoPreference === "jpeg" || (!remoteWindows && !/^Win/.test(navigator.platform))) {
+    if (transportPreference === "webrtc" || videoPreference === "jpeg" || (!remoteWindows && !/^Win/.test(navigator.platform))) {
       requestPreferredVideo(true);
       return;
     }
@@ -183,13 +183,27 @@ export function createClient(options: ClientOptions = {}) {
     old?.close(ready && !desktopPaused && !switchingDesktop && !destroyed && rtcAvailable);
     if (resume) void useSocketAudio(audioContext!, generation);
   }
+
+  function failRtcOnly() {
+    options.dismissMobilePanel?.();
+    disconnect();
+    connectionFailure = "WebRTC video is unavailable. Retry or change the video transport in settings.";
+    message(connectionFailure);
+  }
+
   function offerPeer(avcOnly = false) {
-    if (openingVideo !== null || !rtcAvailable || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null || videoPreference === "jpeg" ||
-        typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) return;
+    if (openingVideo !== null || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null ||
+        transportPreference === "websocket" || videoPreference === "jpeg") return;
+    if (!rtcAvailable || typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) {
+      if (transportPreference === "webrtc") failRtcOnly();
+      return;
+    }
     releasePeer(true);
     try {
       const current: DesktopPeer = new DesktopPeer({
         send, translate,
+        // No preceding socket video request sets the encoder in RTC-only mode.
+        backend: transportPreference === "webrtc" && backendSelection ? backendPreference : undefined,
         frame(video, codec, backend, width, height, embedded) {
           if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
           const videoWidth = "displayWidth" in video ? video.displayWidth : video.videoWidth;
@@ -212,9 +226,12 @@ export function createClient(options: ClientOptions = {}) {
         },
         failed(retryAVC) {
           if (current !== peer) return;
-          rtcFailure = retryAVC ? "H.265 解码或连接失败，重试 H.264" : "WebRTC 不可用，回退 WebSocket";
           releasePeer(true);
-          if (retryAVC && !desktopPaused) offerPeer(true);
+          if (retryAVC && !desktopPaused) {
+            rtcFailure = "H.265 解码或连接失败，重试 H.264";
+            offerPeer(true);
+          } else if (transportPreference === "webrtc") failRtcOnly();
+          else rtcFailure = "WebRTC 不可用，回退 WebSocket";
         },
         audioFailed() {
           if (current !== peer || !audioContext || !current.hasAudio) return;
@@ -223,7 +240,9 @@ export function createClient(options: ClientOptions = {}) {
         }
       },++rtcSequence,avcOnly ? "h264" : videoPreference,audioAvailable,inputChannels && lockScreenEpoch === null);
       peer = current;
-    } catch { /* The existing socket stream remains available. */ }
+    } catch {
+      if (transportPreference === "webrtc") failRtcOnly();
+    }
   }
 
   let audioPlayback: { bufferMs: number; underruns: number; dropped: number } | null = null;
@@ -261,7 +280,15 @@ export function createClient(options: ClientOptions = {}) {
   let decodeAttempt = { key:"", failures:0, until:0, reason:"" };
   function resetDecodeAttempt(){decodeAttempt={key:"",failures:0,until:0,reason:""};}
   element("encoder-backend").value = backendPreference;
-  let videoPreference = readPreference(videoCodecKey, videoCodecs, "auto");
+  let transportPreference = readVideoTransport();
+  element("video-transport").value = transportPreference;
+  let savedCodec = readPreference(videoCodecKey, videoCodecs, "auto");
+  function compatibleCodec() {
+    // Preserve a conflicting codec preference for when the transport changes back.
+    return (transportPreference === "webrtc" && savedCodec === "jpeg") ||
+      (transportPreference === "websocket" && savedCodec === "h265") ? "auto" : savedCodec;
+  }
+  let videoPreference = compatibleCodec();
   let strategyPreference = readStreamStrategy();
   let strategyV2 = false;
   let serverVideoCodecs: string[] = [];
@@ -472,15 +499,21 @@ export function createClient(options: ClientOptions = {}) {
     if (ready && mode === desktopMode && output === selectedOutput && nextStandby === standby) return;
     pendingSelection = {source: powerChange === undefined ? mode : undefined, standby: nextStandby};
     standby = nextStandby;
+    reopenDesktop(mode, output);
+  }
+
+  function reopenDesktop(mode?: "virtual" | "physical", output: string | null = null) {
     const canRelease = ready && controlRelease && socket?.readyState === WebSocket.OPEN;
     const releasePending = socket !== null && releasingSocket === socket;
     release();
     stopAudio();
     if (connectionFailure) wanted = true;
     connectionFailure = "";
-    desktopMode = mode;
-    desktopConfirmed = true;
-    selectedOutput = mode === "physical" ? output : null;
+    if (mode) {
+      desktopMode = mode;
+      desktopConfirmed = true;
+      selectedOutput = mode === "physical" ? output : null;
+    }
     uploads.reset();
     switchingDesktop = socket !== null;
     cancelTimer(retryTimer);
@@ -492,7 +525,7 @@ export function createClient(options: ClientOptions = {}) {
     resetSession();
     discardPicture();
     // Select before connect() so a virtual primary can use initial_viewport.
-    selectWindowSource(mode);
+    if (mode) selectWindowSource(mode);
     updateDisplayMode();
     desktopStatus(`${wanted ? "正在连接" : "已选择"}${desktopLabel()}，${wanted ? "尚未确认" : "尚未连接"}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
     setText("state", wanted ? "Connecting" : "Disconnected");
@@ -1027,7 +1060,7 @@ export function createClient(options: ClientOptions = {}) {
     // A managed host can report ready, then never send its first picture.
     // Retry media once on the authorized socket. Let slow decoders and
     // first-time permission flows keep their own deadlines.
-    const silent = managedID && awaitingPicture && openingMedia !== "received" && !firstFit;
+    const silent = managedID && awaitingPicture && openingMedia !== "received" && !firstFit && transportPreference !== "webrtc";
     if (!document.hidden && socket && (now - lastServerActivity >= 30_000 ||
         (awaitingPicture && elapsedReady >= (silent ? 8_000 : 45_000)))) {
       connectionFailure = "Connection stopped responding; reconnecting.";
@@ -1172,7 +1205,7 @@ export function createClient(options: ClientOptions = {}) {
     const next: SessionView = {
       mode: followsWindow() ? "fit" : windowMode,
       fullscreen: isDesktopFullscreen(),
-      strategy: strategyPreference, width: sourceWidth, height: sourceHeight,
+      strategy: strategyPreference, transport: transportPreference, width: sourceWidth, height: sourceHeight,
       macCursor: remoteMac && lockScreenEpoch === null ? macCursor : undefined,
       keyboardCaptured, remoteInput, version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
     };
@@ -1460,7 +1493,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!wanted || destroyed || socket || retryTimer !== null) return;
     if (navigator.onLine === false) { setText("state", "Waiting for network"); return; }
     setText("state", "Connecting");
-    const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby);
+    const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby, transportPreference);
     // Only a previously identified native host can use a virtual primary.
     // Leave the first connection, physical output and manual layouts alone.
     if (desktopConfirmed && desktopMode === "virtual" && (remoteMac || remoteWindows) &&
@@ -1522,6 +1555,7 @@ export function createClient(options: ClientOptions = {}) {
         receiveJSON(event.data);
       } else if (ready && !desktopPaused && event.data instanceof ArrayBuffer && event.data.byteLength > 1) {
         const kind = new Uint8Array(event.data, 0, 1)[0];
+        if (transportPreference === "webrtc" && kind !== 2) return;
         if (peer?.playing && (kind === 1 || kind === 3)) return;
         if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
           openingMedia = "received";
@@ -1681,6 +1715,7 @@ export function createClient(options: ClientOptions = {}) {
       peer?.receive(value);
       return;
     }
+    if (transportPreference === "webrtc" && (value.type === "frame_id" || value.type === "video_config")) return;
     if (value.type === "output_removed" && desktopMode === "physical" && !switchingDesktop) {
       peer?.input?.stop(false);
       preview.invalidate(false);
@@ -1819,7 +1854,7 @@ export function createClient(options: ClientOptions = {}) {
       strategyV2 = value.stream_strategies_v2 === true;
       sequencedFrames = value.frame_ids === true;
       videoWindow = sequencedFrames && Number.isInteger(value.video_flow_window) ? Math.max(3, Math.min(12, value.video_flow_window)) : 3;
-      losslessAvailable = value.lossless_updates === true && frameAcknowledgements && sequencedFrames;
+      losslessAvailable = transportPreference !== "webrtc" && value.lossless_updates === true && frameAcknowledgements && sequencedFrames;
       serverVideoCodecs = Array.isArray(value.video_codecs) ? value.video_codecs.filter((codec: unknown) => typeof codec === "string") : [];
       backendSelection = value.backend_selection === true;
       updateEncoderCapabilities(value.codec_capabilities);
@@ -1845,8 +1880,10 @@ export function createClient(options: ClientOptions = {}) {
       // encoder's native dimensions even when the visible stream fits easily.
       updateDisplayMode();
       inputChannels = value.data_channel === true;
-      rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
+      rtcAvailable = value.rtc === true && transportPreference !== "websocket" &&
+        (transportPreference === "webrtc" || !new URLSearchParams(location.search).has("no_rtc"));
       beginVideo();
+      if (!ready) return;
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
       if (sequencedFrames && frameAcknowledgements && typeof value.cursor_session === "string" && /^[0-9a-f]{32}$/.test(value.cursor_session)) {
         cursorSession = value.cursor_session;
@@ -1879,7 +1916,7 @@ export function createClient(options: ClientOptions = {}) {
       serverVideoCodecs = Array.isArray(value.video_codecs) ? value.video_codecs.filter((codec: unknown) => typeof codec === "string") : [];
       // A background probe may enable H.264 after ready. Honor the saved codec
       // and backend choices through the normal negotiation path.
-      if (ready && (backendChanged || !hadH264) && serverVideoCodecs.includes("h264") && videoPreference !== "jpeg") requestPreferredVideo();
+      if (ready && transportPreference !== "webrtc" && (backendChanged || !hadH264) && serverVideoCodecs.includes("h264") && videoPreference !== "jpeg") requestPreferredVideo();
     } else if (value.type === "viewport" && nativeViewport && viewportTimeout !== null && value.id === viewportRequest) {
       finishViewport();
       if (typeof value.error === "string" || !validDimensions(value.width, value.height)) {
@@ -2204,6 +2241,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function requestVideo(codec: string, rejected?: string, failure?: string) {
+    if (transportPreference === "webrtc") return;
     releasePeer(true);
     closeVideo();
     activeBackend = null;
@@ -2218,6 +2256,10 @@ export function createClient(options: ClientOptions = {}) {
 
   function requestPreferredVideo(initial = false) {
     cancelOpeningVideo();
+    if (transportPreference === "webrtc") {
+      if (!initial || !peer) offerPeer(videoPreference === "h264");
+      return;
+    }
     // A virtual desktop starts with JPEG. Let it deliver the resized image
     // instead of switching streams twice while the old size is still queued.
     if (firstFit && !nativeViewport) return;
@@ -2235,9 +2277,23 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
+  // Reconnect only this desktop. Other open sessions keep their current
+  // transport until the viewer is opened again.
+  listen(element("video-transport"), "change", () => {
+    const choice = videoTransport(element("video-transport").value);
+    if (choice === transportPreference) return;
+    transportPreference = choice;
+    saveVideoTransport(choice);
+    videoPreference = compatibleCodec();
+    element("video-codec").value = videoPreference;
+    publishSessionView();
+    if (wanted && socket && !switchingDesktop) reopenDesktop();
+  });
   listen(element("video-codec"), "change", () => {
-    videoPreference = videoCodecs.includes(element("video-codec").value as typeof videoPreference) ? element("video-codec").value as typeof videoPreference : "auto";
-    savePreference(videoCodecKey, videoPreference);
+    savedCodec = videoCodecs.find(codec => codec === element("video-codec").value) ?? "auto";
+    savePreference(videoCodecKey, savedCodec);
+    videoPreference = compatibleCodec();
+    element("video-codec").value = videoPreference;
     if (ready) { closeVideo(); requestPreferredVideo(); }
   });
   listen(element("encoder-backend"), "change", () => {
@@ -2278,6 +2334,7 @@ export function createClient(options: ClientOptions = {}) {
   });
 
   function fallbackVideo(reason = "H264 decoding failed", invalidConfig = false) {
+    if (transportPreference === "webrtc") return;
     closeVideo();
     if (document.hidden) { waitingForBackend = true; return; }
     if (backendSelection && activeBackend && decodeAttempt.failures < (invalidConfig ? 1 : 3)) {

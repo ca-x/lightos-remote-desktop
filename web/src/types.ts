@@ -1,4 +1,4 @@
-import type { ScreenControlMode, StreamStrategy, TouchPreferences } from "./preferences";
+import type { ScreenControlMode, StreamStrategy, TouchPreferences, VideoTransport } from "./preferences";
 
 export interface DesktopChoice {
   standby_supported?: boolean;
@@ -49,6 +49,7 @@ export interface SessionView {
   mode: "fit" | "original" | "actual" | "manual";
   fullscreen: boolean;
   strategy: StreamStrategy;
+  transport: VideoTransport;
   width: number;
   height: number;
   keyboardCaptured: boolean;
@@ -90,6 +91,7 @@ export interface Elements {
   width: HTMLInputElement;
   height: HTMLInputElement;
   "restore-display": HTMLButtonElement;
+  "video-transport": HTMLSelectElement;
   "video-codec": HTMLSelectElement;
   "stream-strategy": HTMLSelectElement;
   "shortcut-ctrl": HTMLInputElement;

@@ -32,6 +32,23 @@ export const themeKey = "lightos-desktop-theme";
 export const languages = ["system", "zh", "en"] as const;
 export const themes = ["system", "light", "dark"] as const;
 
+const videoTransportKey = "lightos-desktop-video-transport";
+export const videoTransports = ["auto", "webrtc", "websocket"] as const;
+export type VideoTransport = typeof videoTransports[number];
+
+export function videoTransport(value: unknown): VideoTransport {
+  return videoTransports.find(option => option === value) ?? "auto";
+}
+
+export function readVideoTransport(): VideoTransport {
+  try { return videoTransport(localStorage.getItem(videoTransportKey)); }
+  catch { return "auto"; }
+}
+
+export function saveVideoTransport(choice: VideoTransport) {
+  useLocalPreferences(videoTransportKey, choice);
+}
+
 export const videoCodecKey = "lightos-desktop-video-codec";
 export const streamStrategyKey = "lightos-desktop-stream-strategy";
 export const videoCodecs = ["auto", "h265", "h264", "jpeg"] as const;
@@ -159,9 +176,11 @@ export function desktopPreferences() {
   } as const;
 }
 
-export function openingDesktopURL(source?: string, standby = false) {
+export function openingDesktopURL(source?: string, standby = false, transport = readVideoTransport()) {
   const url = new URL("./ws", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  // Apply this to the speculative opening socket as well as every reconnect.
+  if (transport !== "auto") url.searchParams.set("video_transport", transport);
   if (standby) {
     url.searchParams.set("desktop", "virtual");
     url.searchParams.set("standby", "true");
