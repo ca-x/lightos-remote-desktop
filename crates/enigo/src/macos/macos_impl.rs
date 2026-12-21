@@ -1234,11 +1234,10 @@ impl Drop for Enigo {
             debug!("released all held keys");
         }
 
-        // DO NOT REMOVE THE SLEEP
-        // This sleep is needed because all events that have not been
-        // processed until this point would just get ignored when the
-        // struct is dropped
-        self.update_wait_time();
-        thread::sleep(self.last_event.1.saturating_sub(Duration::from_millis(20)));
+        // Keep a grace period for the final key/button releases. The estimate
+        // adds 20 ms per post, so a continuous pointer stream can otherwise
+        // leave this thread asleep long past the host's shutdown deadline.
+        let remaining = self.last_event.1.saturating_sub(self.last_event.0.elapsed());
+        thread::sleep(remaining.min(Duration::from_millis(250)));
     }
 }

@@ -172,6 +172,11 @@ pub trait DesktopBackend: Send + Sync {
             .is_ok()
             && completed.recv_timeout(Duration::from_secs(1)).is_ok()
     }
+    /// Final release for a per-controller backend that will not be reused.
+    /// Unlike a paste barrier, it may discard input that has not run yet.
+    fn finish_input(&self) -> bool {
+        self.release_input()
+    }
     /// A quiet desktop can be healthy even when admission requires new pixels.
     fn capture_healthy(&self, max_age: Duration) -> bool {
         self.frame_is_fresh(max_age)

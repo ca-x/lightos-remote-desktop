@@ -788,7 +788,11 @@ impl ControllerLease {
 impl Drop for ControllerLease {
     fn drop(&mut self) {
         self.state.audio_hub.stop();
-        let released = self.state.backend.release_input();
+        let released = if self.state.transient_backend {
+            self.state.backend.finish_input()
+        } else {
+            self.state.backend.release_input()
+        };
         if !released {
             self.state.input_failed.store(true, Ordering::Release);
             tracing::error!(
@@ -2036,11 +2040,15 @@ async fn stream_connection(
         tokio::select! { requested = receive => requested, _ = transmit => false };
     cursor_scope.cancel();
     audio.take();
-    let _ = timeout(
-        Duration::from_secs(1),
-        state.backend.input().send(InputCommand::Release),
-    )
-    .await;
+    // A transient native backend gets its final release directly from the
+    // lease. Do not wait for space in the obsolete input queue first.
+    if cfg!(target_os = "linux") || !state.transient_backend {
+        let _ = timeout(
+            Duration::from_secs(1),
+            state.backend.input().send(InputCommand::Release),
+        )
+        .await;
+    }
     Some(release_requested)
 }
 

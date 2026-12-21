@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 use std::{
     collections::BTreeSet,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -306,6 +306,7 @@ struct Shared {
     output: Mutex<DisplayOutput>,
     publish_gate: Mutex<()>,
     viewport: Arc<Mailbox>,
+    final_release: OnceLock<std::sync::mpsc::SyncSender<()>>,
     input_released: AtomicBool,
     last_display_check: Mutex<Option<Instant>>,
     awaiting_change: Mutex<Option<Instant>>,
@@ -395,6 +396,7 @@ impl NativeBackend {
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
+            final_release: OnceLock::new(),
             input_released: AtomicBool::new(false),
             last_display_check: Mutex::new(None),
             awaiting_change: Mutex::new(None),
@@ -570,6 +572,28 @@ impl DesktopBackend for NativeBackend {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.shared.input_released.load(Ordering::Acquire)
+    }
+    fn finish_input(&self) -> bool {
+        // The normal FIFO may be full or contain seconds of obsolete events.
+        // Only the input worker can acknowledge releasing the held keys.
+        if self.shared.input_released.load(Ordering::Acquire) {
+            return true;
+        }
+        let (done, ack) = std::sync::mpsc::sync_channel(1);
+        if self.shared.final_release.set(done).is_err() {
+            return false;
+        }
+        if ack.recv_timeout(Duration::from_secs(1)).is_ok()
+            || self.shared.input_released.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        tracing::warn!(
+            stopped = self.is_stopped(),
+            pending = self.input.max_capacity() - self.input.capacity(),
+            "native final input release timed out"
+        );
+        false
     }
     fn stop(&self) {
         self.shared.stop();
@@ -1353,11 +1377,18 @@ fn run_input(
                 }
             }
             input_epoch = active.then_some(epoch);
-            if !active {
+            let final_release = shared.final_release.get();
+            if !active && final_release.is_none() {
                 std::thread::park_timeout(Duration::from_millis(10));
                 continue;
             }
-            let command = match input.poll_recv(&mut context) {
+            let next = match final_release {
+                Some(done) => {
+                    std::task::Poll::Ready(Some(InputCommand::ReleaseSync { done: done.clone() }))
+                }
+                None => input.poll_recv(&mut context),
+            };
+            let command = match next {
                 std::task::Poll::Ready(Some(command)) => command,
                 std::task::Poll::Ready(None) => break,
                 std::task::Poll::Pending => {
@@ -1380,6 +1411,11 @@ fn run_input(
                     || platform.session_surface(key)? != surface
                 {
                     let _ = done.send(());
+                } else if final_release.is_some() {
+                    bail!("lock-screen input release failed");
+                }
+                if final_release.is_some() {
+                    break;
                 }
                 continue;
             }
@@ -1404,6 +1440,7 @@ fn run_input(
                 .clone();
             let authorized = || {
                 keep_running(shared, cancelled)
+                    && shared.final_release.get().is_none()
                     && shared.epoch.load(Ordering::Acquire) == epoch
                     && shared.displayed_surface() == surface
                     && guard.as_ref().is_none_or(|g| {
@@ -1845,6 +1882,7 @@ mod tests {
             output: Mutex::new(output),
             publish_gate: Mutex::new(()),
             viewport: Arc::default(),
+            final_release: OnceLock::new(),
             input_released: AtomicBool::new(false),
             last_display_check: Mutex::new(None),
             awaiting_change: Mutex::new(None),
