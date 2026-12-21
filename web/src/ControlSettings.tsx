@@ -76,6 +76,7 @@ type DockSettingsProps = {
   editShortcuts:()=>void;
   syncFailed:boolean;
   inputPickers: ReactNode;
+  strategy: ReactNode;
   display: ReactNode;
   preferences: ReactNode;
   about: ReactNode;
@@ -85,10 +86,10 @@ type DockSettingsProps = {
   invoke: (name:string)=>void;
 };
 
-export function DockSettings({meterVisible,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
+export function DockSettings({meterVisible,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,strategy,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
   const { t } = useTranslation();
   return <>
-    <section className="settings-section dock-choices">{mode}{inputPickers}
+    <section className="settings-section dock-choices">{strategy}{mode}{inputPickers}
       <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutSettings")}<ChevronRight size={16}/></button>
       {syncFailed && <p role="status">{t("syncRetry")}</p>}
     </section>

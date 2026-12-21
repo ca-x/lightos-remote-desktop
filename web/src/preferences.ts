@@ -35,7 +35,31 @@ export const themes = ["system", "light", "dark"] as const;
 export const videoCodecKey = "lightos-desktop-video-codec";
 export const streamStrategyKey = "lightos-desktop-stream-strategy";
 export const videoCodecs = ["auto", "h265", "h264", "jpeg"] as const;
-export const streamStrategies = ["auto", "low_latency", "smooth", "quality_first"] as const;
+export const streamStrategies = ["auto", "quality_first", "refresh_first", "data_saver"] as const;
+export type StreamStrategy = typeof streamStrategies[number];
+
+export function streamStrategy(value: unknown): StreamStrategy {
+  if (value === "smooth") return "refresh_first";
+  return streamStrategies.includes(value as StreamStrategy) ? value as StreamStrategy : "auto";
+}
+
+// A phone on cellular and a desktop on LAN can use the same account. Keep
+// this choice local, including while a slow gateway preference load completes.
+let localStrategy: StreamStrategy | undefined;
+export function saveStreamStrategy(value: StreamStrategy) {
+  localStrategy = value;
+  useLocalPreferences(streamStrategyKey, value);
+}
+
+export function readStreamStrategy(): StreamStrategy {
+  if (localStrategy !== undefined) return localStrategy;
+  try {
+    const stored = localStorage.getItem(streamStrategyKey);
+    const choice = streamStrategy(stored);
+    if (stored != null && stored !== choice) saveStreamStrategy(choice);
+    return choice;
+  } catch { return "auto"; }
+}
 
 export const encoderBackendKey = "lightos-desktop-encoder-backend";
 export const encoderBackends = ["auto", "vaapi", "nvenc", "qsv", "amf", "videotoolbox"] as const;
@@ -98,6 +122,15 @@ function accept(values: Record<string,unknown> | null, notify: boolean) {
   if (!values) return;
   for (const [name, value] of Object.entries(values)) {
     const key = prefix + name;
+    if (key === streamStrategyKey) {
+      // Import a legacy account choice once on devices without a local value.
+      if (localStrategy !== undefined) continue;
+      try { if (localStorage.getItem(key) != null) continue; } catch { continue; }
+      const choice = streamStrategy(value);
+      saveStreamStrategy(choice);
+      if (notify) window.dispatchEvent(new StorageEvent("storage", {key, newValue:choice}));
+      continue;
+    }
     const next = typeof value === "string" ? value : JSON.stringify(value);
     if (pending.has(key) || current.get(key) === next) continue;
     current.set(key,next);

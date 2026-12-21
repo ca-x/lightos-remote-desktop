@@ -71,9 +71,17 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
             .filter(|c| c["hardware"] == false)
             .all(|c| c["available"] == true)
     );
-    for (index, strategy) in ["auto", "low_latency", "smooth", "quality_first"]
-        .into_iter()
-        .enumerate()
+    assert_eq!(ready["stream_strategies_v2"], true);
+    for (index, strategy) in [
+        "auto",
+        "low_latency",
+        "smooth",
+        "refresh_first",
+        "data_saver",
+        "quality_first",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let before = video_packets;
         socket
@@ -98,6 +106,15 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
         };
         let pong: Value = serde_json::from_str(&pong).unwrap();
         assert_eq!(pong["video_metrics"]["strategy"], strategy);
+        if strategy == "data_saver" {
+            assert!(pong["video_metrics"]["fps_limit"].as_u64().unwrap() <= 12);
+            assert!(
+                pong["video_metrics"]["qos"]["target"]["fps"]
+                    .as_u64()
+                    .unwrap()
+                    <= 12
+            );
+        }
         if video_packets == before {
             receive_until!(
                 |m: &Message| matches!(m,Message::Binary(bytes) if matches!(bytes.first(),Some(1 | 3)))
@@ -154,6 +171,7 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
             .unwrap()
             > 0
     );
+    let mut active = String::new();
     for backend in ["software", "nvenc", "vaapi", "amf", "videotoolbox"] {
         socket
             .send(Message::Text(
@@ -174,8 +192,10 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
             config["backend"].is_string(),
             "actual encoder must be observable: {config}"
         );
+        active = config["backend"].as_str().unwrap().to_owned();
         if backend == "software" {
-            assert_eq!(config["backend"], "openh264");
+            // An old software preference still uses verified hardware first.
+            assert_eq!(active, actual["video_metrics"]["encoder_backend"]);
         }
         let packet = receive_until!(
             |m: &Message| matches!(m,Message::Binary(bytes) if bytes.first()==Some(&3))
@@ -185,16 +205,33 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
         };
         assert_eq!(packet[1], 1, "backend changes must start with IDR");
     }
-    // The active software profile is explicitly rejected. The exhausted
-    // connection must move to JPEG rather than retrying OpenH264 forever.
-    socket.send(Message::Text(json!({"type":"video","codec":"h264","backend":"software","rejected_backend":"openh264"}).to_string().into())).await.unwrap();
-    let fallback = receive_until!(
-        |m: &Message| matches!(m,Message::Text(text) if serde_json::from_str::<Value>(text).unwrap()["codec"]=="jpeg")
-    );
-    let Message::Text(fallback) = fallback else {
-        unreachable!()
+    // Reject the profile actually negotiated on this host. Hardware can
+    // change more than once before the final OpenH264 -> JPEG fallback.
+    let mut rejected = std::collections::HashSet::new();
+    let fallback = loop {
+        assert!(rejected.insert(active.clone()), "retried rejected {active}");
+        socket
+            .send(Message::Text(
+                json!({"type":"video","codec":"h264","backend":"auto","rejected_backend":active})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let next = receive_until!(
+            |m: &Message| matches!(m,Message::Text(text) if serde_json::from_str::<Value>(text).unwrap()["type"]=="video_config")
+        );
+        let Message::Text(next) = next else {
+            unreachable!()
+        };
+        let next: Value = serde_json::from_str(&next).unwrap();
+        if next["codec"] == "jpeg" {
+            assert_eq!(active, "openh264");
+            break next;
+        }
+        assert!(next["codec"].as_str().unwrap().starts_with("avc1."));
+        active = next["backend"].as_str().unwrap().to_owned();
     };
-    let fallback: Value = serde_json::from_str(&fallback).unwrap();
     assert_eq!(fallback["backend"], "turbojpeg");
     assert!(fallback["fallback_reason"].is_string());
     socket
@@ -215,7 +252,7 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
     assert_eq!(frame.width(), ready["width"].as_u64().unwrap() as u32);
     assert_eq!(frame.height(), ready["height"].as_u64().unwrap() as u32);
     eprintln!(
-        "real H.264 configuration {config:?}; JPEG decoded; Auto/LowLatency/Smooth metrics confirmed"
+        "real H.264 configuration {config:?}; JPEG decoded; current and legacy scheduling metrics confirmed"
     );
     socket.close(None).await.unwrap();
 }

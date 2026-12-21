@@ -2130,16 +2130,16 @@ test("manual JPEG and scheduling preferences persist and are sent on reconnect",
   const app = harness("/", storage);
   app.nodes["video-codec"].value = "jpeg";
   app.nodes["video-codec"].fire("change");
-  app.nodes["stream-strategy"].value = "low_latency";
+  app.nodes["stream-strategy"].value = "data_saver";
   app.nodes["stream-strategy"].fire("change");
   assert.equal(storage.get("lightos-desktop-video-codec"),"jpeg");
-  assert.equal(storage.get("lightos-desktop-stream-strategy"),"low_latency");
+  assert.equal(storage.get("lightos-desktop-stream-strategy"),"data_saver");
   const next = harness("/", storage);
   const socket = next.sockets.at(-1);
   socket.open();
-  socket.json({type:"ready",width:1280,height:720,frame_ack:true,frame_ids:true,video_codecs:["h264","jpeg"]});
+  socket.json({type:"ready",width:1280,height:720,frame_ack:true,frame_ids:true,stream_strategies_v2:true,video_codecs:["h264","jpeg"]});
   assert.ok(socket.sent.some(packet => packet.type === "video" && packet.codec === "jpeg"));
-  assert.ok(socket.sent.some(packet => packet.type === "video_flow" && packet.strategy === "low_latency"));
+  assert.ok(socket.sent.some(packet => packet.type === "video_flow" && packet.strategy === "data_saver"));
 });
 
 test("manual unsupported H264 reports JPEG fallback while preserving the preference", () => {
@@ -2155,7 +2155,6 @@ test("manual unsupported H264 reports JPEG fallback while preserving the prefere
 });
 
  test("quality-first preference has a real option and survives reconnect", () => {
-  assert.match(html,/option value="quality_first"/);
   const storage=new Map();const app=harness("/",storage);
   app.nodes["stream-strategy"].value="quality_first";app.nodes["stream-strategy"].fire("change");
   assert.equal(storage.get("lightos-desktop-stream-strategy"),"quality_first");

@@ -17,7 +17,11 @@ import { Select } from "./Select";
 import { ScrollArea, Scrollbars, ScrollTextarea } from "./ScrollArea";
 import type { ClientOptions, ControlState, SessionView, ToolbarDirection, ToolbarEdge } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+import { streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, resolveTheme, savePreference, screenControlKey, screenControlModes, themeKey, themes, type LanguagePreference, type ScreenControlMode, type ThemePreference } from "./preferences";
+
+const strategyLabels = {
+  auto: "automatic", quality_first: "qualityFirst", refresh_first: "refreshFirst", data_saver: "dataSaver",
+} as const satisfies Record<StreamStrategy, string>;
 
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
@@ -185,6 +189,7 @@ function Workspace({opening}: AppProps) {
   // dialog shells with the toolbar and retain them for subsequent transitions.
   const utilityFields = useSettingsSection(false);
   const displayFields = useSettingsSection(showDeck);
+  const strategyField = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
   const lifecycle = useRef<ReturnType<typeof createClient> | null>(null);
@@ -431,7 +436,7 @@ function Workspace({opening}: AppProps) {
       {showDeck && <DockSettings meterVisible={settingsVisible} controls={controls} view={view} status={status} mode={modePicker}
         inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
-        display={displayFields.dock} preferences={preferences.dock} about={about.dock}
+        strategy={strategyField.dock} display={displayFields.dock} preferences={preferences.dock} about={about.dock}
         setRemoteInput={mobile ? undefined : enabled => lifecycle.current?.setRemoteInput(enabled)}
         utility={showUtility} choose={choose} invoke={invoke}/>}
     </ControlDock>
@@ -473,7 +478,7 @@ function Workspace({opening}: AppProps) {
               <Menubar.Separator className="session-menu-separator" />
               <Menubar.Label className="session-menu-label">{t("streamStrategy")}</Menubar.Label>
               <Menubar.RadioGroup value={view.strategy} onValueChange={(value) => choose("stream-strategy", value)}>
-                <Choice value="auto">{t("automatic")}</Choice><Choice value="low_latency">{t("lowLatency")}</Choice><Choice value="smooth">{t("smooth")}</Choice><Choice value="quality_first">{t("qualityFirst")}</Choice>
+                {streamStrategies.map(value => <Choice key={value} value={value}>{t(strategyLabels[value])}</Choice>)}
               </Menubar.RadioGroup>
               {controls.choices.length > 0 && <><Menubar.Separator className="session-menu-separator" /><Submenu label={t("source")} disabled={controls.switchingDesktop}>
                 <Menubar.RadioGroup value={controls.desktopMode} onValueChange={(value) => choose("desktop-source", value)}>
@@ -594,6 +599,12 @@ function Workspace({opening}: AppProps) {
         </DialogPanel>
       </div>
     </Dialog> : <div hidden>{displayFields.dialog}{preferences.dialog}{about.dialog}</div>}
+    {strategyField.render(<div className="preference-field">
+      <label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</label>
+      <Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto">
+        {streamStrategies.map(value => <option key={value} value={value}>{t(strategyLabels[value])}</option>)}
+      </Select>
+    </div>)}
     {displayFields.render(<>
         {controls.toggleStandby && <section className="settings-section">
           <Switch label={t("displayStandby")} checked={!!controls.standby}
@@ -627,7 +638,7 @@ function Workspace({opening}: AppProps) {
           </div>
           <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={settingsVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
           <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
-          <div className="preference-field"><label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</label><Select active={settingsVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="low_latency">{t("lowLatency")}</option><option value="smooth">{t("smooth")}</option><option value="quality_first">{t("qualityFirst")}</option></Select></div>
+          {strategyField.dialog}
           {!showDeck && <p>{t("streamHelp")}</p>}
         </section>
     </>)}

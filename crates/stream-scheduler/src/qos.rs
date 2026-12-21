@@ -21,6 +21,7 @@ pub struct RateTarget {
 
 #[derive(Clone)]
 pub(crate) struct AdaptiveRate {
+    configured_fps: u32,
     cap: u32,
     strategy: SchedulingStrategy,
     scalable: bool,
@@ -43,13 +44,19 @@ pub(crate) struct AdaptiveRate {
 }
 
 impl AdaptiveRate {
-    pub(crate) fn new(cap: u32, strategy: SchedulingStrategy) -> Self {
+    pub(crate) fn new(configured_fps: u32, strategy: SchedulingStrategy) -> Self {
+        let cap = strategy.fps_limit(configured_fps);
+        let initial_fps = match strategy {
+            SchedulingStrategy::RefreshFirst => cap,
+            _ => cap.min(15),
+        };
         Self {
+            configured_fps,
             cap,
             strategy,
             scalable: false,
             target: RateTarget {
-                fps: cap.min(15),
+                fps: initial_fps,
                 quality_percent: 100,
             },
             baseline: None,
@@ -64,7 +71,7 @@ impl AdaptiveRate {
             bad: 0,
             good: 0,
             startup: true,
-            sustained_fps: cap.min(15),
+            sustained_fps: initial_fps,
             restored_at: None,
             reason: "startup",
         }
@@ -77,7 +84,7 @@ impl AdaptiveRate {
     }
     pub(crate) fn reset(&mut self, strategy: SchedulingStrategy) {
         let scalable = self.scalable;
-        *self = Self::new(self.cap, strategy);
+        *self = Self::new(self.configured_fps, strategy);
         self.scalable = scalable;
     }
     pub(crate) fn target(&self) -> RateTarget {
@@ -97,7 +104,7 @@ impl AdaptiveRate {
     fn threshold(&self) -> Duration {
         Duration::from_millis(match self.strategy {
             SchedulingStrategy::LowLatency => 100,
-            SchedulingStrategy::Smooth => 220,
+            SchedulingStrategy::Smooth | SchedulingStrategy::RefreshFirst => 220,
             _ => 150,
         })
     }
@@ -196,6 +203,13 @@ impl AdaptiveRate {
                 self.last_quality_cut = Some(now);
                 self.bad = 0;
                 self.changed(now, "encoder_budget");
+                return;
+            }
+            // Prefer lowering the per-picture budget before reducing cadence.
+            if self.strategy == SchedulingStrategy::RefreshFirst
+                && self.quality_scalable()
+                && self.target.quality_percent > floor
+            {
                 return;
             }
             if self.bad >= 3 {

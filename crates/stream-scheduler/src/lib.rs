@@ -43,9 +43,31 @@ impl LatencySamples {
 pub enum SchedulingStrategy {
     #[default]
     Auto,
+    // Kept on the wire for viewers embedded in older installations.
     LowLatency,
     Smooth,
     QualityFirst,
+    RefreshFirst,
+    DataSaver,
+}
+
+impl SchedulingStrategy {
+    pub fn fps_limit(self, cap: u32) -> u32 {
+        if self == Self::DataSaver {
+            cap.min(12)
+        } else {
+            cap
+        }
+    }
+
+    pub fn bitrate(self, base: u32) -> u32 {
+        match self {
+            Self::QualityFirst => base.saturating_mul(2).min(80_000_000),
+            Self::DataSaver => base / 3,
+            Self::RefreshFirst => base * 3 / 4,
+            _ => base,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -148,7 +170,7 @@ impl FrameScheduler {
                 quality_percent: 100,
             }
         };
-        target.fps = target.fps.min(self.viewer_hz);
+        target.fps = self.strategy.fps_limit(target.fps.min(self.viewer_hz));
         target
     }
     pub fn refresh_requested(&self) -> bool {
@@ -252,12 +274,20 @@ impl FrameScheduler {
                     .unwrap_or(elapsed)
                     .as_nanos()
                     .div_ceil(interval.as_nanos()) as usize;
-                let reserve = usize::from(self.strategy != SchedulingStrategy::LowLatency);
+                // A single delayed paint can starve a fast sender when the
+                // measured floor is under one frame. Allow one extra frame
+                // only for viewers opting into a bounded predictive window.
+                let reserve = match self.strategy {
+                    SchedulingStrategy::LowLatency | SchedulingStrategy::DataSaver => 0,
+                    SchedulingStrategy::RefreshFirst => 2,
+                    _ => 1,
+                };
                 (flight + reserve).clamp(1, limit)
             } else {
                 match (self.sequenced, self.strategy) {
                     (false, _) | (_, SchedulingStrategy::LowLatency) => 1,
-                    (true, SchedulingStrategy::Smooth) => 3,
+                    (true, SchedulingStrategy::Smooth | SchedulingStrategy::RefreshFirst) => 3,
+                    (true, SchedulingStrategy::DataSaver) => 1,
                     (true, SchedulingStrategy::Auto | SchedulingStrategy::QualityFirst) => elapsed
                         .as_nanos()
                         .div_ceil(self.frame_interval.as_nanos())

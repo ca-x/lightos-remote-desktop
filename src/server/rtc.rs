@@ -132,6 +132,13 @@ impl Link {
     pub fn repair_pending(&self) -> bool {
         self.refresh && self.last_repair.is_some()
     }
+    pub fn strategy_changed(&mut self) {
+        self.deadline = Instant::now();
+        self.cadence = 0.;
+        self.recent_bits = None;
+        self.refresh = true;
+    }
+
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
     }
@@ -141,8 +148,9 @@ impl Link {
         height: u32,
         cap: u32,
         refinement: Option<(EncoderBackend, u32)>,
+        strategy: SchedulingStrategy,
     ) -> EncoderRate {
-        let base = media_codec::default_bitrate_for_fps(width, height, cap);
+        let base = strategy.bitrate(media_codec::default_bitrate_for_fps(width, height, cap));
         let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
         // Only scheduled refinements can spend the preceding idle
         // interval on detail. The hardware codec clock stays fixed.
@@ -167,7 +175,7 @@ impl Link {
         };
         EncoderRate {
             fps: cap,
-            bitrate_bps,
+            bitrate_bps: bitrate_bps.min(80_000_000),
         }
     }
     pub fn submit(
@@ -187,7 +195,9 @@ impl Link {
         // Keep the encoder clock stable. Only pace admission of raw frames.
         // The writable grant is still the authoritative RTP backpressure.
         let weight = match strategy {
-            SchedulingStrategy::QualityFirst => 0.045,
+            SchedulingStrategy::QualityFirst => 0.080,
+            SchedulingStrategy::RefreshFirst => 0.010,
+            SchedulingStrategy::DataSaver => 0.025,
             SchedulingStrategy::Smooth => 0.018,
             SchedulingStrategy::LowLatency => 0.027,
             SchedulingStrategy::Auto => scene.bits_per_pixel(),
@@ -198,8 +208,10 @@ impl Link {
         // Ease the pixel-based admission limit only on sustained motion.
         // Never raise the encoder budget or bypass the sender's writable grant.
         let mut bits = nominal;
-        if strategy == SchedulingStrategy::Auto
-            && matches!(scene, scene::Scene::Motion | scene::Scene::Scroll)
+        if matches!(
+            strategy,
+            SchedulingStrategy::Auto | SchedulingStrategy::RefreshFirst
+        ) && matches!(scene, scene::Scene::Motion | scene::Scene::Scroll)
             && !self.refresh
             && !data.is_empty()
             && at.saturating_duration_since(self.deadline) < Duration::from_millis(100)

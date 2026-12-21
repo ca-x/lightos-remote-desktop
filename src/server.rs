@@ -45,6 +45,7 @@ use crate::{
 };
 
 mod input_channel;
+mod policy;
 mod rtc;
 #[cfg(all(test, target_os = "linux"))]
 mod scaling_tests;
@@ -1249,6 +1250,7 @@ async fn stream_connection(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["stream_strategies_v2"] = json!(true);
     manifest["standby"] = state.standby.into();
     manifest["standby_supported"] = cfg!(any(windows, target_os = "macos")).into();
     #[cfg(windows)]
@@ -1302,6 +1304,8 @@ async fn stream_connection(
     let mut h264 = false;
     let mut video_request_id = None;
     let mut video_bounds = VideoBounds::default();
+    let mut refresh_scale = policy::RefreshScale::default();
+    let mut strategy = SchedulingStrategy::Auto;
     let mut scaler = None;
     let mut encoder: Option<Box<dyn VideoEncoder>> = None;
     #[cfg(windows)]
@@ -1397,6 +1401,26 @@ async fn stream_connection(
                 observed_epoch = current_epoch;
             }
             let live = rtc.as_ref().is_some_and(|link| link.live);
+            let requested = pacing.borrow().strategy();
+            if requested != strategy {
+                strategy = requested;
+                refresh_scale = policy::RefreshScale::default();
+                applied_rate = None;
+                applied_jpeg_quality = None;
+                refinements = 0;
+                refine_deadline = None;
+                recovery_pass = false;
+                if let Some(link) = rtc.as_mut().filter(|link| link.live) {
+                    link.strategy_changed();
+                }
+                if strategy == SchedulingStrategy::QualityFirst
+                    && encoder
+                        .as_mut()
+                        .is_some_and(|current| !current.request_keyframe())
+                {
+                    encoder.take();
+                }
+            }
             #[cfg(windows)]
             socket_timer.release_if_idle();
             let can_encode = if live {
@@ -1407,7 +1431,7 @@ async fn stream_connection(
             let hevc = live && rtc.as_ref().is_some_and(|link| link.hevc);
             // Do not attribute the opening JPEG's cost to the negotiated
             // encoder, or carry an old desktop's samples across an epoch.
-            let stream = (live, h264, hevc, selected_backend, current_epoch);
+            let stream = (live, h264, hevc, selected_backend, current_epoch, strategy);
             if metric_stream != Some(stream) {
                 metric_stream = Some(stream);
                 activity = scene::Activity::default();
@@ -1501,7 +1525,11 @@ async fn stream_connection(
                     let source_size = (frame.width, frame.height);
                     let bounds = {
                         let flow = pacing.borrow();
-                        if flow.sequenced() && flow.strategy() != SchedulingStrategy::QualityFirst { video_bounds.for_frame(source_size) } else { None }
+                        if flow.sequenced() {
+                            refresh_scale.bounds(strategy, source_size, video_bounds.for_frame(source_size),
+                                rtc.as_ref().filter(|link| link.live).map(|link| link.budget),
+                                flow.viewer_hz().min(state.config.fps))
+                        } else { None }
                     };
                     // A physical display may exceed the video worker's 4K
                     // limits. Fit the original frame once, including in quality
@@ -1532,7 +1560,13 @@ async fn stream_connection(
                         queue_samples.record(encode_started.saturating_duration_since(frame.published_at));
                         capture_age_samples.record(encode_started.saturating_duration_since(captured_at));
                         activity.update(&frame,moving);
-                        refinements = if h264 || live { activity.scene.refinements(moving) } else if moving && target.quality_percent < 100 { 1 } else { 0 };
+                        refinements = match strategy {
+                            SchedulingStrategy::DataSaver => 0,
+                            SchedulingStrategy::QualityFirst if h264 || live => 2,
+                            _ if h264 || live => activity.scene.refinements(moving),
+                            _ if moving && target.quality_percent < 100 => 1,
+                            _ => 0,
+                        };
                         refine_deadline = (refinements>0).then_some((encode_started+Duration::from_millis(95),95));
                     } else if refinement {
                         refinements -= 1;
@@ -1595,13 +1629,14 @@ async fn stream_connection(
                             }
                             let encoder = encoder.as_mut().ok_or_else(|| anyhow::anyhow!("encoder missing"))?;
                             let rate = if let Some(link) = rtc.as_ref().filter(|link|link.live) {
-                                link.rate(width, height, encoder_fps, selected_backend.zip(idle_ms))
+                                link.rate(width, height, encoder_fps, selected_backend.zip(idle_ms), strategy)
                             } else {
                                 // A slow ACK window reduces WebSocket quality even
                                 // after scrolling stops. Charge at most three reduced
                                 // frame slots or two normal ones to a scheduled pass.
                                 // Keep the ACK window and the live rate target intact.
                                 let mut rate = encoder_rate(width, height, encoder_fps, target);
+                                rate.bitrate_bps = strategy.bitrate(rate.bitrate_bps);
                                 if refinement && target.quality_percent < 100
                                     && selected_backend == Some(EncoderBackend::Nvenc)
                                 {
@@ -1645,13 +1680,13 @@ async fn stream_connection(
                                         discard_stale_frame!(frame_epoch);
                                     }
                                     if !encoded.data.is_empty() { counts.2=counts.2.saturating_add(1); }
-                                    let (limit, strategy) = { let flow = pacing.borrow(); (encoder_fps.min(flow.viewer_hz()), flow.strategy()) };
+                                    let limit = strategy.fps_limit(encoder_fps.min(pacing.borrow().viewer_hz()));
                                     let timing = rtc::FrameTiming { captured: captured_at, started: encode_started, refinement };
                                     // A late loss repair can replace both settled passes with a
                                     // low-budget IDR. A constrained final pass can also run out of
                                     // bits before the link recovers. Allow one last, paced update
                                     // per changed capture, never a timer that feeds itself.
-                                    let settle = !recovery_pass && refinements == 0 && !encoded.data.is_empty()
+                                    let settle = strategy != SchedulingStrategy::DataSaver && !recovery_pass && refinements == 0 && !encoded.data.is_empty()
                                         && selected_backend == Some(EncoderBackend::Nvenc) && encoder_fps >= 30
                                         && link.budget >= 400_000
                                         && ((refresh_requested && encoded.key && link.repair_pending())
@@ -1719,7 +1754,12 @@ async fn stream_connection(
                     let packet = match packet {
                         Some(packet) => packet,
                         None => {
-                            let quality = jpeg_quality(state.config.quality, if refinement {100} else {pacing.borrow().target().quality_percent});
+                            let quality = match strategy {
+                                SchedulingStrategy::QualityFirst => 95,
+                                SchedulingStrategy::DataSaver => jpeg_quality(state.config.quality.min(45), target.quality_percent),
+                                SchedulingStrategy::RefreshFirst => jpeg_quality(state.config.quality.min(65), target.quality_percent),
+                                _ => jpeg_quality(state.config.quality, if refinement {100} else {target.quality_percent}),
+                            };
                             applied_jpeg_quality = Some(quality);
                             applied_rate = None;
                             #[cfg(test)]
@@ -1904,8 +1944,11 @@ async fn stream_connection(
                                 let capture = frames.borrow().as_ref().map_or(0, |f| f.capture_sequence);
                                 let captured = capture.checked_sub(previous_capture).unwrap_or(capture);
                                 previous_capture = capture;
+                                let max_fps = if selected_backend == Some(EncoderBackend::OpenH264) {
+                                    state.config.fps.min(60)
+                                } else { state.config.fps };
                                 let message = Message::Text(json!({"type":"pong","id":id,"video_metrics":{
-                                    "scene":activity.scene.label(),"fps_limit":flow.viewer_hz().min(state.config.fps),
+                                    "scene":activity.scene.label(),"fps_limit":flow.strategy().fps_limit(flow.viewer_hz().min(max_fps)),
                                     "sample_ms":elapsed * 1000.0,
                                     "capture_fps":(elapsed >= 0.25 && capture > 0).then(|| captured as f64 / elapsed),
                                     "capture":capture_samples.summary(),"queue":queue_samples.summary(),

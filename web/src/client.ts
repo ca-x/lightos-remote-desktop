@@ -5,7 +5,7 @@ import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategies, type ScreenControlMode } from "./preferences";
+import { preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
@@ -243,6 +243,7 @@ export function createClient(options: ClientOptions = {}) {
   let sourceWidth = canvas.width;
   let sourceHeight = canvas.height;
   let lastVideoBounds: string | null = null;
+  let decoderLimited = false;
   let videoScaleTimer: Timer | null = null;
   const frameSourceSizes = new Map<number, { width: number; height: number }>();
   let videoRequestId = 0;
@@ -261,7 +262,8 @@ export function createClient(options: ClientOptions = {}) {
   function resetDecodeAttempt(){decodeAttempt={key:"",failures:0,until:0,reason:""};}
   element("encoder-backend").value = backendPreference;
   let videoPreference = readPreference(videoCodecKey, videoCodecs, "auto");
-  let strategyPreference = readPreference(streamStrategyKey, streamStrategies, "auto");
+  let strategyPreference = readStreamStrategy();
+  let strategyV2 = false;
   let serverVideoCodecs: string[] = [];
   element("video-codec").value = videoPreference;
   element("stream-strategy").value = strategyPreference;
@@ -1052,6 +1054,11 @@ export function createClient(options: ClientOptions = {}) {
     const rtt = latestRtt === null ? "--" : Math.round(latestRtt);
     const matches = displayedStream !== "" && sampledStream === displayedStream;
     const playingRTC = displayedStream.startsWith("webrtc/") && peer?.playing;
+    const reducePixels = !!(playingRTC && peer?.receiverStats.reducePixels);
+    if (decoderLimited !== reducePixels) {
+      decoderLimited = reducePixels;
+      scheduleVideoScale();
+    }
     const serverP95 = (stage: string) => {
       if (!matches) return "--";
       const value = pipelineMetrics[stage]?.p95_ms;
@@ -1338,6 +1345,7 @@ export function createClient(options: ClientOptions = {}) {
     cursor.reset(); frameCursorModes.clear(); frameSourceSizes.clear();
     videoScaling = false;
     lastVideoBounds = null;
+    decoderLimited = false;
     cancelTimer(videoScaleTimer); videoScaleTimer = null;
     clipboard.reset();
     uploads.reset();uploadAvailable=false;richClipboard=false;
@@ -1808,6 +1816,7 @@ export function createClient(options: ClientOptions = {}) {
         sampleMetrics();
       }
       frameAcknowledgements = value.frame_ack === true;
+      strategyV2 = value.stream_strategies_v2 === true;
       sequencedFrames = value.frame_ids === true;
       videoWindow = sequencedFrames && Number.isInteger(value.video_flow_window) ? Math.max(3, Math.min(12, value.video_flow_window)) : 3;
       losslessAvailable = value.lossless_updates === true && frameAcknowledgements && sequencedFrames;
@@ -2127,7 +2136,14 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function configureStreamStrategy() {
-    if (ready && frameAcknowledgements) send({ type: "video_flow", enabled: true, sequenced: sequencedFrames, strategy: strategyPreference, max_in_flight: videoWindow });
+    if (!ready || !frameAcknowledgements) return;
+    // Preserve the local choice when an older host only knows legacy values.
+    let strategy: string = strategyPreference;
+    if (!strategyV2) {
+      if (strategy === "refresh_first") strategy = "smooth";
+      if (strategy === "data_saver") strategy = "auto";
+    }
+    send({ type: "video_flow", enabled: true, sequenced: sequencedFrames, strategy, max_in_flight: videoWindow });
   }
 
   function configureVideoScale() {
@@ -2139,7 +2155,20 @@ export function createClient(options: ClientOptions = {}) {
     let width = bounds?.width ?? viewport.clientWidth;
     let height = bounds ? bounds.height - bounds.bar : viewport.clientHeight;
     if (pictureRotated) [width, height] = [height, width];
-    const maxSize = native ? null : encodingBounds(width, height, window.devicePixelRatio);
+    let maxSize = native ? null : encodingBounds(width, height, window.devicePixelRatio);
+    if (decoderLimited && !native && maxSize &&
+        (strategyPreference === "auto" || strategyPreference === "refresh_first")) {
+      const scale = strategyPreference === "refresh_first" ? 0.5 : 0.75;
+      maxSize = {
+        width: Math.max(1, Math.floor(Math.min(maxSize.width, sourceWidth) * scale)),
+        height: Math.max(1, Math.floor(Math.min(maxSize.height, sourceHeight) * scale)),
+      };
+    }
+    if (!strategyV2 && strategyPreference === "data_saver") {
+      // Legacy hosts can still reduce pixels via their existing scale contract.
+      const [w,h] = sourceWidth >= sourceHeight ? [960,540] : [540,960];
+      maxSize = {width: Math.min(w, maxSize?.width ?? w), height: Math.min(h, maxSize?.height ?? h)};
+    }
     const key = JSON.stringify(maxSize);
     if (key !== lastVideoBounds && send({ type: "video_scale", max_size: maxSize })) lastVideoBounds = key;
   }
@@ -2219,8 +2248,8 @@ export function createClient(options: ClientOptions = {}) {
     if (ready) { closeVideo(); requestPreferredVideo(); }
   });
   listen(element("stream-strategy"), "change", () => {
-    strategyPreference = streamStrategies.includes(element("stream-strategy").value as typeof strategyPreference) ? element("stream-strategy").value as typeof strategyPreference : "auto";
-    savePreference(streamStrategyKey, strategyPreference);
+    strategyPreference = streamStrategy(element("stream-strategy").value);
+    saveStreamStrategy(strategyPreference);
     configureStreamStrategy();
     configureVideoScale();
     publishSessionView();

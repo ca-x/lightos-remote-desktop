@@ -1,4 +1,4 @@
-import type { ScreenControlMode, TouchPreferences } from "./preferences";
+import type { ScreenControlMode, StreamStrategy, TouchPreferences } from "./preferences";
 
 export interface DesktopChoice {
   standby_supported?: boolean;
@@ -48,7 +48,7 @@ export type ToolbarDirection = "left" | "right";
 export interface SessionView {
   mode: "fit" | "original" | "actual" | "manual";
   fullscreen: boolean;
-  strategy: "auto" | "low_latency" | "smooth" | "quality_first";
+  strategy: StreamStrategy;
   width: number;
   height: number;
   keyboardCaptured: boolean;

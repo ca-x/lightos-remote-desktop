@@ -27,6 +27,8 @@ export class ReceiverStats {
   private running = false;
   private targets = new WeakMap<RTCRtpReceiver, number>();
   private overloaded = 0;
+  private stableSamples = 0;
+  reducePixels = false;
   private capability = "";
   private hint = "";
   private revision = 0;
@@ -34,7 +36,8 @@ export class ReceiverStats {
     this.revision++;
     this.last = this.lastAudio = undefined;
     this.capability = this.hint = this.details = "";
-    this.overloaded = this.bps = this.jitterMs = 0;
+    this.overloaded = this.stableSamples = this.bps = this.jitterMs = 0;
+    this.reducePixels = false;
   }
   details = "";
   private async inspect(pc: RTCPeerConnection, report: RTCStatsReport, video: Sample, fps: number) {
@@ -140,7 +143,16 @@ export class ReceiverStats {
           }
         }
         this.overloaded = pressured && dropped>1 && loss<0.01 && this.jitterMs<12 ? this.overloaded+1 : 0;
-        if (this.overloaded>=4) overload();
+        // Don't resize on a single decode spike or while recovering packet loss.
+        // Require sustained healthy playback before restoring the full viewport.
+        if (this.overloaded >= 4) {
+          this.reducePixels = true;
+          this.stableSamples = 0;
+          overload();
+        } else if (this.reducePixels) {
+          this.stableSamples = pressured ? 0 : this.stableSamples + 1;
+          if (this.stableSamples >= 15) this.reducePixels = false;
+        }
       } else this.overloaded=0;
     } catch { this.clearStream(); /* A stats failure must never stop the desktop. */ }
     finally { this.running=false; }
