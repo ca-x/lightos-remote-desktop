@@ -1413,13 +1413,10 @@ async fn stream_connection(
                 if let Some(link) = rtc.as_mut().filter(|link| link.live) {
                     link.strategy_changed();
                 }
-                if strategy == SchedulingStrategy::QualityFirst
-                    && encoder
-                        .as_mut()
-                        .is_some_and(|current| !current.request_keyframe())
-                {
-                    encoder.take();
-                }
+                // Keep the reference picture when only the bitrate changes.
+                // A resize opens a fresh encoder below. A strategy refresh on
+                // an idle desktop must also arm its bounded detail passes.
+                last_sample = None;
             }
             #[cfg(windows)]
             socket_timer.release_if_idle();
@@ -1562,7 +1559,7 @@ async fn stream_connection(
                         activity.update(&frame,moving);
                         refinements = match strategy {
                             SchedulingStrategy::DataSaver => 0,
-                            SchedulingStrategy::QualityFirst if h264 || live => 2,
+                            SchedulingStrategy::QualityFirst if h264 || live => 4,
                             _ if h264 || live => activity.scene.refinements(moving),
                             _ if moving && target.quality_percent < 100 => 1,
                             _ => 0,
