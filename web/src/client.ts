@@ -1,3 +1,4 @@
+import { createDesktopConnection } from "./desktop-connection";
 import { DesktopPeer } from "./rtc";
 import { desktopPreferences, openingDesktopURL, pendingDesktopPreferences, savePreferences } from "./preferences";
 import { createSessionPreview } from "./preview";
@@ -15,44 +16,13 @@ import { createCursorLayer } from "./cursor";
 import { createUploads } from "./uploads";
 import { createClipboard } from "./clipboard";
 import { captureResolution, sharedDesktopResolution, unscaledResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
-import { decodeDesktopTiles, parseDesktopUpdate } from "./desktop-updates";
+import { createFrameRenderer, validDimensions } from "./frame-renderer";
 import { androidDesktopWindow, defaultWindowMode, isAndroidPlatform, isMobilePlatform, trackpadClickFeedback } from "./platform";
-import audioWorkerUrl from "./audio-worker.js?url";
-import audioWorkletUrl from "./audio-worklet.js?url";
+import { createDesktopAudio } from "./desktop-audio";
+import { createKeyboardInput, KEY_CODES, physicalCode } from "./keyboard-input";
+import { createPointerInput } from "./pointer-input";
 
-export const KEY_CODES: Readonly<Record<string, number>> = Object.freeze({
-  Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6,
-  Digit6: 7, Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11, Minus: 12,
-  Equal: 13, Backspace: 14, Tab: 15, KeyQ: 16, KeyW: 17, KeyE: 18,
-  KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22, KeyI: 23, KeyO: 24,
-  KeyP: 25, BracketLeft: 26, BracketRight: 27, Enter: 28, ControlLeft: 29,
-  KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35,
-  KeyJ: 36, KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41,
-  ShiftLeft: 42, Backslash: 43, KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47,
-  KeyB: 48, KeyN: 49, KeyM: 50, Comma: 51, Period: 52, Slash: 53,
-  ShiftRight: 54, NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
-  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66,
-  F9: 67, F10: 68, NumLock: 69, ScrollLock: 70, Numpad7: 71, Numpad8: 72,
-  Numpad9: 73, NumpadSubtract: 74, Numpad4: 75, Numpad5: 76, Numpad6: 77,
-  NumpadAdd: 78, Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82,
-  NumpadDecimal: 83, IntlBackslash: 86, F11: 87, F12: 88, IntlRo: 89,
-  Convert: 92, KanaMode: 93, NonConvert: 94, NumpadEnter: 96,
-  ControlRight: 97, NumpadDivide: 98, PrintScreen: 99, AltRight: 100,
-  Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106,
-  End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111,
-  AudioVolumeMute: 113, AudioVolumeDown: 114, AudioVolumeUp: 115,
-  NumpadEqual: 117, Pause: 119, NumpadComma: 121, IntlYen: 124,
-  MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
-  F13: 183, F14: 184, F15: 185, F16: 186, F17: 187, F18: 188,
-  F19: 189, F20: 190, F21: 191, F22: 192, F23: 193, F24: 194,
-});
-
-const repeatableKeys = new Set([
-  ...Object.keys(KEY_CODES).filter(name => /^(Key[A-Z]|Digit\d|Numpad.+|Arrow.+)$/.test(name)),
-  "PageUp", "PageDown", "Home", "End", "Backspace", "Delete", "Space", "Enter", "Tab",
-  "Minus", "Equal", "BracketLeft", "BracketRight", "Semicolon", "Quote", "Backquote",
-  "Backslash", "Comma", "Period", "Slash", "IntlBackslash", "IntlRo", "IntlYen",
-].map(name => KEY_CODES[name]));
+export { KEY_CODES };
 
 export function createClient(options: ClientOptions = {}) {
   const element = <Name extends keyof Elements>(id: Name): Elements[Name] => {
@@ -80,42 +50,27 @@ export function createClient(options: ClientOptions = {}) {
   const textBox = element("text");
   const controls = ["apply-size", "send-text", "clipboard-get", "clipboard-set", "paste-local", "keyboard-capture", "send-shortcut"] as const;
   const listeners = new AbortController();
-  const keys = new Set<number>();
-  const deferredMeta = new Set<number>();
-  let localMeta = false;
+  const keyboard = createKeyboardInput({
+    send, release, active: () => !destroyed && !desktopPaused,
+    ownsWaylandFocus: () => nativeInput.ownsWaylandFocus(),
+    synthesizeRepeat: () => remoteMac || remoteWindows,
+  });
+  const { keys, deferredMeta, syncModifiers, pressKey, liftKey } = keyboard;
   let clipboardKeyEvent: number | null = null;
   const appleClipboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
-  const buttons = new Set<number>();
-  const sources = new Set<AudioBufferSourceNode>();
-  let socket: WebSocket | null = null;
-  let wanted = false;
-  let takeoverRequested = false;
   let ready = false;
   let desktopPaused = false;
   let lockScreenEpoch: number | null = null;
   let cursorSession: string | null = null;
   let cursorEmbedded = true;
-  let desktopInitializing = false;
   let authorizationPending = false;
   let destroyed = false;
   let generation = 0;
-  let retryTimer: Timer | null = null;
-  let connectionTimer: Timer | null = null;
-  let closeTimer: Timer | null = null;
-  let retries = 0;
   let waitingForFrame = true;
   let openingMedia: "pending" | "requested" | "received" = "pending";
   let retainedFrame = false;
   let retainedFrameTimer: Timer | null = null;
   let firstFit: { width: number; height: number; timer: Timer } | null = null;
-  let interruption = 0;
-  let failures = 0;
-  let retryAt = 0;
-  let relaunch: AbortController | null = null;
-  const managedID = document.querySelector?.('meta[name="lazycat-managed-desktop"]')
-    && location.pathname.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1];
-  let lastServerActivity = 0;
-  let connectedAt: number | null = null;
   // Local User Timing entries use the navigation clock. Keep a single
   // attempt, without connection identifiers, content or input data.
   const openingMarks = new Set<string>();
@@ -124,25 +79,21 @@ export function createClient(options: ClientOptions = {}) {
     openingMarks.add(stage);
     try { performance.mark("desktop." + stage, { startTime: at }); } catch { /* Optional diagnostics. */ }
   }
-  let connectionFailure = "";
+  const connection = createDesktopConnection({
+    opening: options.opening, url: desktopURL, ready: () => ready, destroyed: () => destroyed,
+    reset: resetSession, controls: updateControls, status: desktopStatus, message,
+    state: value => setText("state", value), label: desktopLabel, mark: markOpening,
+    discover: () => { if (!desktopChoices.length) void refreshDesktops(); },
+    json: receiveJSON, binary: receiveBinary, warmRetry, offline: expireInterruptedPicture,
+  });
   // A codec handover may finish while createImageBitmap is decoding the
   // opening JPEG. Authorization and lock transitions still invalidate it.
   let openingEpoch = 0;
-  let pendingFrame: { data: ArrayBuffer; generation: number; videoToken: number; openingEpoch: number; id: number | null } | null = null;
-  let decoding = false;
-  let audioAvailable = false;
-  let audioContext: AudioContext | null = null;
-  let releaseAudioSession: (() => void) | null = null;
-  let cancelAudioResume: (() => void) | null = null;
-  let audioEnabled = false;
-  let audioSession: number | null = null;
-  let audioSocket: WebSocket | null = null;
-  let audioConnectionTimer: Timer | null = null;
-  let audioWorker: Worker | null = null;
-  let audioNode: AudioWorkletNode | null = null;
-  let cancelAudioPreparation: (() => void) | null = null;
-  let opusAvailable = false;
-  let audioCodec = "pcm";
+  const audio = createDesktopAudio({
+    generation: () => generation, ready: () => ready, blocked: () => desktopPaused || lockScreenEpoch !== null,
+    peer: () => peer, send, message, updateControls, button: () => element("audio"), errorMessage,
+  });
+  const { stopAudio, toggleAudio, resumeAudioOnGesture } = audio;
   let peer: DesktopPeer | null = null;
   let rtcAvailable = false;
   let inputChannels = false;
@@ -165,7 +116,7 @@ export function createClient(options: ClientOptions = {}) {
     // already interacting, allow one reply before starting both codecs.
     const session = generation;
     const start = () => {
-      if (openingVideo !== pending || session !== generation || destroyed || switchingDesktop || !ready) return;
+      if (openingVideo !== pending || session !== generation || destroyed || connection.switching || !ready) return;
       // A paused surface must not initiate media. Resume on its own state event.
       if (!desktopPaused) requestPreferredVideo(true);
     };
@@ -179,20 +130,20 @@ export function createClient(options: ClientOptions = {}) {
   function releasePeer(restoreAudio = false) {
     const old = peer;
     peer = null;
-    const resume = restoreAudio && old?.hasAudio && audioContext && audioEnabled;
-    old?.close(ready && !desktopPaused && !switchingDesktop && !destroyed && rtcAvailable);
-    if (resume) void useSocketAudio(audioContext!, generation);
+    const resume = restoreAudio && old?.hasAudio;
+    old?.close(ready && !desktopPaused && !connection.switching && !destroyed && rtcAvailable);
+    if (resume) audio.fallback();
   }
 
   function failRtcOnly() {
     options.dismissMobilePanel?.();
     disconnect();
-    connectionFailure = "WebRTC video is unavailable. Retry or change the video transport in settings.";
-    message(connectionFailure);
+    connection.failure = "WebRTC video is unavailable. Retry or change the video transport in settings.";
+    message(connection.failure);
   }
 
   function offerPeer(avcOnly = false) {
-    if (openingVideo !== null || !ready || desktopPaused || switchingDesktop || viewportTimeout !== null ||
+    if (openingVideo !== null || !ready || desktopPaused || connection.switching || viewportTimeout !== null ||
         transportPreference === "websocket" || videoPreference === "jpeg") return;
     if (!rtcAvailable || typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) {
       if (transportPreference === "webrtc") failRtcOnly();
@@ -205,22 +156,20 @@ export function createClient(options: ClientOptions = {}) {
         // No preceding socket video request sets the encoder in RTC-only mode.
         backend: transportPreference === "webrtc" && backendSelection ? backendPreference : undefined,
         frame(video, codec, backend, width, height, embedded) {
-          if (current !== peer || !ready || desktopPaused || destroyed || switchingDesktop) return;
+          if (current !== peer || !ready || desktopPaused || destroyed || connection.switching) return;
           const videoWidth = "displayWidth" in video ? video.displayWidth : video.videoWidth;
           const videoHeight = "displayHeight" in video ? video.displayHeight : video.videoHeight;
           if (!validDimensions(videoWidth, videoHeight)) throw Error("Invalid RTC frame");
           if (!current.playing) {
             if(!avcOnly || codec==="H.265")rtcFailure="";
             closeVideo();
-            pendingFrame = null;
+            renderer.discardJpeg();
             pendingFrameId = null;
             activeBackend = backend;
             waitingForBackend = false;
           }
           if (validDimensions(width, height)) frameSourceSizes.set(0, {width, height});
-          resizeCanvas(videoWidth,videoHeight,0);
-          const drawStart = performance.now();
-          drawing?.drawImage(video,0,0,canvas.width,canvas.height);
+          const drawStart = renderer.draw(video, videoWidth, videoHeight, 0);
           cursor.present(embedded);
           recordFrame(codec, drawStart, undefined, true);
         },
@@ -234,25 +183,20 @@ export function createClient(options: ClientOptions = {}) {
           else rtcFailure = "WebRTC 不可用，回退 WebSocket";
         },
         audioFailed() {
-          if (current !== peer || !audioContext || !current.hasAudio) return;
+          if (current !== peer || !current.hasAudio) return;
           current.stopAudio();
-          void useSocketAudio(audioContext,generation);
+          audio.fallback();
         }
-      },++rtcSequence,avcOnly ? "h264" : videoPreference,audioAvailable,inputChannels && lockScreenEpoch === null);
+      },++rtcSequence,avcOnly ? "h264" : videoPreference,audio.available,inputChannels && lockScreenEpoch === null);
       peer = current;
     } catch {
       if (transportPreference === "webrtc") failRtcOnly();
     }
   }
 
-  let audioPlayback: { bufferMs: number; underruns: number; dropped: number } | null = null;
-  let pendingAudioPackets = 0;
-  let nextAudioTime = 0;
   let composing = false;
   let clipboardPending = false;
   let resumeWanted = false;
-  let moveFrame: number | null = null;
-  let pendingMove: Pick<PointerEvent, "clientX" | "clientY"> | null = null;
   let trackpadMoveFrame: number | null = null;
   let pendingTrackpadMove: { x: number; y: number } | null = null;
   let backendPreference = readPreference(encoderBackendKey, encoderBackends, "auto");
@@ -296,7 +240,6 @@ export function createClient(options: ClientOptions = {}) {
   element("stream-strategy").value = strategyPreference;
   let frameAcknowledgements = false;
   let losslessAvailable = false;
-  let losslessChain = Promise.resolve();
   // Only fit follows the window. Original and manual show the whole source
   // at its current aspect ratio without changing the host on window resize.
   let windowMode: SessionView["mode"] = defaultWindowMode();
@@ -367,9 +310,7 @@ export function createClient(options: ClientOptions = {}) {
   let pendingSurface: { width: number; height: number; timer: Timer } | null = null;
   const adjustingDisplay = () => viewportTimeout !== null || pendingSurface !== null;
   let resizeAvailable = true;
-  let switchingDesktop = false;
   let controlRelease = false;
-  let releasingSocket: WebSocket | null = null;
   let discoveryRequest = 0;
   let pendingChoices: number | null = null;
   let refreshingDesktops = false;
@@ -410,13 +351,13 @@ export function createClient(options: ClientOptions = {}) {
   let richClipboard=false,binaryClipboard=false;
   const uploads=createUploads({
     signal:listeners.signal, message,
-    token:()=>uploadAvailable && ready && !switchingDesktop && !desktopPaused && !destroyed && lockScreenEpoch===null ? clipboardSession : null,
+    token:()=>uploadAvailable && ready && !connection.switching && !desktopPaused && !destroyed && lockScreenEpoch===null ? clipboardSession : null,
     pressure:()=>{
       const rtt=latestRtt??0;
       const floor=rttSamples.length ? Math.min(...rttSamples) : 0;
       const jitter=peer?.receiverStats.jitterMs||0;
       const loss=peer?.receiverStats.loss||0;
-      const queued=socket?.bufferedAmount??0;
+      const queued=connection.socket?.bufferedAmount??0;
       if (loss>=.04 || queued>65536 || rtt>Math.max(140,floor+70) || jitter>40 || (pendingPing && performance.now()-pendingPing.started>300))return 2;
       if (loss>=.015 || queued>8192 || rtt>Math.max(60,floor+25) || jitter>16 || (pipelineMetrics.encode?.p95_ms??0)>28)return 1;
       return 0;
@@ -503,42 +444,29 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function reopenDesktop(mode?: "virtual" | "physical", output: string | null = null) {
-    const canRelease = ready && controlRelease && socket?.readyState === WebSocket.OPEN;
-    const releasePending = socket !== null && releasingSocket === socket;
+    const canRelease = ready && controlRelease && connection.socket?.readyState === WebSocket.OPEN;
     release();
     stopAudio();
-    if (connectionFailure) wanted = true;
-    connectionFailure = "";
-    if (mode) {
-      desktopMode = mode;
-      desktopConfirmed = true;
-      selectedOutput = mode === "physical" ? output : null;
-    }
-    uploads.reset();
-    switchingDesktop = socket !== null;
-    cancelTimer(retryTimer);
-    retryTimer = null;
-    cancelTimer(connectionTimer);
-    connectionTimer = null;
-    clearInterruption();
-    retainedFrame = false;
-    resetSession();
-    discardPicture();
-    // Select before connect() so a virtual primary can use initial_viewport.
-    if (mode) selectWindowSource(mode);
-    updateDisplayMode();
-    desktopStatus(`${wanted ? "正在连接" : "已选择"}${desktopLabel()}，${wanted ? "尚未确认" : "尚未连接"}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
-    setText("state", wanted ? "Connecting" : "Disconnected");
-    if (socket && canRelease) {
-      releasingSocket = socket;
-      waitForClose(socket);
-      socket.send(JSON.stringify({ type: "disconnect" }));
-    } else if (socket && !releasePending) closeSocket(socket, 1000, "Switch desktop");
-    else connect();
+    connection.switchDesktop(canRelease, () => {
+      if (mode) {
+        desktopMode = mode;
+        desktopConfirmed = true;
+        selectedOutput = mode === "physical" ? output : null;
+      }
+      uploads.reset();
+      retainedFrame = false;
+      resetSession();
+      discardPicture();
+      // Select before connect() so a virtual primary can use initial_viewport.
+      if (mode) selectWindowSource(mode);
+      updateDisplayMode();
+      desktopStatus(`${connection.wanted ? "正在连接" : "已选择"}${desktopLabel()}，${connection.wanted ? "尚未确认" : "尚未连接"}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
+      setText("state", connection.wanted ? "Connecting" : "Disconnected");
+    });
   }
 
   function toggleStandby() {
-    if (switchingDesktop || (!ready && !standby)) return;
+    if (connection.switching || (!ready && !standby)) return;
     // This is a temporary override. Turning it off restores the user's
     // original source, even when the temporary desktop has been reconnected.
     const restore = preferredSource ?? "physical";
@@ -833,17 +761,36 @@ export function createClient(options: ClientOptions = {}) {
   const decodeSamples: number[] = [];
   const refreshSamples: number[] = [];
   let refreshFrame: number | null = null;
-  let pendingSurfaceFrame: {
-    frame: VideoFrame;
-    id: number | null | undefined;
-    started?: number;
-    decoded: number;
-  } | null = null;
   let lastDraw = 0;
   let drawPending = false;
   let refreshedFrames = 0;
   let decodedFrames = 0;
   let displayedFormat = "";
+
+  const renderer = createFrameRenderer({
+    canvas, drawing, generation: () => generation, videoToken: () => videoToken, openingEpoch: () => openingEpoch,
+    opening: () => waitingForFrame && !peer?.playing, ready: () => ready,
+    visible: () => ready && connection.wanted && !desktopPaused && !connection.switching && !destroyed,
+    cursorFreeFrame, resizeCanvas, recordFrame, acknowledgeFrame, acknowledges: () => frameAcknowledgements,
+    message,
+    invalidUpdate() {
+      if (connection.socket) connection.close(connection.socket, 4001, "Invalid desktop update");
+      resetSession();
+    },
+    canDefer(id) {
+      const source = typeof id === "number" ? frameSourceSizes.get(id) : undefined;
+      return !waitingForFrame && !pendingSurface && !firstFit && displayedFormat.startsWith("H.264/") &&
+        (!source || (source.width === sourceWidth && source.height === sourceHeight));
+    },
+    backlogged: decoded => videoFrameIds.size > 0 || pendingVideo.length > 0 ||
+      (refreshFrame !== null && decoded - lastDraw < 1000 / (viewerHz ?? 60)),
+    skipped(started, decoded) {
+      decodedFrames++;
+      if (started !== undefined) recordDuration(decodeSamples, decoded - started);
+    },
+    refresh() { if (refreshFrame === null) refreshFrame = requestAnimationFrame(onRefresh); },
+  });
+  const { discardSurface, paintSurface, presentSocketVideo, receiveDesktopUpdate } = renderer;
 
   function resetDisplaySamples() {
     discardSurface();
@@ -868,7 +815,7 @@ export function createClient(options: ClientOptions = {}) {
   // Count only the newest draw per visible browser refresh opportunity.
   // rAF measures scheduling, not GPU completion or physical scan-out.
   function onRefresh() {
-    if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || switchingDesktop) {
+    if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || connection.switching) {
       discardSurface();
       drawPending = false;
       refreshFrame = null;
@@ -876,7 +823,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     // Keep the handle until the last draw so recordFrame cannot schedule a
     // second callback for this refresh. A stream change cancels the old one.
-    if (pendingSurfaceFrame) {
+    if (renderer.pending) {
       try { paintSurface(); }
       catch (error) { refreshFrame = null; fallbackVideo(errorMessage(error)); return; }
     }
@@ -939,7 +886,7 @@ export function createClient(options: ClientOptions = {}) {
       retainedFrameTimer = null;
       waitingForFrame = false;
       canvas.inert = false;
-      clearInterruption();
+      connection.recovery.clear();
       updateControls();
     }
     if (lockScreenEpoch === null) preview.frame();
@@ -1055,17 +1002,17 @@ export function createClient(options: ClientOptions = {}) {
     metricsTimer = null;
     if (!ready || destroyed) return;
     const now = performance.now();
-    const awaitingPicture = waitingForFrame && !desktopPaused && !authorizationPending && !switchingDesktop;
-    const elapsedReady = connectedAt === null ? 0 : now - connectedAt;
+    const awaitingPicture = waitingForFrame && !desktopPaused && !authorizationPending && !connection.switching;
+    const elapsedReady = connection.connectedAt === null ? 0 : now - connection.connectedAt;
     // A managed host can report ready, then never send its first picture.
     // Retry media once on the authorized socket. Let slow decoders and
     // first-time permission flows keep their own deadlines.
-    const silent = managedID && awaitingPicture && openingMedia !== "received" && !firstFit && transportPreference !== "webrtc";
-    if (!document.hidden && socket && (now - lastServerActivity >= 30_000 ||
+    const silent = connection.recovery.managedID && awaitingPicture && openingMedia !== "received" && !firstFit && transportPreference !== "webrtc";
+    if (!document.hidden && connection.socket && (now - connection.lastActivity >= 30_000 ||
         (awaitingPicture && elapsedReady >= (silent ? 8_000 : 45_000)))) {
-      connectionFailure = "Connection stopped responding; reconnecting.";
-      message(connectionFailure);
-      closeSocket(socket, 4000, "Liveness timeout");
+      connection.failure = "Connection stopped responding; reconnecting.";
+      message(connection.failure);
+      connection.close(connection.socket, 4000, "Liveness timeout");
       resetSession();
       return;
     }
@@ -1125,7 +1072,8 @@ export function createClient(options: ClientOptions = {}) {
       details.push(peer.metrics, peer.receiverStats.details, translate("Input transport")+" · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
     }
     if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
-    if (audioEnabled) details.push(`${translate("Audio")} ${audioCodec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
+    const audioPlayback = audio.playback;
+    if (audio.enabled) details.push(`${translate("Audio")} ${audio.codec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
     connectionDetails = (matches && pipelineMetrics.encode) || playingRTC ? "\n"+details.filter(Boolean).join("\n") : "";
     const description=element("video-details").textContent?.split("\n")[0];
     if (description) setText("video-details",description+connectionDetails);
@@ -1163,11 +1111,6 @@ export function createClient(options: ClientOptions = {}) {
     element("tools-toggle").setAttribute("aria-label", open ? "收起桌面工具栏" : "打开桌面工具栏");
     layoutTools();
     if (focus) (open ? toolHandle : canvas).focus({ preventScroll: true });
-  }
-
-  function validDimensions(width: number, height: number) {
-    return Number.isInteger(width) && Number.isInteger(height) && width >= 1 && height >= 1 &&
-      width <= 8192 && height <= 8192 && width * height <= 33554432;
   }
 
   function resizeCanvas(width: number, height: number, id?: number | null) {
@@ -1236,9 +1179,9 @@ export function createClient(options: ClientOptions = {}) {
     viewport.classList.toggle("physical-desktop", nativeViewport || desktopMode === "physical");
     mobile?.update();
     updateCanvasDensity();
-    const recovery = wanted && failures >= 4 && !authorizationPending
-      ? {showAfter: interruption + 8000, retryAt, retry: retryConnection} : undefined;
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted, waitingForFrame,
+    const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
+      ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
+    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
@@ -1246,8 +1189,8 @@ export function createClient(options: ClientOptions = {}) {
       switchAppShortcut: remoteMac && mobile?.isTouch()
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
-      retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audioAvailable && lockScreenEpoch === null, audioEnabled: audioEnabled && audioContext?.state === "running", resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
-      switchingDesktop, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
+      retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
+      switchingDesktop: connection.switching, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
     for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
@@ -1256,16 +1199,16 @@ export function createClient(options: ClientOptions = {}) {
     element("desktop-source").disabled = desktopChoices.length === 0;
     element("desktop-source").value = desktopMode;
     element("monitor-controls").hidden = desktopMode !== "physical" || desktopChoices.length === 0;
-    element("monitor-source").disabled = switchingDesktop || desktopOutputs.length === 0;
-    element("audio").disabled = !ready || desktopPaused || lockScreenEpoch !== null || !audioAvailable;
-    const audioLabel = audioContext && (!audioEnabled || audioContext.state === "running") ? "关闭声音" : "开启声音";
+    element("monitor-source").disabled = connection.switching || desktopOutputs.length === 0;
+    element("audio").disabled = !ready || desktopPaused || lockScreenEpoch !== null || !audio.available;
+    const audioLabel = audio.canStop ? "关闭声音" : "开启声音";
     for (const attribute of ["aria-label", "title", "data-tip"]) element("audio").setAttribute(attribute, translate(audioLabel));
-    element("audio").setAttribute("aria-pressed", String(audioEnabled && audioContext?.state === "running"));
-    for (const attribute of ["aria-label", "title", "data-tip"]) element("connection").setAttribute(attribute, translate(wanted ? "断开连接" : "重新连接"));
+    element("audio").setAttribute("aria-pressed", String(audio.playing));
+    for (const attribute of ["aria-label", "title", "data-tip"]) element("connection").setAttribute(attribute, translate(connection.wanted ? "断开连接" : "重新连接"));
   }
 
   function send(command: Record<string, unknown>) {
-    if (!ready || !socket || socket.readyState !== WebSocket.OPEN) return false;
+    if (!ready || !connection.socket || connection.socket.readyState !== WebSocket.OPEN) return false;
     // Keep the first frame visible while the host changes mode. Input in
     // the old coordinate space must never land on the new desktop, including
     // via SCTP, and must not be queued for replay. Releases still pass.
@@ -1273,21 +1216,21 @@ export function createClient(options: ClientOptions = {}) {
         ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
     if (openingVideo && ["button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) openingVideo.input = true;
-    if (socket.bufferedAmount > 262144) {
+    if (connection.socket.bufferedAmount > 262144) {
       message("Connection is too slow; reconnecting to release input safely.");
-      closeSocket(socket, 4001, "Input backpressure");
+      connection.close(connection.socket, 4001, "Input backpressure");
       resetSession();
       return false;
     }
     try {
-      if (peer?.playing && lockScreenEpoch === null && !switchingDesktop) {
+      if (peer?.playing && lockScreenEpoch === null && !connection.switching) {
         const handled = peer.input?.route(command);
         if (handled !== undefined) return handled;
       }
-      socket.send(JSON.stringify(command));
+      connection.socket.send(JSON.stringify(command));
       return true;
     } catch {
-      closeSocket(socket);
+      connection.close(connection.socket);
       resetSession();
       return false;
     }
@@ -1299,57 +1242,11 @@ export function createClient(options: ClientOptions = {}) {
     mobile?.endModifiedAction();
     lightBook?.reset();
     screenTrackpad?.reset();
-    if (moveFrame !== null) cancelAnimationFrame(moveFrame);
-    moveFrame = null;
-    pendingMove = null;
+    pointer.cancelMove();
     clearTrackpadMove();
     send({ type: "release" });
-    stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false;
-    buttons.clear();
-    const pointers = [...capturedPointers];
-    capturedPointers.clear();
-    for (const pointerId of pointers) {
-      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
-    }
-  }
-
-  function stopAudio(notify = true) {
-    peer?.stopAudio();
-    if (notify && audioEnabled && audioSession === null) send({ type: "audio", enabled: false });
-    cancelTimer(audioConnectionTimer);
-    audioConnectionTimer = null;
-    const previousSocket = audioSocket;
-    audioSocket = null;
-    if (previousSocket) previousSocket.close(1000, "Audio stopped");
-    audioEnabled = false;
-    cancelAudioResume?.();
-    cancelAudioPreparation?.();
-    cancelAudioPreparation = null;
-    audioWorker?.terminate();
-    audioWorker = null;
-    if (audioNode) {
-      audioNode.onprocessorerror = null;
-      audioNode.port.onmessage = null;
-      audioNode.port.close();
-      audioNode.disconnect();
-      audioNode = null;
-    }
-    audioPlayback = null;
-    pendingAudioPackets = 0;
-    audioCodec = "pcm";
-    for (const source of sources) {
-      source.onended = null;
-      try { source.stop(); } catch {}
-      source.disconnect();
-    }
-    sources.clear();
-    const previous = audioContext;
-    audioContext = null;
-    nextAudioTime = 0;
-    if (previous) { previous.onstatechange = null; previous.close().catch(() => {}); }
-    releaseAudioSession?.();
-    releaseAudioSession = null;
-    updateControls();
+    keyboard.reset();
+    pointer.reset();
   }
 
   function resetSession() {
@@ -1360,7 +1257,7 @@ export function createClient(options: ClientOptions = {}) {
     cancelFirstFit();
     // Bridge a brief transport retry once. Failed attempts must never
     // extend the visibility of a previously authorized desktop.
-    if (!retainedFrame || !wanted || socket || failures || switchingDesktop || lockScreenEpoch !== null ||
+    if (!retainedFrame || !connection.wanted || connection.socket || connection.recovery.failures || connection.switching || lockScreenEpoch !== null ||
         desktopPaused || authorizationPending || document.hidden || navigator.onLine === false) {
       discardPicture();
     }
@@ -1371,7 +1268,7 @@ export function createClient(options: ClientOptions = {}) {
     socketFallback = "";
     rtcAvailable = false;
     releasePeer();
-    desktopInitializing = false;
+    connection.initializing = false;
     authorizationPending = false;
     pictureZoom.reset();
     cursorSession = null;
@@ -1407,92 +1304,21 @@ export function createClient(options: ClientOptions = {}) {
     ready = false;
     controlRelease = false;
     generation += 1;
-    pendingFrame = null;
+    renderer.discardJpeg();
     clipboardPending = false;
-    audioAvailable = false;
-    audioSession = null;
     frameAcknowledgements = false;
     losslessAvailable = false;
     sequencedFrames = false;
     pendingFrameId = null;
     closeVideo();
-    stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false;
-    buttons.clear();
+    keyboard.reset();
+    pointer.reset();
     release();
-    stopAudio(false);
+    audio.reset();
     updateControls();
   }
 
-  function waitForClose(current: WebSocket) {
-    // A Close frame can be lost by a proxy. Desktop switches still require
-    // explicit control release. A failed transport may retry: the server's
-    // exclusive-controller gate rejects it until the old connection expires.
-    if (wanted && current === socket && closeTimer === null) {
-      closeTimer = setTimeout(() => {
-        closeTimer = null;
-        if (current !== socket) return;
-        cancelTimer(connectionTimer);
-        connectionTimer = null;
-        current.onopen = current.onmessage = current.onerror = current.onclose = null;
-        current.close(4000, "Control release timeout");
-        socket = null;
-        releasingSocket = null;
-        connectedAt = null;
-        const releaseTimedOut = switchingDesktop;
-        switchingDesktop = false;
-        if (releaseTimedOut) wanted = false;
-        connectionFailure = releaseTimedOut
-          ? "Previous connection did not close within 3 seconds. Reconnect or select another desktop."
-          : "Connection close timed out; retrying.";
-        resetSession();
-        setText("state", "Disconnected");
-        desktopStatus(connectionFailure);
-        message(connectionFailure);
-        if (!releaseTimedOut) scheduleRetry();
-      }, 3000);
-    }
-  }
-
-  function closeSocket(current: WebSocket, code = 1000, reason = "") {
-    waitForClose(current);
-    current.close(code, reason);
-  }
-
-  function completeRelease(current: WebSocket) {
-    if (current !== socket || current !== releasingSocket || !switchingDesktop) return;
-    cancelTimer(closeTimer);
-    closeTimer = null;
-    cancelTimer(connectionTimer);
-    connectionTimer = null;
-    current.onopen = current.onmessage = current.onerror = current.onclose = null;
-    releasingSocket = null;
-    socket = null;
-    switchingDesktop = false;
-    current.close(1000, "Switch desktop");
-    updateControls();
-    connect();
-  }
-
-  function armReadinessTimeout(current: WebSocket, delay: number) {
-    cancelTimer(connectionTimer);
-    connectionTimer = setTimeout(() => {
-      connectionTimer = null;
-      if (socket !== current || ready) return;
-      if (desktopInitializing && !interruption) wanted = false;
-      connectionFailure = desktopInitializing
-        ? "Desktop initialization timed out. Reconnect to try again."
-        : "Desktop readiness timed out; reconnecting.";
-      message(connectionFailure);
-      desktopStatus(`${desktopLabel()}连接超时，可切回虚拟桌面。`);
-      closeSocket(current, 4000, "Readiness timeout");
-      resetSession();
-    }, delay);
-  }
-
-  function connect() {
-    if (!wanted || destroyed || socket || retryTimer !== null) return;
-    if (navigator.onLine === false) { setText("state", "Waiting for network"); return; }
-    setText("state", "Connecting");
+  function desktopURL() {
     const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby, transportPreference);
     // Only a previously identified native host can use a virtual primary.
     // Leave the first connection, physical output and manual layouts alone.
@@ -1506,127 +1332,37 @@ export function createClient(options: ClientOptions = {}) {
       }
     }
     if (desktopMode === "physical" && selectedOutput) url.searchParams.set("output", selectedOutput);
-    const takingOver = takeoverRequested;
-    takeoverRequested = false; // A retry must never evict another window without fresh consent.
-    if (takingOver) url.searchParams.set("takeover", "true");
     if (desktopChoices.length) desktopStatus(`正在连接${desktopLabel()}，尚未确认${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
-    let current;
     for (const stage of openingMarks) performance.clearMarks?.("desktop." + stage);
     openingMarks.clear();
-    const opening = options.opening;
-    try {
-      if (opening?.socket && opening.socket.url === url.href && opening.socket.readyState === WebSocket.CONNECTING) {
-        current = opening.socket;
-        opening.socket = undefined;
-        markOpening("connect", opening.started);
-      } else {
-        markOpening("connect");
-        current = new WebSocket(url);
-      }
-    } catch (error) {
-      connectionFailure = `Could not connect: ${errorMessage(error)}`;
-      message(connectionFailure);
-      scheduleRetry();
-      return;
+    return url;
+  }
+
+  function receiveBinary(data: ArrayBuffer) {
+    if (!ready || desktopPaused) return;
+    const kind = new Uint8Array(data, 0, 1)[0];
+    if (transportPreference === "webrtc" && kind !== 2) return;
+    if (peer?.playing && (kind === 1 || kind === 3)) return;
+    if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
+      openingMedia = "received";
+      markOpening("socketVideo");
     }
-    socket = current;
-    armReadinessTimeout(current, takingOver ? 30000 : 15000);
-    current.binaryType = "arraybuffer";
-    current.onopen = () => {
-      if (current !== socket || !wanted || destroyed) { current.close(); return; }
-      markOpening("open");
-      setText("state", "Waiting for desktop");
-      message("Connected; waiting for server readiness.");
-    };
-    current.onmessage = (event) => {
-      if (current !== socket || !wanted || destroyed) return;
-      lastServerActivity = performance.now();
-      if (switchingDesktop) {
-        if (typeof event.data === "string") {
-          try {
-            const type = JSON.parse(event.data)?.type;
-            if (type === "released") completeRelease(current);
-            else if (type === "controller_busy" || type === "controller_replaced") receiveJSON(event.data);
-          } catch {}
-        }
-        return;
-      }
-      if (typeof event.data === "string") {
-        receiveJSON(event.data);
-      } else if (ready && !desktopPaused && event.data instanceof ArrayBuffer && event.data.byteLength > 1) {
-        const kind = new Uint8Array(event.data, 0, 1)[0];
-        if (transportPreference === "webrtc" && kind !== 2) return;
-        if (peer?.playing && (kind === 1 || kind === 3)) return;
-        if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
-          openingMedia = "received";
-          markOpening("socketVideo");
-        }
-        if (kind === 1 && event.data.byteLength <= 16777216) {
-          pendingFrame = { data: event.data.slice(1), generation, videoToken, openingEpoch, id: pendingFrameId };
-          pendingFrameId = null;
-          void decodeFrames();
-        } else if (kind === 2) {
-          if (audioSession === null) receiveAudio(event.data);
-        } else if (kind === 3 && event.data.byteLength <= 16777216) {
-          const id = pendingFrameId;
-          pendingFrameId = null;
-          receiveVideo(event.data, id);
-        } else if (kind === 4) {
-          const id = pendingFrameId; pendingFrameId = null;
-          receiveDesktopUpdate(event.data, id);
-        }
-      }
-    };
-    current.onerror = () => {
-      if (current !== socket || switchingDesktop || !wanted) return;
-      desktopStatus(`${desktopLabel()}连接失败，请检查会话是否可用，或切回虚拟桌面。`);
-      connectionFailure ||= "Connection failed. Check browser authentication, server availability, or another active controller.";
-      message(connectionFailure);
-      closeSocket(current);
-    };
-    current.onclose = (event) => {
-      if (current !== socket) return;
-      if (event.code === 4001 && wanted) receiveJSON('{"type":"controller_replaced"}');
-      cancelTimer(connectionTimer);
-      connectionTimer = null;
-      cancelTimer(closeTimer);
-      closeTimer = null;
-      socket = null;
-      releasingSocket = null;
-      if (connectedAt !== null && performance.now() - connectedAt >= 10_000) retries = 0;
-      connectedAt = null;
-      if (desktopInitializing && !ready && !switchingDesktop && !interruption) {
-        wanted = false;
-        connectionFailure ||= "Desktop initialization stopped. Reconnect to try again.";
-        message(connectionFailure);
-        desktopStatus(connectionFailure);
-      }
-      resetSession();
-      setText("state", "Disconnected");
-      if (switchingDesktop) {
-        switchingDesktop = false;
-        updateControls();
-        connect();
-      } else if (wanted) {
-        scheduleRetry();
-      } else if (!desktopChoices.length) {
-        // Connection teardown can cancel the first desktop discovery.
-        void refreshDesktops();
-      }
-    };
+    if (kind === 1 && data.byteLength <= 16777216) {
+      renderer.jpeg(data.slice(1), pendingFrameId);
+      pendingFrameId = null;
+    } else if (kind === 2) {
+      audio.receiveLegacy(data);
+    } else if (kind === 3 && data.byteLength <= 16777216) {
+      const id = pendingFrameId;
+      pendingFrameId = null;
+      receiveVideo(data, id);
+    } else if (kind === 4) {
+      const id = pendingFrameId; pendingFrameId = null;
+      receiveDesktopUpdate(data, id);
+    }
   }
 
-  function clearInterruption() {
-    relaunch?.abort();
-    relaunch = null;
-    retries = failures = interruption = retryAt = 0;
-  }
-
-  async function retryConnection() {
-    if (!wanted || destroyed || socket || relaunch) return;
-    cancelTimer(retryTimer);
-    retryTimer = null;
-    retryAt = 0;
+  function warmRetry(interruption: number) {
     // The first backoff is at most 600 ms. Bound the rest of the warm
     // reconnect, including a stalled handshake, from the original loss.
     if (retainedFrame && waitingForFrame && retainedFrameTimer === null) {
@@ -1634,75 +1370,15 @@ export function createClient(options: ClientOptions = {}) {
       if (remaining <= 0) discardPicture();
       else retainedFrameTimer = setTimeout(expireInterruptedPicture, Math.min(1500, remaining));
     }
-    updateControls();
-    // A managed host may have rebooted and registered its agent without
-    // starting the desktop service. Try the warm socket once before launch.
-    const startHost = !failures && document.querySelector?.('meta[name="lazycat-managed-desktop"]')?.getAttribute("content") === "launch";
-    if (managedID && (failures >= 2 || startHost) && navigator.onLine !== false) {
-      const request = new AbortController();
-      relaunch = request;
-      const deadline = setTimeout(() => request.abort(), 15000);
-      try {
-        const response = await fetch("/api/hosts/"+managedID+"/connect", {
-          method: "POST", headers: {"Content-Type":"application/json"}, body:"{}", signal:request.signal,
-        });
-        if (request !== relaunch) return;
-        if (response.redirected || response.status === 401 || response.status === 403) {
-          wanted = false;
-          message("Remote access is unavailable. Check your sign-in and device permissions.");
-          resetSession();
-          return;
-        }
-        if (!response.ok) { scheduleRetry(); return; }
-      } catch {
-        if (request === relaunch) scheduleRetry();
-        return;
-      } finally {
-        cancelTimer(deadline);
-        if (request === relaunch) relaunch = null;
-      }
-    }
-    connect();
-  }
-
-  function scheduleRetry() {
-    if (!wanted || destroyed || retryTimer !== null) return;
-    if (navigator.onLine === false) {
-      expireInterruptedPicture();
-      setText("state", "Waiting for network");
-      return;
-    }
-    interruption ||= Date.now();
-    failures++;
-    // During a short host restart a missed attempt must not add a full
-    // 30 seconds after the device is back online. Keep prolonged outages
-    // and standalone connections on the usual exponential backoff.
-    const cap = managedID && Date.now() - interruption < 120_000 ? 4000 : 30_000;
-    const base = Math.min(cap, 500 * 2 ** Math.min(retries++, 6));
-    const delay = Math.round(Math.min(cap, base * (0.8 + Math.random() * 0.4)));
-    setText("state", `Reconnecting in ${delay / 1000}s`);
-    retryAt = Date.now() + delay;
-    retryTimer = setTimeout(retryConnection, delay);
-    updateControls();
   }
 
   function disconnect() {
-    clearInterruption();
-    wanted = false;
-    takeoverRequested = false;
-    switchingDesktop = false;
-    releasingSocket = null;
-    connectionFailure = "";
-    cancelTimer(closeTimer);
-    closeTimer = null;
-    cancelTimer(retryTimer);
-    retryTimer = null;
-    cancelTimer(connectionTimer);
-    connectionTimer = null;
+    connection.stop();
+    connection.failure = "";
     release();
     stopAudio();
     resetSession();
-    if (socket) socket.close(1000, "Client disconnected");
+    if (connection.socket) connection.socket.close(1000, "Client disconnected");
     setText("state", "Disconnected");
     updateControls();
   }
@@ -1716,16 +1392,16 @@ export function createClient(options: ClientOptions = {}) {
       return;
     }
     if (transportPreference === "webrtc" && (value.type === "frame_id" || value.type === "video_config")) return;
-    if (value.type === "output_removed" && desktopMode === "physical" && !switchingDesktop) {
+    if (value.type === "output_removed" && desktopMode === "physical" && !connection.switching) {
       peer?.input?.stop(false);
       preview.invalidate(false);
       uploads.reset();
       disconnect();
       selectedOutput = null;
-      connectionFailure = "Monitor disconnected. Select an available display.";
+      connection.failure = "Monitor disconnected. Select an available display.";
       populateDesktops({desktops: desktopChoices, outputs: value.outputs});
-      message(connectionFailure);
-      desktopStatus(connectionFailure);
+      message(connection.failure);
+      desktopStatus(connection.failure);
       return;
     }
     if (clipboard.receive(value)) return;
@@ -1733,46 +1409,40 @@ export function createClient(options: ClientOptions = {}) {
       preview.invalidate(false);
       uploads.reset();
       const ownership = value.type === "controller_replaced" ? "replaced" : value.takeover_available === true ? "busy" : "unavailable";
-      wanted = false;
-      takeoverRequested = false;
-      cancelTimer(retryTimer); retryTimer = null;
-      cancelTimer(connectionTimer); connectionTimer = null;
-      cancelTimer(closeTimer); closeTimer = null;
-      switchingDesktop = false;
-      releasingSocket = null;
-      connectionFailure = ownership === "replaced"
+      connection.stop();
+      connection.failure = ownership === "replaced"
         ? "Remote desktop is connected in another window."
         : ownership === "busy" ? "Another window is using the remote desktop."
         : "Another controller is using the remote desktop. Disconnect it before reconnecting.";
       resetSession();
       setText("state", "Disconnected");
-      message(connectionFailure);
-      desktopStatus(connectionFailure);
+      message(connection.failure);
+      desktopStatus(connection.failure);
       options.onOwnership?.(ownership);
-      socket?.close(1000, "Controller unavailable");
-    } else if (value.type === "desktop_initializing" && !ready && socket) {
-      desktopInitializing = true;
+      connection.socket?.close(1000, "Controller unavailable");
+    } else if (value.type === "desktop_initializing" && !ready && connection.socket) {
+      connection.initializing = true;
       authorizationPending = value.requires_consent === true;
       // Never automatically reissue a system permission prompt.
       if (value.requires_consent !== false) {
         discardPicture();
-        clearInterruption();
+        connection.recovery.clear();
       }
       updateControls();
       // Portal consent and first-frame capture have a bounded server deadline.
       // A broken initialization must not automatically reopen consent.
-      armReadinessTimeout(socket, 60000);
+      connection.armReadinessTimeout(connection.socket, 60000);
     } else if (value.type === "ready") {
       // A proxy or an older host may have discarded a source request. Do not
       // display or control the physical screen under a virtual desktop label.
       if ((desktopMode === "virtual" && (pendingSelection?.source ?? preferredSource) === "virtual" && value.desktop !== "virtual") ||
           (standby && (value.standby !== true || value.desktop !== "virtual"))) {
-        wanted = false;
-        connectionFailure = standby ? "Monitor standby could not be verified." : "Virtual desktop was not activated.";
+        connection.wanted = false;
+        connection.failure = standby ? "Monitor standby could not be verified." : "Virtual desktop was not activated.";
         discardPicture();
-        message(connectionFailure);
-        desktopStatus(connectionFailure);
-        if (socket) closeSocket(socket);
+        message(connection.failure);
+        desktopStatus(connection.failure);
+        if (connection.socket) connection.close(connection.socket);
         void refreshDesktops();
         return;
       }
@@ -1804,7 +1474,7 @@ export function createClient(options: ClientOptions = {}) {
         reflectSize(width, height);
       }
       ready = true;
-      desktopInitializing = false;
+      connection.initializing = false;
       authorizationPending = false;
       desktopPaused = false;
       lockScreenEpoch = lockEpoch(value.lock_screen_epoch);
@@ -1821,7 +1491,7 @@ export function createClient(options: ClientOptions = {}) {
       resizeScales = Array.isArray(value.resize_scales) ? CAPTURE_SCALES.filter(scale => value.resize_scales.includes(scale)) : LEGACY_SCALES;
       lastAutoResolution = null;
       controlRelease = value.control_release === true;
-      connectionFailure = "";
+      connection.failure = "";
       if (typeof value.version === "string" && value.version.length <= 64 && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(value.version)) {
         setText("software-version", `v${value.version}`);
       }
@@ -1864,15 +1534,10 @@ export function createClient(options: ClientOptions = {}) {
       videoRequestId = 0;
       activeBackend = null; waitingForBackend = false; rejectedBackends.clear(); resetDecodeAttempt();
       configureStreamStrategy();
-      cancelTimer(connectionTimer);
-      connectionTimer = null;
-      connectedAt = performance.now();
-      audioAvailable = value.audio === true;
-      audioSession = Number.isSafeInteger(value.audio_session) && value.audio_session > 0 ? value.audio_session : null;
-      opusAvailable = Array.isArray(value.audio_codecs) && value.audio_codecs.includes("opus");
-      if (!audioAvailable) stopAudio(false);
+      connection.ready();
+      audio.configure(value);
       setText("state", "Connected");
-      message(audioAvailable ? `Desktop ready. Audio is ${audioEnabled ? "on" : "off until enabled"}.` : "Desktop ready. Server audio is unavailable.");
+      message(audio.available ? `Desktop ready. Audio is ${audio.enabled ? "on" : "off until enabled"}.` : "Desktop ready. Server audio is unavailable.");
       // Send the initial geometry before codec negotiation. A native resize
       // would otherwise tear down the first RTC connection immediately.
       if (nativeViewport || value.resize === true) applyAutoResize(true);
@@ -1952,14 +1617,13 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (wasPaused || lockChanged) {
         if (waitingForFrame) {
-          connectedAt = performance.now();
+          connection.connectedAt = performance.now();
           openingMedia = "pending";
         }
         if (nativeViewport && !desktopPaused) scheduleAutoResize();
       }
       if (typeof value.audio === "boolean") {
-        audioAvailable = value.audio;
-        if (!audioAvailable) stopAudio(false);
+        audio.setAvailable(value.audio);
       }
       if (desktopPaused || lockChanged) {
         openingEpoch++;
@@ -1979,10 +1643,11 @@ export function createClient(options: ClientOptions = {}) {
         cursor.reset(); frameCursorModes.clear(); frameSourceSizes.clear();
         clipboard.reset();
         closeVideo();
-        pendingFrame = null;
+        renderer.discardJpeg();
         pendingFrameId = null;
         drawing?.clearRect(0, 0, canvas.width, canvas.height);
-        stopRepeating(); keys.clear(); deferredMeta.clear(); localMeta=false; buttons.clear();
+        keyboard.reset();
+        pointer.reset();
       }
       if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
       else {
@@ -2040,115 +1705,14 @@ export function createClient(options: ClientOptions = {}) {
       options.onSecurityNotice?.(translate(notice));
     } else if (value.type === "error" && typeof value.message === "string") {
       if (!ready) {
-        connectionFailure = `Server: ${value.message.slice(0, 2048)}`;
+        connection.failure = `Server: ${value.message.slice(0, 2048)}`;
         if (value.retryable === false) {
-          wanted = false;
-          cancelTimer(connectionTimer); connectionTimer = null;
-          cancelTimer(retryTimer); retryTimer = null;
+          connection.stop();
           updateControls();
         }
       }
       message(`Server: ${value.message.slice(0, 2048)}`);
       desktopStatus(`${desktopLabel()}：${value.message.slice(0, 2048)}`);
-    }
-  }
-
-  async function decodeFrames() {
-    if (decoding) return;
-    decoding = true;
-    try {
-      while (pendingFrame) {
-        const frame = pendingFrame;
-        pendingFrame = null;
-        let bitmap;
-        const started = performance.now();
-        try {
-          bitmap = await createImageBitmap(new Blob([frame.data], { type: "image/jpeg" }));
-          const decoded = performance.now();
-          const opening = waitingForFrame && frame.openingEpoch === openingEpoch && !peer?.playing;
-          if (frame.generation === generation && (frame.videoToken === videoToken || opening) &&
-              ready && wanted && !desktopPaused && !switchingDesktop && !destroyed) {
-            if(!cursorFreeFrame(frame.id))continue;
-            if (!validDimensions(bitmap.width, bitmap.height)) {
-              message("Server supplied invalid JPEG dimensions.");
-              continue;
-            }
-            resizeCanvas(bitmap.width, bitmap.height, frame.id);
-            drawing?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            recordFrame("JPEG", decoded, frame.id, false, started);
-          }
-        } catch {
-          if (frame.generation === generation && ready) message("Could not decode a desktop JPEG frame.");
-        } finally {
-          if (bitmap) bitmap.close();
-          if (frame.generation === generation && frame.videoToken === videoToken && ready && frameAcknowledgements) acknowledgeFrame(frame.id);
-        }
-      }
-    } finally { decoding = false; }
-  }
-
-  function receiveDesktopUpdate(data: ArrayBuffer, id: number | null) {
-    const token = videoToken, session = generation;
-    const active = () => token === videoToken && session === generation && ready && !destroyed;
-    losslessChain = losslessChain.catch(() => {}).then(async () => {
-      if (!active()) return;
-      if(!cursorFreeFrame(id))return;
-      const started = performance.now();
-      const update = parseDesktopUpdate(data);
-      if (update.width !== canvas.width || update.height !== canvas.height) throw Error("Desktop update does not match the canvas");
-      const tiles = await decodeDesktopTiles(update.tiles);
-      const decoded = performance.now();
-      try {
-        if (!active()) return;
-        for (const tile of tiles) drawing?.drawImage(tile.image, tile.x, tile.y);
-        recordFrame("PNG", decoded, id, false, started);
-      } finally { for (const tile of tiles) tile.image.close(); }
-    }).catch(() => {
-      if (!active()) return;
-      message("Could not decode a lossless desktop update.");
-      if (socket) closeSocket(socket, 4001, "Invalid desktop update");
-      resetSession();
-    }).finally(() => { if (session === generation && ready) acknowledgeFrame(id); });
-  }
-
-  function discardSurface() {
-    pendingSurfaceFrame?.frame.close();
-    pendingSurfaceFrame = null;
-  }
-
-  function paintSurface() {
-    if (!pendingSurfaceFrame) return;
-    const { frame, id, started, decoded } = pendingSurfaceFrame;
-    pendingSurfaceFrame = null;
-    try {
-      const drawStart = performance.now();
-      resizeCanvas(frame.displayWidth, frame.displayHeight, id);
-      drawing?.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      recordFrame("H.264", drawStart, id, false, started, decoded);
-    } finally { frame.close(); }
-  }
-
-  function presentSocketVideo(frame: VideoFrame, id: number | null | undefined, started: number | undefined, decoded: number) {
-    // Preserve the first image, isolated input and geometry changes. If the
-    // decoder has a backlog, wait at most one refresh for a newer surface.
-    const source = typeof id === "number" ? frameSourceSizes.get(id) : undefined;
-    const changed = (source && (source.width !== sourceWidth || source.height !== sourceHeight)) ||
-      frame.displayWidth !== canvas.width || frame.displayHeight !== canvas.height;
-    const backlog = pendingSurfaceFrame || videoFrameIds.size || pendingVideo.length ||
-      (refreshFrame !== null && decoded - lastDraw < 1000 / (viewerHz ?? 60));
-    if (pendingSurfaceFrame) {
-      const old = pendingSurfaceFrame;
-      if (!document.hidden) {
-        decodedFrames++;
-        if (old.started !== undefined) recordDuration(decodeSamples, old.decoded - old.started);
-      }
-      discardSurface();
-    }
-    pendingSurfaceFrame = { frame, id, started, decoded };
-    if (!backlog || waitingForFrame || pendingSurface || firstFit || changed || !displayedFormat.startsWith("H.264/")) {
-      paintSurface();
-    } else if (refreshFrame === null) {
-      refreshFrame = requestAnimationFrame(onRefresh);
     }
   }
 
@@ -2287,7 +1851,7 @@ export function createClient(options: ClientOptions = {}) {
     videoPreference = compatibleCodec();
     element("video-codec").value = videoPreference;
     publishSessionView();
-    if (wanted && socket && !switchingDesktop) reopenDesktop();
+    if (connection.wanted && connection.socket && !connection.switching) reopenDesktop();
   });
   listen(element("video-codec"), "change", () => {
     savedCodec = videoCodecs.find(codec => codec === element("video-codec").value) ?? "auto";
@@ -2359,7 +1923,7 @@ export function createClient(options: ClientOptions = {}) {
   async function configureVideo(value: {codec: string; width: number; height: number; backend?: string; fallback_reason?: string; request_id?: number}) {
     if (videoRequestIds && value.request_id !== videoRequestId) return;
     closeVideo();
-    if (!waitingForFrame) pendingFrame = null;
+    if (!waitingForFrame) renderer.discardJpeg();
     waitingForBackend = false;
     activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
     socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";
@@ -2461,220 +2025,6 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  function receiveAudio(data: ArrayBuffer) {
-    if (!audioEnabled || !audioContext || audioContext.state !== "running" || document.hidden) return;
-    if (audioWorker) {
-      if (pendingAudioPackets >= 6) return;
-      pendingAudioPackets += 1;
-      audioWorker.postMessage({ type: "packet", buffer: data }, [data]);
-      return;
-    }
-    if (sources.size >= 64) return;
-    const bytes = data.byteLength - 1;
-    if (bytes % 8 !== 0 || bytes === 0 || bytes > 96000) return;
-    const frames = bytes / 8;
-    const start = Math.max(audioContext.currentTime + 0.015, nextAudioTime);
-    if (start + frames / 48000 > audioContext.currentTime + 0.3) return;
-    const buffer = audioContext.createBuffer(2, frames, 48000);
-    const view = new DataView(data);
-    for (let channel = 0; channel < 2; channel += 1) {
-      const samples = buffer.getChannelData(channel);
-      for (let index = 0; index < frames; index += 1) {
-        const sample = view.getFloat32(1 + (index * 2 + channel) * 4, true);
-        samples[index] = Number.isFinite(sample) ? Math.max(-1, Math.min(1, sample)) : 0;
-      }
-    }
-    const source = audioContext.createBufferSource();
-    source.buffer = buffer;
-    source.connect(audioContext.destination);
-    source.onended = () => { sources.delete(source); source.disconnect(); };
-    sources.add(source);
-    source.start(start);
-    nextAudioTime = start + buffer.duration;
-  }
-
-  function prepareAudio(context: AudioContext, session: number): Promise<string> {
-    if (!context.audioWorklet || typeof Worker === "undefined" || typeof AudioWorkletNode === "undefined") return Promise.resolve("pcm");
-    return new Promise((resolve, reject) => {
-      let initialized = false;
-      const active = () => session === generation && audioContext === context && ready && !document.hidden;
-      const finish = (error?: Error, codec = "pcm") => {
-        cancelTimer(audioConnectionTimer);
-        audioConnectionTimer = null;
-        cancelAudioPreparation = null;
-        if (error) reject(error);
-        else { initialized = true; resolve(codec); }
-      };
-      cancelAudioPreparation = () => finish(new Error("Audio initialization cancelled"));
-      const failed = () => {
-        if (!active()) return;
-        if (!initialized) finish(new Error("Audio playback initialization failed"));
-        else {
-          stopAudio();
-          message("Audio unavailable: Audio connection stopped; click to retry.");
-        }
-      };
-      audioConnectionTimer = setTimeout(failed, 5000);
-      void context.audioWorklet.addModule(new URL(audioWorkletUrl, location.href).href).then(() => {
-        if (!active() || !cancelAudioPreparation) return;
-        const node = new AudioWorkletNode(context, "remote-audio", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-        audioNode = node;
-        node.connect(context.destination);
-        node.onprocessorerror = failed;
-        node.port.onmessage = ({ data }) => {
-          if (active() && audioNode === node && Number.isFinite(data?.bufferMs)) audioPlayback = data;
-        };
-        const worker = new Worker(new URL(audioWorkerUrl, location.href), { type: "module" });
-        audioWorker = worker;
-        const channel = new MessageChannel();
-        node.port.postMessage({ port: channel.port1 }, [channel.port1]);
-        worker.onmessage = ({ data }) => {
-          if (!active() || audioWorker !== worker) return;
-          if (data?.type === "ready" && !initialized) finish(undefined, data.codec === "opus" ? "opus" : "pcm");
-          else if (data?.type === "consumed") pendingAudioPackets = Math.max(0, pendingAudioPackets - 1);
-          else if (data?.type === "error") failed();
-        };
-        worker.onerror = failed;
-        worker.postMessage({ type: "init", port: channel.port2, allowOpus: opusAvailable && audioSession !== null }, [channel.port2]);
-      }).catch(failed);
-    });
-  }
-
-  async function toggleAudio() {
-    if (desktopPaused || lockScreenEpoch !== null) return;
-    if (audioContext) {
-      if (audioEnabled && audioContext.state !== "running") resumeInterruptedAudio();
-      else stopAudio();
-      return;
-    }
-    if (!ready || !audioAvailable) return;
-    const session = generation;
-    let context: AudioContext | undefined;
-    try {
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      // Web Audio defaults to ambient on iOS. Remote media is explicit playback,
-      // so it should use the media volume/category rather than the ringer switch.
-      try {
-        const session = navigator.audioSession;
-        if (session) {
-          const previous = session.type;
-          session.type = "playback";
-          releaseAudioSession = () => { try { if (session.type === "playback") session.type = previous; } catch {} };
-        }
-      } catch { /* Optional API; other browsers retain normal Web Audio playback. */ }
-      context = new Audio({ sampleRate: 48000 });
-      audioContext = context;
-      context.onstatechange = () => {
-        if (!context || audioContext !== context) return;
-        if (context.state !== "running") {
-          audioNode?.port.postMessage({ type: "reset" });
-          for (const source of sources) { try { source.stop(); } catch {} source.disconnect(); }
-          sources.clear(); nextAudioTime = 0;
-        }
-        updateControls();
-      };
-      updateControls();
-      await resumeAudioContext(context);
-      if (session === generation && audioContext === context && ready && !document.hidden && peer?.useAudio(context)) {
-        audioCodec = "opus";
-        audioEnabled = true;
-        updateControls();
-        return;
-      }
-      await useSocketAudio(context,session);
-    } catch (error) {
-      if (audioContext === context || (!context && session === generation)) {
-        stopAudio(false);
-        message("Audio unavailable: " + errorMessage(error));
-      }
-    }
-  }
-  async function useSocketAudio(context: AudioContext, session: number) {
-    try {
-      if (session === generation && audioContext === context && ready && !document.hidden) {
-        audioCodec = await prepareAudio(context, session);
-      }
-      if (session !== generation || audioContext !== context || !ready || document.hidden) {
-        if (audioContext === context) stopAudio();
-        return;
-      }
-      if (audioSession === null) {
-        audioEnabled = send({ type: "audio", enabled: true });
-        if (!audioEnabled) stopAudio(false);
-      } else {
-        const url = new URL("./audio", location.href);
-        url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-        url.searchParams.set("session", String(audioSession));
-        if (audioCodec === "opus") url.searchParams.set("codec", "opus");
-        const current = new WebSocket(url);
-        audioSocket = current;
-        current.binaryType = "arraybuffer";
-        const active = () => current === audioSocket && session === generation && audioContext === context && ready;
-        const failed = () => {
-          if (!active()) return;
-          stopAudio(false);
-          message("Audio unavailable: Audio connection stopped; click to retry.");
-        };
-        audioConnectionTimer = setTimeout(failed, 5000);
-        current.onmessage = (event) => {
-          if (!active()) return;
-          if (typeof event.data === "string") {
-            let value;
-            try { value = JSON.parse(event.data); } catch { failed(); return; }
-            if (value.type === "audio_ready") {
-              if (value.codec && value.codec !== audioCodec) { failed(); return; }
-              cancelTimer(audioConnectionTimer);
-              audioConnectionTimer = null;
-              audioEnabled = true;
-              updateControls();
-            } else if (value.type === "error") failed();
-          } else if (event.data instanceof ArrayBuffer && [2, 4].includes(new Uint8Array(event.data)[0])) {
-            receiveAudio(event.data);
-          }
-        };
-        current.onerror = failed;
-        current.onclose = failed;
-      }
-      updateControls();
-    } catch (error) {
-      if (audioContext === context || (!context && session === generation)) {
-        stopAudio(false);
-        message(`Audio unavailable: ${errorMessage(error)}`);
-      }
-    }
-  }
-
-  function resumeAudioContext(context: AudioContext): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const finish = (error?: unknown) => {
-        if (cancelAudioResume !== cancel) return;
-        clearTimeout(timer); cancelAudioResume = null;
-        if (error) reject(error); else resolve();
-      };
-      const cancel = () => finish(new Error("Audio initialization cancelled"));
-      const timer = setTimeout(() => finish(new Error("Audio playback did not start; tap audio to retry.")), 5000);
-      cancelAudioResume = cancel;
-      // Invoke synchronously inside the trusted gesture, before any await.
-      try {
-        void context.resume().then(() => finish(context.state === "running" ? undefined : new Error("Audio playback is paused; tap audio to retry.")), finish);
-      } catch (error) { finish(error); }
-    });
-  }
-
-  function resumeInterruptedAudio() {
-    const context = audioContext;
-    if (!context || !audioEnabled || context.state === "running" || cancelAudioResume || document.hidden) return;
-    void resumeAudioContext(context).then(() => {
-      if (audioContext === context) updateControls();
-    }).catch((error) => {
-      if (audioContext !== context) return;
-      stopAudio(); message(`Audio unavailable: ${errorMessage(error)}`);
-    });
-  }
-  function resumeAudioOnGesture(event: Event) {
-    if (event.target === element("audio") || element("audio").contains?.(event.target as Node) || (event.target as Element)?.closest?.('[data-mobile-action="audio"]')) return;
-    resumeInterruptedAudio();
-  }
   listen(document, "pointerdown", resumeAudioOnGesture, { capture: true, passive: true });
   listen(document, "keydown", resumeAudioOnGesture, { capture: true });
 
@@ -2707,51 +2057,6 @@ export function createClient(options: ClientOptions = {}) {
     if (!ready || !text || !validText(text)) return;
     release();
     clipboard.send({ type: "clipboard_paste_text", text, shift, ...(html?{html}:{}) });
-  }
-
-  const capturedPointers = new Set<number>();
-  function syncModifiers(event: KeyboardEvent | PointerEvent, flushMeta = true) {
-    if (flushMeta) localMeta=false;
-    for (const [flag, left, right] of [
-      ["ctrlKey", "ControlLeft", "ControlRight"], ["shiftKey", "ShiftLeft", "ShiftRight"],
-      ["altKey", "AltLeft", "AltRight"], ["metaKey", "MetaLeft", "MetaRight"],
-    ] as const) {
-      if (flag === "metaKey" && localMeta && !flushMeta) continue;
-      if (flag === "metaKey" && deferredMeta.size) {
-        if (!event.metaKey) deferredMeta.clear();
-        else if (!flushMeta) continue;
-        else {
-          for (const code of deferredMeta) if (send({type:"key",code,pressed:true})) keys.add(code);
-          deferredMeta.clear();
-        }
-      }
-      if (event[flag]) {
-        if (!("code" in event && (event.code === left || event.code === right)) && !keys.has(KEY_CODES[left]) && !keys.has(KEY_CODES[right])) {
-          if (send({ type: "key", code: KEY_CODES[left], pressed: true })) keys.add(KEY_CODES[left]);
-        }
-      } else {
-        for (const code of [KEY_CODES[left], KEY_CODES[right]]) {
-          if (keys.delete(code)) send({ type: "key", code, pressed: false });
-        }
-      }
-    }
-  }
-
-  function move(event: Pick<PointerEvent, "clientX" | "clientY">) {
-    clearTrackpadMove();
-    // Zoom and scroll can shift the canvas without a resize notification.
-    // Paint and send the same clamped coordinates from one layout snapshot.
-    const rect = canvas.getBoundingClientRect();
-    const point = cursor.move(event.clientX, event.clientY, mobile?.bounds() ? "touch" : "mouse", rect);
-    if (point) send({ type: "move", ...point });
-  }
-
-  function flushMove() {
-    if (moveFrame !== null) cancelAnimationFrame(moveFrame);
-    moveFrame = null;
-    const event = pendingMove;
-    pendingMove = null;
-    if (event) move(event);
   }
 
   listen(toolHandle, "click", (event) => {
@@ -2830,136 +2135,25 @@ export function createClient(options: ClientOptions = {}) {
     }
   });
 
-  listen(canvas, "pointerdown", (event) => {
-    if (adjustingDisplay()) { event.preventDefault(); return; }
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "down")) return;
-    if (!ready || event.button < 0 || event.button > 2) return;
-    pointerInsideDesktop = true;
-    keyboardCaptureWanted = true;
-    event.preventDefault();
-    setToolsOpen(false);
-    if (mobile?.isTouch() && !lightBookEnabled) canvas.focus({ preventScroll: true });
-    else focusDesktopInput();
-    void captureKeyboard();
-    syncModifiers(event);
-    canvas.setPointerCapture(event.pointerId);
-    capturedPointers.add(event.pointerId);
-    pendingMove = event;
-    flushMove();
-    if (!buttons.has(event.button) && send({ type: "button", button: event.button, pressed: true })) buttons.add(event.button);
+  const pointer = createPointerInput({
+    canvas, listen, ready: () => ready, paused: () => desktopPaused,
+    adjustingDisplay, screenTrackpadEnabled, send, release, clearTrackpadMove,
+    flushTrackpadMove: () => { if (pendingTrackpadMove) flushTrackpadMove(); },
+    rotated: () => pictureRotated,
+    handlePointer: (event, action) => mobile?.handlePointer(event, action) ?? false,
+    lostPointer: id => mobile?.lostPointer(id),
+    point: (x, y, rect) => cursor.move(x, y, mobile?.bounds() ? "touch" : "mouse", rect),
+    focus(event) {
+      pointerInsideDesktop = true;
+      keyboardCaptureWanted = true;
+      setToolsOpen(false);
+      if (mobile?.isTouch() && !lightBookEnabled) canvas.focus({ preventScroll: true });
+      else focusDesktopInput();
+      void captureKeyboard();
+      syncModifiers(event);
+    },
   });
-  listen(canvas, "pointermove", (event) => {
-    if (adjustingDisplay()) return;
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "move")) return;
-    if (!ready) return;
-    const last=event.getCoalescedEvents?.().at(-1)??event;
-    pendingMove = { clientX: last.clientX, clientY: last.clientY };
-    if (moveFrame === null) moveFrame = requestAnimationFrame(flushMove);
-  });
-  listen(canvas, "pointerup", (event) => {
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || mobile?.handlePointer(event, "up")) return;
-    if (buttons.has(event.button) && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
-      pendingMove={clientX:event.clientX,clientY:event.clientY};
-    }
-    flushMove();
-    if (buttons.delete(event.button)) send({ type: "button", button: event.button, pressed: false });
-    if (!buttons.size) {
-      capturedPointers.delete(event.pointerId);
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-    }
-  });
-  listen(canvas, "pointercancel", (event) => {
-    if (event.pointerType === "touch" && screenTrackpadEnabled()) return;
-    if (!mobile?.handlePointer(event, "cancel")) release();
-  });
-  listen(canvas, "lostpointercapture", (event) => {
-    if (event.pointerType === "touch") { mobile?.lostPointer(event.pointerId); return; }
-    if (capturedPointers.has(event.pointerId)) release();
-  });
-  listen(canvas, "contextmenu", (event) => event.preventDefault());
-  listen(canvas, "wheel", (event) => {
-    if (!ready || event.ctrlKey || event.metaKey) return;
-    event.preventDefault();
-    if (desktopPaused || adjustingDisplay()) return;
-    // A wheel may overtake the pointer's animation frame. Commit its target
-    // before a reliable scroll snapshots the last pointer position.
-    if (pendingMove) flushMove();
-    if (pendingTrackpadMove) flushTrackpadMove();
-    const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
-    const bounded = (value: number) => Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value * scale)) : 0;
-    const delta = pictureScrollDelta(event.deltaX, event.deltaY, pictureRotated);
-    send({ type: "scroll", x: bounded(delta.x), y: bounded(delta.y) });
-  }, { passive: false });
-  // Android keyboards can omit the physical code, including on keyup.
-  // Never guess a printable key while a local IME is composing.
-  function physicalCode(event: KeyboardEvent) {
-    if (event.code && event.code !== "Unidentified") return event.code;
-    if (event.isComposing || event.keyCode === 229) return "";
-    if (event.keyCode === 9) return "Tab";
-    if (event.key === "Meta") return event.location === 2 ? "MetaRight" : "MetaLeft";
-    if (event.keyCode >= 65 && event.keyCode <= 90) return "Key" + String.fromCharCode(event.keyCode);
-    if (event.keyCode >= 48 && event.keyCode <= 57) return "Digit" + String.fromCharCode(event.keyCode);
-    if (/^[a-z]$/i.test(event.key)) return "Key" + event.key.toUpperCase();
-    if (/^[0-9]$/.test(event.key)) return "Digit" + event.key;
-    return event.key === " " ? "Space" : event.key;
-  }
-
-  // Linux compositors and X11 repeat a held key themselves. Synthesized
-  // input on macOS and Windows needs subsequent downs and just one final up.
-  let repeating: { code: number; timer: Timer | null; synthetic: boolean } | null = null;
-  function stopRepeating(code?: number) {
-    if (!repeating || (code !== undefined && code !== repeating.code)) return;
-    cancelTimer(repeating.timer);
-    repeating = null;
-  }
-  function shortcutHeld() {
-    return keys.has(KEY_CODES.ControlLeft) || keys.has(KEY_CODES.ControlRight) ||
-      keys.has(KEY_CODES.AltLeft) || keys.has(KEY_CODES.AltRight) ||
-      keys.has(KEY_CODES.MetaLeft) || keys.has(KEY_CODES.MetaRight);
-  }
-  function repeatKey(code: number) {
-    if (document.hidden || (!document.hasFocus() && !nativeInput.ownsWaylandFocus())) {
-      release();
-      return false;
-    }
-    if (!keys.has(code) || destroyed || desktopPaused || shortcutHeld() ||
-        !send({type: "key", code, pressed: true})) {
-      stopRepeating(code);
-      return false;
-    }
-    return true;
-  }
-  function pressKey(code: number, repeat = false) {
-    if (repeat) {
-      // Prefer the keyboard's repeat cadence if supplied. Once a touch or
-      // capture-only hold has started its own timer, never run both sources.
-      if (repeating?.code === code && !repeating.synthetic) {
-        cancelTimer(repeating.timer);
-        repeating.timer = null;
-        repeatKey(code);
-      }
-      return keys.has(code);
-    }
-    if (keys.has(code)) return true;
-    if (!send({ type: "key", code, pressed: true })) return false;
-    keys.add(code);
-    if ((!remoteMac && !remoteWindows) || code === KEY_CODES.ShiftLeft || code === KEY_CODES.ShiftRight) return true;
-    stopRepeating();
-    if (shortcutHeld() || !repeatableKeys.has(code)) return true;
-    const hold = {code, timer: null as Timer | null, synthetic: false};
-    repeating = hold;
-    const tick = () => {
-      if (repeating !== hold || !repeatKey(code)) return;
-      hold.synthetic = true;
-      hold.timer = setTimeout(tick, 40);
-    };
-    hold.timer = setTimeout(tick, 450);
-    return true;
-  }
-  function liftKey(code: number) {
-    stopRepeating(code);
-    return keys.delete(code) && send({type: "key", code, pressed: false});
-  }
+  const { move } = pointer;
 
   function hardwareKey(event: KeyboardEvent, editable = false) {
     if (!mobile?.isTouch() && !pointerInsideDesktop) return false;
@@ -2969,7 +2163,7 @@ export function createClient(options: ClientOptions = {}) {
     if (appleClipboard && remoteInput && !mobile?.isTouch() && !nativeInput.active() &&
         name === "Space" && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
         !event.isComposing && event.keyCode !== 229 && lockScreenEpoch === null &&
-        canCaptureKeyboard() && !switchingDesktop) {
+        canCaptureKeyboard() && !connection.switching) {
       event.preventDefault();
       if (!event.repeat && !adjustingDisplay()) {
         if (nativeInput.acquiring()) sendCommandSpace();
@@ -3024,14 +2218,14 @@ export function createClient(options: ClientOptions = {}) {
     if ((name === "KeyV" && (event.ctrlKey || event.metaKey))
       || (name === "Insert" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey)) {
       localPasteShift = name === "KeyV" && event.shiftKey;
-      release(); localMeta=event.metaKey;
+      release(); keyboard.localMeta = event.metaKey;
       return false;
     }
     if(appleClipboard&&event.metaKey&&!event.ctrlKey&&!event.altKey&&!event.shiftKey
       &&(name==="KeyC"||name==="KeyX")) {
       if(event.repeat){event.preventDefault();return true;}
       if(clipboard.copyKey(KEY_CODES[name],undefined,true)) {
-        event.preventDefault();release();localMeta=true;clipboardKeyEvent=KEY_CODES[name];return true;
+        event.preventDefault();release();keyboard.localMeta = true;clipboardKeyEvent=KEY_CODES[name];return true;
       }
     }
     syncModifiers(event);
@@ -3139,7 +2333,7 @@ export function createClient(options: ClientOptions = {}) {
         return;
       }
     }
-    if (!event.metaKey && (event.code==="MetaLeft"||event.code==="MetaRight")) localMeta=false;
+    if (!event.metaKey && (event.code==="MetaLeft"||event.code==="MetaRight")) keyboard.localMeta = false;
     if (deferredMeta.delete(code) && !event.metaKey && ready && !desktopPaused && keyboardFocused()) {
       event.preventDefault();
       send({type:"key",code,pressed:true});
@@ -3166,7 +2360,7 @@ export function createClient(options: ClientOptions = {}) {
       const paired=clipboardKeyEvent===code&&clipboard.copying();
       clipboardKeyEvent=null;
       const accepted=paired||clipboard.copyKey(code,undefined,true);
-      release();localMeta=appleClipboard;
+      release();keyboard.localMeta = appleClipboard;
       if(!accepted)message("Remote clipboard synchronization is unavailable for this desktop.");
     });
   }
@@ -3206,16 +2400,10 @@ export function createClient(options: ClientOptions = {}) {
   function reconnect(takeover = false) {
     if (destroyed || ready) return;
     options.onOwnership?.(null);
-    takeoverRequested = takeover;
-    clearInterruption();
-    wanted = true; connectionFailure = "";
-    cancelTimer(retryTimer); retryTimer = null;
-    updateControls();
-    if (socket) closeSocket(socket, 1000, "Reconnect");
-    else connect();
+    connection.reconnect(takeover);
   }
   listen(element("connection"), "click", () => {
-    if (wanted) {
+    if (connection.wanted) {
       disconnect();
       // A previous success message is not a reason for disconnecting.
       message("");
@@ -3232,7 +2420,7 @@ export function createClient(options: ClientOptions = {}) {
     if (desktopOutputs.some((monitor) => monitor.name === output)) switchDesktop("physical", output);
   });
   async function refreshDesktops() {
-    if (destroyed || document.hidden || refreshingDesktops || switchingDesktop) return;
+    if (destroyed || document.hidden || refreshingDesktops || connection.switching) return;
     const request = ++discoveryRequest;
     const controller = new AbortController();
     discoveryController = controller;
@@ -3534,18 +2722,18 @@ export function createClient(options: ClientOptions = {}) {
       options.onSecurityNotice?.(translate("Update the remote desktop host to request Ctrl+Alt+Del."));
       return;
     }
-    if (!desktopPaused && lockScreenEpoch === null && !switchingDesktop && !adjustingDisplay()) {
+    if (!desktopPaused && lockScreenEpoch === null && !connection.switching && !adjustingDisplay()) {
       release();
       if (send({ type: "security_options" })) return;
     }
     options.onSecurityNotice?.(translate("Ctrl+Alt+Del needs an active, unlocked desktop."));
   }
   function sendCommandSpace() {
-    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || switchingDesktop || adjustingDisplay()) return;
+    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || connection.switching || adjustingDisplay()) return;
     sendChord([KEY_CODES.MetaLeft, KEY_CODES.Space]);
   }
   function switchApp(reverse = false) {
-    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || switchingDesktop) return;
+    if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || connection.switching) return;
     const modifier = remoteMac ? KEY_CODES.MetaLeft : KEY_CODES.AltLeft;
     sendChord(reverse ? [modifier, KEY_CODES.ShiftLeft, KEY_CODES.Tab] : [modifier, KEY_CODES.Tab]);
   }
@@ -3621,29 +2809,26 @@ export function createClient(options: ClientOptions = {}) {
     cursor.dispose(); nativeInput.destroy();
     toolObserver?.disconnect();
     listeners.abort();
-    if (socket) {
-      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-      socket = null;
-    }
+    connection.dispose();
   }
 
   listen(window, "offline", expireInterruptedPicture);
   listen(window, "online", () => {
-    if (!wanted || destroyed || socket) return;
-    void retryConnection();
+    if (!connection.wanted || destroyed || connection.socket) return;
+    void connection.recovery.retry();
   });
   listen(document, "visibilitychange", () => {
     if (document.hidden) {
       expireInterruptedPicture();
     } else {
-      lastServerActivity = performance.now();
-      if (waitingForFrame && connectedAt !== null) connectedAt = lastServerActivity;
+      connection.lastActivity = performance.now();
+      if (waitingForFrame && connection.connectedAt !== null) connection.connectedAt = connection.lastActivity;
     }
   });
 
   listen(window, "pagehide", (event) => {
     preview.flush();
-    resumeWanted = wanted;
+    resumeWanted = connection.wanted;
     if (event.persisted) {
       androidWindow?.exit();
       screenRotation.reset();
@@ -3654,7 +2839,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!event.persisted || !resumeWanted) return;
     if (fullscreenFallback) androidWindow?.enter();
     if (mobileLandscape && !landscapeViewport()) screenRotation.toggle();
-    wanted = true; updateControls(); connect();
+    connection.wanted = true; updateControls(); connection.connect();
   });
   function setLightBook(enabled: boolean) {
     const next = enabled;
@@ -3713,14 +2898,12 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   const trackpadOptions = {
-    buttonHeld: () => buttons.size > 0,
+    buttonHeld: pointer.held,
     ready: () => ready && !desktopPaused && !adjustingDisplay(),
     button(button: number, pressed: boolean) {
       if (!ready || desktopPaused) return false;
       flushTrackpadMove();
-      if (pressed) { if (buttons.has(button)) return true; if (send({type:"button",button,pressed:true})) { buttons.add(button); return true; } }
-      else if (buttons.delete(button)) return send({type:"button",button,pressed:false});
-      return false;
+      return pointer.button(button, pressed);
     },
     engage: () => setToolsOpen(false),
     needsHardwareFocus: () => mobile?.needsHardwareFocus() ?? false,
@@ -3769,7 +2952,7 @@ export function createClient(options: ClientOptions = {}) {
     fullscreenExit: element("mobile-fullscreen-exit"), exitFullscreen: () => { void displayMode(windowMode); },
     fullscreenRotate: element("mobile-fullscreen-rotate"), rotateScreen: toggleLandscape,
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },
-    toggleAudio: () => { void toggleAudio(); }, audioAvailable: () => audioAvailable && lockScreenEpoch === null, rotated: () => pictureRotated,
+    toggleAudio: () => { void toggleAudio(); }, audioAvailable: () => audio.available && lockScreenEpoch === null, rotated: () => pictureRotated,
     ready: () => ready && !desktopPaused && !adjustingDisplay(), lightBook: () => lightBookEnabled, zoom: pictureZoom, send, text: commitInputText, move, tools: (open) => setToolsOpen(open), translate,
     landscape: () => mobileLandscape, directTouch: () => !screenTrackpadEnabled(),
     isToolsOpen: () => options.isToolsOpen?.() ?? !element("tool-panel").hidden,
@@ -3792,12 +2975,12 @@ export function createClient(options: ClientOptions = {}) {
   });
   // Place the dock before the first paint and the initial resolution request.
   if (lightBookEnabled) mobile.refreshLayout();
-  wanted = true;
+  connection.wanted = true;
   setToolsOpen(false);
   updateDisplayMode();
   updateControls();
   function startDesktop() {
-    if (destroyed || !wanted) return;
+    if (destroyed || !connection.wanted) return;
     const settings = desktopPreferences();
     preferredSource = settings.source;
     standby = settings.standby === true;
@@ -3809,8 +2992,8 @@ export function createClient(options: ClientOptions = {}) {
       updateDisplayMode();
       updateControls();
     }
-    if (managedID) void retryConnection();
-    else connect();
+    if (connection.recovery.managedID) void connection.recovery.retry();
+    else connection.connect();
   }
   const loading = pendingDesktopPreferences();
   if (!drawing) { disconnect(); message("Canvas rendering is unavailable in this browser."); }

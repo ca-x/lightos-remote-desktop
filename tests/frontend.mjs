@@ -24,7 +24,11 @@ const touchPairSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/to
 const previewSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/preview.ts", import.meta.url), "utf8")).replace(/^export /gm, "");
 const decoderSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/video-decoder.ts", import.meta.url), "utf8")).replace(/^export /gm, "").replace(/^import .* from .*;$/gm, "");
 const nativeInputSource = stripTypeScriptTypes(readFileSync(new URL("../web/src/native-input.ts", import.meta.url), "utf8")).replace(/^export /gm, "").replace(/^import .* from .*;$/gm, "");
-const source = previewSource + "\n" + decoderSource + "\n" + nativeInputSource + "\n" + platformSource + "\n" + touchPairSource + "\n" + geometrySource + "\n" + rotationSource + "\n" + lightBookSource + "\n" + zoomSource + "\n" + cursorSource + "\n" + updatesSource + "\n" + resolutionSource + "\n" + mobileSource + "\n" + clipboardSource + "\n" + preferenceSource + "\n" + codecSource + "\n" + stripTypeScriptTypes(readFileSync(new URL("../web/src/client.ts", import.meta.url), "utf8"))
+const clientModules = ["recovery", "desktop-connection", "frame-renderer", "keyboard-input", "pointer-input", "desktop-audio"]
+  .map(name => stripTypeScriptTypes(readFileSync(new URL(`../web/src/${name}.ts`, import.meta.url), "utf8"))
+    .replace(/^export /gm, "").replace(/^import .* from .*;$/gm, ""))
+  .join("\n");
+const source = clientModules + "\n" + previewSource + "\n" + decoderSource + "\n" + nativeInputSource + "\n" + platformSource + "\n" + touchPairSource + "\n" + geometrySource + "\n" + rotationSource + "\n" + lightBookSource + "\n" + zoomSource + "\n" + cursorSource + "\n" + updatesSource + "\n" + resolutionSource + "\n" + mobileSource + "\n" + clipboardSource + "\n" + preferenceSource + "\n" + codecSource + "\n" + stripTypeScriptTypes(readFileSync(new URL("../web/src/client.ts", import.meta.url), "utf8"))
 
   .replace(/^import .* from .*;$/gm, "")
   .replace(/^export /gm, "") + '\nconst workerUrl = "./video-worker.js"; const audioWorkerUrl = "./audio-worker.js"; const audioWorkletUrl = "./audio-worklet.js"; const client = createClient(clientOptions);';
