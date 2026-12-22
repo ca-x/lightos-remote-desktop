@@ -60,3 +60,21 @@ Then 自动优先尝试 WebRTC，失败时 WebSocket 画面持续更新，偏好
 And 手动 WebRTC 从首帧到失败期间没有 WebSocket 画面包，失败可见，重试仍为 WebRTC，只有用户明确选择自动才恢复自动
 And 手动 WebSocket 在首次连接、切换策略和重连时均无 WebRTC 协商，WebSocket 画面恢复后可操作
 And 锁屏或显示调整的正常暂停不触发跨方式回退，恢复后仍遵守手动选择
+
+# 场景 7：周期性关键帧期间的滚动连续性
+ID: SC-STREAM-STRATEGY-KEYFRAMES
+Profile: draft
+Gate: required
+Given Windows 被控端支持 NVENC，隔离显示器以 2560×1440、60 Hz 连续绘制带序号的文字，使用 WebRTC H.264 自动策略，链路无丢包且带宽充足
+When 稳定连接后观察至少四个连续的关键帧周期，记录源端绘制时间、接收字节、解码关键帧计数与主控可见序号
+Then 源端保持连续更新，主控观察到的相邻不同序号之间没有超过 200 毫秒的停顿
+And 周期性关键帧仍可解码，流量调整后画面持续更新，停止滚动后能看到最终内容
+
+# 场景 8：静止首帧的文字恢复
+ID: SC-STREAM-STRATEGY-IDLE-DETAIL
+Profile: draft
+Gate: required
+Given Windows NVENC 被控端已显示静止文字，分别用自动和清晰度优先连接，不移动鼠标
+When 观察初次画面、两秒后的文字和接下来一秒的编码记录，再滚动并停止
+Then 文字细节在没有输入的情况下主动恢复，清晰度优先的稳定文字保真度不低于自动，补帧结束后不再持续编码
+And 期间如有新的桌面内容，及时显示最新画面，滚动结束后保留终帧

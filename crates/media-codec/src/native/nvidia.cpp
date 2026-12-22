@@ -3,6 +3,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include "nvEncodeAPI.h"
+#include <algorithm>
 #include <d3d11_1.h>
 #include <new>
 #include <windows.h>
@@ -40,6 +41,20 @@ struct Nvidia {
   uint64_t seq = 0;
   bool packed = false;
   bool forceKey = false;
+  bool customVbv = false;
+
+  void setRate(UINT bps) {
+    auto &rc = config.rcParams;
+    rc.averageBitRate = rc.maxBitRate = bps;
+    if (customVbv) {
+      // The driver default lets a periodic IDR consume hundreds of ms of
+      // link capacity. Allow 50 ms of CBR burst (at least one picture for
+      // low frame rates). Keep the same time bound after a bitrate change.
+      const UINT picturesPerSecond = std::clamp(init.frameRateNum, 1u, 20u);
+      rc.vbvBufferSize = rc.vbvInitialDelay = bps / picturesPerSecond;
+    }
+  }
+
   HRESULT start(UINT w, UINT h, UINT fps, UINT bps, bool hevc) {
     static HMODULE library = LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr,
                                             LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -88,7 +103,16 @@ struct Nvidia {
     config.gopLength = fps * 5;
     config.rcParams.enableLookahead = 0;
     config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-    config.rcParams.averageBitRate = config.rcParams.maxBitRate = bps;
+    NV_ENC_CAPS_PARAM caps = {};
+    caps.version = NV_ENC_CAPS_PARAM_VER;
+    caps.capsToQuery = NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE;
+    int supported = 0;
+    customVbv = api.nvEncGetEncodeCaps(encoder, init.encodeGUID, &caps,
+                                       &supported) == NV_ENC_SUCCESS &&
+                supported != 0;
+    init.frameRateNum = fps;
+    init.frameRateDen = 1;
+    setRate(bps);
     if (hevc) {
       config.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
       config.encodeCodecConfig.hevcConfig.idrPeriod = config.gopLength;
@@ -103,8 +127,6 @@ struct Nvidia {
           NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC;
     }
     init.encodeConfig = &config;
-    init.frameRateNum = fps;
-    init.frameRateDen = 1;
     init.enablePTD = 1;
     init.encodeWidth = init.darWidth = w;
     init.encodeHeight = init.darHeight = h;
@@ -176,7 +198,7 @@ struct Nvidia {
   HRESULT encode(const BYTE *pixels, UINT bps, BYTE *out, UINT capacity,
                  UINT *written) {
     if (bps != config.rcParams.averageBitRate) {
-      config.rcParams.averageBitRate = config.rcParams.maxBitRate = bps;
+      setRate(bps);
       NV_ENC_RECONFIGURE_PARAMS change = {};
       change.version = NV_ENC_RECONFIGURE_PARAMS_VER;
       change.reInitEncodeParams = init;

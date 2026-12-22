@@ -118,6 +118,7 @@ pub(super) struct Refinements {
     // change captured_at without publishing new pixels.
     next: Option<(Instant, u32)>,
     remaining: u8,
+    after_keyframe: bool,
     recovery: bool,
 }
 
@@ -187,6 +188,7 @@ impl Refinements {
         });
         self.last = Some(frame.captured_at);
         self.recovery = false;
+        self.after_keyframe = false;
         self.activity.update(frame, moving);
         self.remaining = match policy.strategy {
             SchedulingStrategy::DataSaver => 0,
@@ -200,7 +202,32 @@ impl Refinements {
 
     pub fn advance(&mut self, at: Instant, policy: &Policy) {
         self.remaining = self.remaining.saturating_sub(1);
-        self.schedule(at, policy.delay());
+        // Space out the later passes so they can spend the preceding idle
+        // interval on detail instead of competing with interactive frames.
+        let delay = if self.after_keyframe && self.remaining <= 4 {
+            rtc::RECOVERY_MS
+        } else {
+            policy.delay()
+        };
+        self.schedule(at, delay);
+    }
+
+    // A short NVENC VBV keeps moving desktops responsive, but the first
+    // picture alone can be too coarse for dense text. Refine a still keyframe
+    // without retaining pixels. New captures replace this schedule in sample().
+    pub fn keyframe(&mut self, at: Instant, policy: &Policy) {
+        if !cfg!(windows) || policy.backend != Some(EncoderBackend::Nvenc) {
+            return;
+        }
+        let passes = match policy.strategy {
+            SchedulingStrategy::QualityFirst => 8,
+            SchedulingStrategy::Auto => 6,
+            SchedulingStrategy::RefreshFirst => 2,
+            _ => return,
+        };
+        self.after_keyframe = true;
+        self.remaining = self.remaining.max(passes);
+        self.schedule(at, 95);
     }
 
     // A late loss repair may replace both detail passes with a low-budget

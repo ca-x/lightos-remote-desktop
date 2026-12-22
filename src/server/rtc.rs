@@ -30,6 +30,10 @@ pub(super) fn video_budget(bps: u64) -> u64 {
     bps.saturating_sub(96_000).saturating_mul(9) / 10
 }
 
+const QUALITY_BITS_PER_PIXEL: f64 = 0.080;
+const MIN_PACED_FPS: f64 = 6.;
+const MIN_PICTURE_BITS: f64 = 15_000.;
+
 pub(super) struct Link {
     pub id: u64,
     pub live: bool,
@@ -127,6 +131,12 @@ impl Link {
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
     }
+
+    fn estimated_bits(&self, (width, height): (u32, u32), weight: f64) -> f64 {
+        let pixels = f64::from(width) * f64::from(height);
+        (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(MIN_PICTURE_BITS)
+    }
+
     pub fn rate(
         &self,
         width: u32,
@@ -158,6 +168,18 @@ impl Link {
             }
             _ => base.min(budget),
         };
+        // The codec clock stays at cap even when admission trades updates
+        // for detail. Give a quality-first picture the bits reserved by the
+        // pacer, bounded by the link's share at the minimum admission rate.
+        // An idle pass must never reduce this live picture budget.
+        let bitrate_bps = if strategy == SchedulingStrategy::QualityFirst {
+            let bits = self
+                .estimated_bits((width, height), QUALITY_BITS_PER_PIXEL)
+                .min(f64::from(budget) / MIN_PACED_FPS);
+            bitrate_bps.max(base.min((bits * f64::from(cap)) as u32))
+        } else {
+            bitrate_bps
+        };
         EncoderRate {
             fps: cap,
             bitrate_bps: bitrate_bps.min(80_000_000),
@@ -180,15 +202,14 @@ impl Link {
         // Keep the encoder clock stable. Only pace admission of raw frames.
         // The writable grant is still the authoritative RTP backpressure.
         let weight = match strategy {
-            SchedulingStrategy::QualityFirst => 0.080,
+            SchedulingStrategy::QualityFirst => QUALITY_BITS_PER_PIXEL,
             SchedulingStrategy::RefreshFirst => 0.010,
             SchedulingStrategy::DataSaver => 0.025,
             SchedulingStrategy::Smooth => 0.018,
             SchedulingStrategy::LowLatency => 0.027,
             SchedulingStrategy::Auto => scene.bits_per_pixel(),
         };
-        let pixels = f64::from(size.0) * f64::from(size.1);
-        let nominal = (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(15_000.);
+        let nominal = self.estimated_bits(size, weight);
         // A scrolling region can compress to much less than a full screen.
         // Ease the pixel-based admission limit only on sustained motion.
         // Never raise the encoder budget or bypass the sender's writable grant.
@@ -207,7 +228,7 @@ impl Link {
                 .map_or(nominal, |(_, _, estimate)| estimate);
             // Reserve room for headers and variation between frames. Fall
             // back to the conservative estimate faster than we ease it.
-            let sample = (data.len() as f64 * 8.0 * 1.15).clamp(15_000., nominal);
+            let sample = (data.len() as f64 * 8.0 * 1.15).clamp(MIN_PICTURE_BITS, nominal);
             // HEVC scrolls often alternate small updates and larger strips.
             // Let cheaper frames lower the estimate before the next strip.
             let gain = if sample > previous {
@@ -228,7 +249,7 @@ impl Link {
         let ceiling = f64::from(fps.max(1));
         let target = network
             .min(950. / self.cost_ms.max(1.))
-            .max(6.)
+            .max(MIN_PACED_FPS)
             .min(ceiling);
         if self.cadence == 0. || target < self.cadence * 0.65 {
             self.cadence = target;

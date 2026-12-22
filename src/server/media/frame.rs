@@ -316,6 +316,10 @@ impl Media<'_> {
             self.guard(picture.epoch)?;
             match result {
                 Ok(encoded) => {
+                    if encoded.key && !picture.timing.refinement && !encoded.data.is_empty() {
+                        self.detail
+                            .keyframe(picture.timing.started, &picture.policy);
+                    }
                     if pixels.raw.pixels.is_empty() && changed && !encoded.key {
                         let hevc = self.live_link().is_some_and(|link| link.hevc);
                         self.detail
