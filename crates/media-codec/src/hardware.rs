@@ -303,6 +303,7 @@ impl HardwareEncoders {
                 fps: settings.fps,
             },
             worker: None,
+            last_restart: None,
             #[cfg(windows)]
             texture_rejected: false,
             #[cfg(windows)]
@@ -360,6 +361,7 @@ struct Worker {
     input: FramedWrite<ChildStdin, LengthDelimitedCodec>,
     output: FramedRead<ChildStdout, LengthDelimitedCodec>,
     poisoned: bool,
+    produced: bool,
 }
 impl Worker {
     fn spawn(factory: &HardwareEncoders, frame_size: Option<usize>) -> Result<Self> {
@@ -434,6 +436,7 @@ impl Worker {
             input,
             output,
             poisoned: false,
+            produced: false,
         })
     }
     async fn stop(&mut self) {
@@ -459,11 +462,12 @@ impl Worker {
                 .send(Bytes::from(wire::pack(&request)?))
                 .await
                 .context("write native codec request")?;
-            let bytes = self
-                .output
-                .next()
-                .await
-                .context("native codec worker exited")??;
+            let bytes = self.output.next().await.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "native codec worker exited",
+                )
+            })??;
             let reply = wire::unpack(&bytes)?;
             if let Reply::Error(reason) = reply {
                 bail!("native codec: {reason}");
@@ -488,6 +492,7 @@ struct HardwareEncoder {
     device: Option<wire::EncoderDevice>,
     rate: EncoderRate,
     worker: Option<Worker>,
+    last_restart: Option<std::time::Instant>,
     #[cfg(windows)]
     texture_rejected: bool,
     #[cfg(windows)]
@@ -516,11 +521,14 @@ impl VideoEncoder for HardwareEncoder {
         Box::pin(async move {
             wire::validate_pixels(self.settings, &pixels)?;
             self.ensure_worker().await?;
-            self.submit(Request::Frame {
-                pixels: &pixels,
-                rate: self.rate,
-            })
-            .await
+            let result = self.submit_pixels(&pixels).await;
+            if let Err(error) = &result
+                && self.restart_lost_worker(error)
+            {
+                self.ensure_worker().await?;
+                return self.submit_pixels(&pixels).await;
+            }
+            result
         })
     }
     #[cfg(windows)]
@@ -540,21 +548,15 @@ impl VideoEncoder for HardwareEncoder {
                 "native texture transport unavailable"
             );
             self.ensure_worker().await?;
-            let child = &self
-                .worker
-                .as_ref()
-                .context("missing texture worker")?
-                .child;
-            let result = match pixels.duplicate(child) {
-                Ok(handle) => {
-                    self.submit(Request::Texture {
-                        handle,
-                        rate: self.rate,
-                    })
-                    .await
-                }
-                Err(error) => Err(error),
-            };
+            let mut result = self.submit_texture(&pixels).await;
+            if let Err(error) = &result
+                && self.restart_lost_worker(error)
+            {
+                // The shared handle belonged to the previous process. A
+                // fresh encoder must import a new one and start with an IDR.
+                self.ensure_worker().await?;
+                result = self.submit_texture(&pixels).await;
+            }
             if let Ok(encoded) = result {
                 return Ok(encoded);
             }
@@ -577,6 +579,67 @@ impl VideoEncoder for HardwareEncoder {
     }
 }
 impl HardwareEncoder {
+    // A disappearing process is different from an unsupported texture or
+    // a codec error. Only retry a proven native path, once per incident.
+    // Never replay a frame after it has been returned to the sender.
+    fn restart_lost_worker(&mut self, error: &anyhow::Error) -> bool {
+        use std::io::ErrorKind;
+        let Some(worker) = self.worker.as_mut() else {
+            return false;
+        };
+        if self.factory.native_worker.is_none()
+            || !worker.produced
+            || self
+                .last_restart
+                .is_some_and(|when| when.elapsed() < Duration::from_secs(10))
+        {
+            return false;
+        }
+        // exchange stops a poisoned worker on *any* error. In that case
+        // only a broken pipe/EOF is evidence of unexpected worker exit.
+        let exited = if worker.poisoned {
+            error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::UnexpectedEof
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::NotConnected
+                )
+            })
+        } else {
+            // Handle duplication can fail before the IPC exchange begins.
+            worker.child.try_wait().is_ok_and(|status| status.is_some())
+        };
+        if exited {
+            self.worker = None;
+            self.last_restart = Some(std::time::Instant::now());
+        }
+        exited
+    }
+
+    async fn submit_pixels(&mut self, pixels: &[u8]) -> Result<EncodedFrame> {
+        self.submit(Request::Frame {
+            pixels,
+            rate: self.rate,
+        })
+        .await
+    }
+    #[cfg(windows)]
+    async fn submit_texture(&mut self, pixels: &crate::NativePixelBuffer) -> Result<EncodedFrame> {
+        let child = &self
+            .worker
+            .as_ref()
+            .context("missing texture worker")?
+            .child;
+        let handle = pixels.duplicate(child)?;
+        self.submit(Request::Texture {
+            handle,
+            rate: self.rate,
+        })
+        .await
+    }
+
     async fn ensure_worker(&mut self) -> Result<()> {
         #[cfg(windows)]
         if std::mem::take(&mut self.force_key)
@@ -658,6 +721,7 @@ impl HardwareEncoder {
                     codec.as_deref().is_none_or(valid_avc_codec),
                     "invalid native codec profile"
                 );
+                worker.produced |= !data.is_empty();
                 Ok(EncodedFrame { data, key, codec })
             }
             _ => {
