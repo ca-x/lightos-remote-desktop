@@ -31,7 +31,9 @@ mod selection;
 pub use scaling::{RgbaScaler, fit_dimensions};
 pub mod worker_protocol;
 pub use hardware::{HardwareEncoders, WorkerDeadlines};
-pub use selection::{BackendPreference, EncoderBackend, choose_h264_backend};
+pub use selection::{
+    AvcProfiles, BackendPreference, EncoderBackend, EncoderSelection, choose_h264_backend,
+};
 
 use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;

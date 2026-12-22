@@ -1,5 +1,8 @@
 //! Shared capability discovery. Hardware work never blocks a desktop handshake.
-use crate::{CodecCapability, EncoderFactory, HardwareEncoders, SoftwareEncoders};
+use crate::{
+    AvcProfiles, CodecCapability, EncoderBackend, EncoderFactory, EncoderSelection,
+    HardwareEncoders, SoftwareEncoders,
+};
 use std::{
     future::Future,
     path::PathBuf,
@@ -11,6 +14,18 @@ use tokio::sync::{OnceCell, watch};
 type Identity = Vec<(PathBuf, Option<String>)>;
 const FAILURE_TTL: Duration = Duration::from_secs(600);
 const SUCCESS_TTL: Duration = Duration::from_secs(3600);
+
+struct HevcProbe {
+    backend: EncoderBackend,
+    expires: Instant,
+    supported: bool,
+}
+
+#[derive(Default)]
+struct HevcState {
+    identity: Identity,
+    probes: Vec<HevcProbe>,
+}
 
 struct Cached {
     identity: Identity,
@@ -29,6 +44,7 @@ pub struct CapabilityCache {
     software: OnceCell<Vec<CodecCapability>>,
     hardware: Mutex<HardwareState>,
     changed: watch::Sender<u64>,
+    hevc: tokio::sync::Mutex<HevcState>,
 }
 impl Default for CapabilityCache {
     fn default() -> Self {
@@ -36,10 +52,53 @@ impl Default for CapabilityCache {
             software: OnceCell::new(),
             hardware: Mutex::new(HardwareState::default()),
             changed: watch::channel(0).0,
+            hevc: Default::default(),
         }
     }
 }
 impl CapabilityCache {
+    /// Use the same generation as the live pipeline, or the already verified
+    /// software subset while a driver is still being probed.
+    pub fn avc_profiles(&self, selection: &EncoderSelection) -> AvcProfiles {
+        if let Some(all) = self.initialized_snapshot() {
+            selection.avc_profiles(&all)
+        } else {
+            selection.avc_profiles(&self.snapshot())
+        }
+    }
+
+    /// Probe on demand only for receivers that offer HEVC. This lock is
+    /// independent from AVC discovery and never taken on the frame path.
+    pub async fn hevc_backend(&self, selection: &EncoderSelection) -> Option<EncoderBackend> {
+        let hardware = HardwareEncoders::discover();
+        let identity = hardware.identity();
+        let mut state = self.hevc.lock().await;
+        if state.identity != identity {
+            state.probes.clear();
+            state.identity = identity;
+        }
+        state.probes.retain(|probe| probe.expires > Instant::now());
+        for backend in selection.hevc_candidates() {
+            let found = state.probes.iter().find(|p| p.backend == backend);
+            let supported = if let Some(probe) = found {
+                probe.supported
+            } else {
+                let supported = hardware.probe_format(backend, true).await.is_ok();
+                let ttl = Duration::from_secs(if supported { 60 } else { 8 });
+                state.probes.push(HevcProbe {
+                    backend,
+                    expires: Instant::now() + ttl,
+                    supported,
+                });
+                supported
+            };
+            if supported {
+                return Some(backend);
+            }
+        }
+        None
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }

@@ -81,6 +81,65 @@ pub fn valid_avc_codec(value: &str) -> bool {
     })
 }
 
+/// Per-controller choices. A failing HEVC profile does not rule out AVC on
+/// the same device. A rejected AVC backend stays excluded across transports.
+#[derive(Clone, Default)]
+pub struct EncoderSelection {
+    pub preference: BackendPreference,
+    rejected: Vec<EncoderBackend>,
+    rejected_hevc: Vec<EncoderBackend>,
+}
+
+impl EncoderSelection {
+    pub fn reject(&mut self, backend: EncoderBackend, hevc: bool) {
+        let list = if hevc {
+            &mut self.rejected_hevc
+        } else {
+            &mut self.rejected
+        };
+        if !list.contains(&backend) {
+            list.push(backend);
+        }
+    }
+
+    pub fn h264(&self, capabilities: &[CodecCapability]) -> Option<EncoderBackend> {
+        choose_h264_backend(self.preference, capabilities, &self.rejected)
+    }
+
+    // VA-API emits Main (CABAC). Keep Baseline independently negotiable.
+    pub(crate) fn avc_profiles(&self, capabilities: &[CodecCapability]) -> AvcProfiles {
+        let selected = self.h264(capabilities);
+        if selected != Some(EncoderBackend::Vaapi) {
+            return AvcProfiles {
+                baseline: selected,
+                main: None,
+            };
+        }
+        let mut baseline = self.clone();
+        baseline.reject(EncoderBackend::Vaapi, false);
+        AvcProfiles {
+            baseline: baseline.h264(capabilities),
+            main: selected,
+        }
+    }
+
+    pub(crate) fn hevc_candidates(&self) -> impl Iterator<Item = EncoderBackend> + '_ {
+        let mut candidates = EncoderBackend::HARDWARE;
+        candidates.sort_by_key(|&backend| Some(backend) != self.preference.requested_backend());
+        candidates.into_iter().filter(|backend| {
+            backend.supported_platform()
+                && !self.rejected.contains(backend)
+                && !self.rejected_hevc.contains(backend)
+                && !(*backend == EncoderBackend::Amf && cfg!(target_os = "linux"))
+        })
+    }
+}
+
+pub struct AvcProfiles {
+    pub baseline: Option<EncoderBackend>,
+    pub main: Option<EncoderBackend>,
+}
+
 /// Only select complete successful probes. Exclusions are per connection, so a
 /// failed driver or rejected browser profile is not retried in a fallback loop.
 pub fn choose_h264_backend(

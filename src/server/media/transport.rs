@@ -60,8 +60,7 @@ impl Media<'_> {
                     id,
                     sdp.to_owned(),
                     value["video_codec"] == "h264",
-                    self.pipeline.preference,
-                    self.pipeline.excluded.clone(),
+                    self.pipeline.selection.clone(),
                     self.state,
                     self.events.clone(),
                 ));

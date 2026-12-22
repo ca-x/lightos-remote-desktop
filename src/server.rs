@@ -23,9 +23,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use display_control::{DisplayController, DisplayMode, DisplayOutput};
 use futures_util::{SinkExt, Stream, StreamExt, stream::SplitSink};
 use media_codec::{
-    BackendPreference, CapabilityCache, EncoderBackend, EncoderFactory, EncoderRate,
+    CapabilityCache, EncoderBackend, EncoderFactory, EncoderRate, EncoderSelection,
     EncoderSettings, HardwareEncoders, RgbaScaler, SoftwareEncoders, VideoCodec, VideoEncoder,
-    choose_h264_backend, fit_dimensions,
+    fit_dimensions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;

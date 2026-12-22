@@ -58,27 +58,12 @@ impl Drop for Link {
         self.task.abort();
     }
 }
-// Only cache probes for this process. A failed real encode still excludes
-// that backend immediately on the current connection.
-async fn hevc_supported(native: &HardwareEncoders, backend: EncoderBackend) -> bool {
-    type Probes = tokio::sync::Mutex<Vec<(EncoderBackend, Instant, bool)>>;
-    static CACHE: Probes = tokio::sync::Mutex::const_new(Vec::new());
-    let mut cache = CACHE.lock().await;
-    cache.retain(|(_, at, ok)| at.elapsed() < Duration::from_secs(if *ok { 60 } else { 8 }));
-    if let Some((_, _, ok)) = cache.iter().find(|(b, _, _)| *b == backend) {
-        return *ok;
-    }
-    let ok = native.probe_format(backend, true).await.is_ok();
-    cache.push((backend, Instant::now(), ok));
-    ok
-}
 impl Link {
     pub fn open(
         id: u64,
         offer: String,
         avc_only: bool,
-        preference: BackendPreference,
-        excluded: Vec<EncoderBackend>,
+        selection: EncoderSelection,
         state: &AppState,
         events: Events,
     ) -> Self {
@@ -94,7 +79,7 @@ impl Link {
                 frames,
                 enabled,
             };
-            if let Err(error) = session.run(offer, avc_only, preference, &excluded).await {
+            if let Err(error) = session.run(offer, avc_only, selection).await {
                 tracing::info!(%error,"WebRTC media stopped");
             }
             let _ = events.media.send((id, Event::Stop)).await;
@@ -334,8 +319,7 @@ impl Transport {
         mut self,
         offer: String,
         avc_only: bool,
-        preference: BackendPreference,
-        excluded: &[EncoderBackend],
+        selection: EncoderSelection,
     ) -> Result<()> {
         ensure!(self.current(), "desktop paused");
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
@@ -352,53 +336,27 @@ impl Transport {
         if !cache.initialized() {
             let _ = timeout(Duration::from_millis(1800), changed.changed()).await;
         }
-        let capabilities = cache.snapshot();
-        let preferred = choose_h264_backend(preference, &capabilities, excluded);
-        // VA-API emits Main (CABAC). Only send it to peers advertising Main.
-        // Keep Baseline as a separate path for older receivers.
-        let main = preferred.filter(|&b| b == EncoderBackend::Vaapi);
-        if main.is_some() {
-            paths.push(VideoPath {
-                codec: Codec::H264Main,
-                encoder: Encoder::Hardware,
-                decoder: Decoder::Unknown,
-            });
-        }
-        let mut baseline_exclusions = excluded.to_vec();
-        baseline_exclusions.push(EncoderBackend::Vaapi);
-        let avc = choose_h264_backend(preference, &capabilities, &baseline_exclusions);
-        if let Some(backend) = avc {
-            paths.push(VideoPath {
-                codec: Codec::H264,
-                encoder: if backend.is_hardware() {
-                    Encoder::Hardware
-                } else {
-                    Encoder::Software
-                },
-                decoder: Decoder::Unknown,
-            });
-        }
-        let mut hevc = None;
-        if !avc_only && offer.to_ascii_lowercase().contains("h265/90000") {
-            let native = HardwareEncoders::discover();
-            let mut candidates = EncoderBackend::HARDWARE;
-            candidates.sort_by_key(|&backend| Some(backend) != preference.requested_backend());
-            for backend in candidates {
-                if !backend.supported_platform()
-                    || excluded.contains(&backend)
-                    || backend == EncoderBackend::Amf && cfg!(target_os = "linux")
-                {
-                    continue;
-                }
-                if hevc_supported(&native, backend).await {
-                    hevc = Some(backend);
-                    paths.push(VideoPath {
-                        codec: Codec::H265,
-                        encoder: Encoder::Hardware,
-                        decoder: Decoder::Unknown,
-                    });
-                    break;
-                }
+        let profiles = cache.avc_profiles(&selection);
+        let hevc = if !avc_only && offer.to_ascii_lowercase().contains("h265/90000") {
+            cache.hevc_backend(&selection).await
+        } else {
+            None
+        };
+        for (codec, backend) in [
+            (Codec::H264Main, profiles.main),
+            (Codec::H264, profiles.baseline),
+            (Codec::H265, hevc),
+        ] {
+            if let Some(backend) = backend {
+                paths.push(VideoPath {
+                    codec,
+                    encoder: if backend.is_hardware() {
+                        Encoder::Hardware
+                    } else {
+                        Encoder::Software
+                    },
+                    decoder: Decoder::Unknown,
+                });
             }
         }
         let mut config = RtcConfig::new(SocketAddr::from((ip, port)), paths);
@@ -415,8 +373,8 @@ impl Transport {
         let h265 = selected.video.codec == Codec::H265;
         let backend = match selected.video.codec {
             Codec::H265 => hevc,
-            Codec::H264Main => main,
-            Codec::H264 => avc,
+            Codec::H264Main => profiles.main,
+            Codec::H264 => profiles.baseline,
         }
         .context("encoder unavailable")?;
         if !ip.is_loopback() {

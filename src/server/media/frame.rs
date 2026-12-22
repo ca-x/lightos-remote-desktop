@@ -281,11 +281,7 @@ impl Media<'_> {
     ) -> FrameResult<()> {
         if let Some(link) = self.live_link() {
             tracing::warn!(%error,transport=?self.transport,"RTC encoder failed");
-            if !link.hevc
-                && let Some(backend) = self.pipeline.selected
-            {
-                self.pipeline.exclude(backend);
-            }
+            self.pipeline.reject(format!("{error:#}"), link.hevc);
             self.stop_rtc(writer).await?;
             return Err(FrameError::Discard);
         }

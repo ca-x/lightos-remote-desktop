@@ -5,8 +5,7 @@ use super::*;
 pub(super) struct Pipeline {
     hardware: HardwareEncoders,
     pub capabilities: Arc<[CodecCapability]>,
-    pub preference: BackendPreference,
-    pub excluded: Vec<EncoderBackend>,
+    pub selection: EncoderSelection,
     failures: Vec<(EncoderBackend, String)>,
     pub selected: Option<EncoderBackend>,
     pub fallback_reason: Option<String>,
@@ -24,8 +23,7 @@ impl Pipeline {
         Self {
             hardware: HardwareEncoders::discover(),
             capabilities: capabilities.into(),
-            preference: BackendPreference::Auto,
-            excluded: Vec::new(),
+            selection: EncoderSelection::default(),
             failures: Vec::new(),
             selected: None,
             fallback_reason: None,
@@ -86,7 +84,7 @@ impl Pipeline {
     }
 
     fn choose(&self) -> Option<EncoderBackend> {
-        choose_h264_backend(self.preference, &self.capabilities, &self.excluded)
+        self.selection.h264(&self.capabilities)
     }
     fn dynamic_rate(&self) -> bool {
         self.selected.is_some_and(|backend| {
@@ -100,7 +98,7 @@ impl Pipeline {
             .get("backend")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
         {
-            self.preference = pref;
+            self.selection.preference = pref;
         }
     }
 
@@ -137,6 +135,7 @@ impl Pipeline {
         let scalable = self.dynamic_rate();
         flow.send_modify(|flow| flow.set_quality_scalable(scalable));
         if self
+            .selection
             .preference
             .requested_backend()
             .is_some_and(|backend| Some(backend) == self.selected)
@@ -145,15 +144,12 @@ impl Pipeline {
         }
     }
 
-    pub fn exclude(&mut self, backend: EncoderBackend) {
-        if !self.excluded.contains(&backend) {
-            self.excluded.push(backend);
-        }
-    }
-    fn reject(&mut self, reason: String) {
+    pub fn reject(&mut self, reason: String, hevc: bool) {
         if let Some(active) = self.selected.take() {
-            self.exclude(active);
-            self.failures.push((active, reason.clone()));
+            self.selection.reject(active, hevc);
+            if !hevc {
+                self.failures.push((active, reason.clone()));
+            }
         }
         self.fallback_reason = Some(reason);
     }
@@ -180,7 +176,7 @@ impl Pipeline {
     }
 
     pub fn fallback(&mut self, reason: String, flow: &watch::Sender<FrameScheduler>, quality: u8) {
-        self.reject(reason);
+        self.reject(reason, false);
         self.set_socket_backend(self.choose(), flow, quality);
     }
 
@@ -207,10 +203,10 @@ impl Pipeline {
                     )
                 })
                 .unwrap_or_else(|| format!("Browser rejected {rejected} H264 profile"));
-            self.reject(reason);
+            self.reject(reason, false);
         }
         let next = self.choose();
-        if let Some(requested) = self.preference.requested_backend()
+        if let Some(requested) = self.selection.preference.requested_backend()
             && next != Some(requested)
         {
             let prior = self
