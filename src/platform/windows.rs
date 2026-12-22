@@ -962,7 +962,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             let mut buffer = frame.buffer()?;
             let stride = buffer.row_pitch();
             let pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
-            Frame::new(width, height, pixels.into())
+            Frame::new(width, height, pixels)
         };
         result.capture_duration = Some(started.elapsed());
         result.texture_demand = Some(self.texture_demand.clone());
@@ -1064,7 +1064,7 @@ impl Drop for WindowsCapture {
     }
 }
 
-fn pack_rgba(source: &[u8], width: u32, height: u32, stride: u32) -> Result<Vec<u8>> {
+fn pack_rgba(source: &[u8], width: u32, height: u32, stride: u32) -> Result<Arc<[u8]>> {
     let row = usize::try_from(width)?
         .checked_mul(4)
         .context("frame row overflow")?;
@@ -1076,11 +1076,16 @@ fn pack_rgba(source: &[u8], width: u32, height: u32, stride: u32) -> Result<Vec<
         source.len() >= required,
         "capture buffer is shorter than its stride"
     );
+    // Both capture APIs map a borrowed staging surface. On a packed
+    // texture copy straight into the shared frame without a second 4K copy.
+    if row == stride {
+        return Ok(Arc::from(&source[..required]));
+    }
     let mut pixels = Vec::with_capacity(row.checked_mul(height).context("frame size overflow")?);
     for y in 0..height {
         pixels.extend_from_slice(&source[y * stride..y * stride + row]);
     }
-    Ok(pixels)
+    Ok(pixels.into())
 }
 
 pub(crate) fn current_session_id() -> Result<u32> {
@@ -1322,7 +1327,7 @@ mod tests {
     #[test]
     fn packed_rgba_skips_row_padding() {
         let pixels = pack_rgba(&[1, 2, 3, 4, 99, 99, 5, 6, 7, 8, 88, 88], 1, 2, 6).unwrap();
-        assert_eq!(pixels, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(pixels.as_ref(), &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(pack_rgba(&[1, 2, 3, 4], 1, 2, 4).is_err());
     }
 }

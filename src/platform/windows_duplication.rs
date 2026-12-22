@@ -107,11 +107,11 @@ impl Capture {
             let stride = buffer.row_pitch();
             let mut pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
             if bgra {
-                for pixel in pixels.as_chunks_mut::<4>().0 {
+                for pixel in Arc::make_mut(&mut pixels).as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
             }
-            Frame::new(width, height, pixels.into())
+            Frame::new(width, height, pixels)
         };
         result.capture_duration = Some(started.elapsed());
         result.texture_demand = Some(self.demand.clone());
