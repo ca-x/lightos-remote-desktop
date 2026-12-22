@@ -153,6 +153,7 @@ export function createClient(options: ClientOptions = {}) {
     try {
       const current: DesktopPeer = new DesktopPeer({
         send, translate,
+        controlActive: () => performance.now() - connection.lastActivity < 2400,
         // No preceding socket video request sets the encoder in RTC-only mode.
         backend: transportPreference === "webrtc" && backendSelection ? backendPreference : undefined,
         frame(video, codec, backend, width, height, embedded) {

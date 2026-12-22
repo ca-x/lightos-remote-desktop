@@ -83,7 +83,7 @@ impl Media<'_> {
     fn dimensions(&mut self, source: (u32, u32), video: bool, budget: Option<u64>) -> (u32, u32) {
         let flow = self.flow.borrow();
         let limit = if flow.sequenced() {
-            self.refresh_scale.bounds(
+            self.link_scale.bounds(
                 self.strategy,
                 source,
                 self.bounds.for_frame(source),

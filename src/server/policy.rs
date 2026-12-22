@@ -4,25 +4,38 @@ use super::{EncoderBackend, EncoderRate, RateTarget, SchedulingStrategy, backend
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-pub(super) struct RefreshScale {
+pub(super) struct LinkScale {
     limit: Option<u32>,
     candidate: Option<(u32, Instant)>,
 }
 
-impl RefreshScale {
+impl LinkScale {
     // Quantize the link estimate. A resolution change recreates the encoder,
     // so a transient bandwidth dip must not cause a pair of keyframes.
-    fn long_edge(&mut self, bps: u64, fps: u32) -> u32 {
-        let per_picture = bps.saturating_sub(96_000) / u64::from(fps.max(1));
-        let requested = match per_picture {
-            ..=6_000 => 640,
-            6_001..=12_000 => 960,
-            12_001..=24_000 => 1280,
-            24_001..=50_000 => 1920,
-            50_001..=100_000 => 2560,
+    fn long_edge(&mut self, bps: u64, fps: u32, automatic: bool) -> u32 {
+        // Size the *encoded* surface from the same usable rate as the pacer.
+        // Auto budgets for readable desktop content at 30 updates/s. Refresh
+        // first accepts fewer bits per pixel to reach the viewer's full rate.
+        let (cadence, milli_bpp) = if automatic {
+            (fps.min(30), 24)
+        } else {
+            (fps, 12)
+        };
+        let pixels =
+            rtc::video_budget(bps).saturating_mul(1000) / (u64::from(cadence.max(1)) * milli_bpp);
+        let requested = match pixels {
+            0..230_400 => 480,
+            230_400..518_400 => 640,
+            518_400..921_600 => 960,
+            921_600..2_073_600 => 1280,
+            2_073_600..3_686_400 => 1920,
+            3_686_400..8_294_400 => 2560,
             _ => 3840,
         };
-        let current = *self.limit.get_or_insert(requested);
+        // The first estimate is a startup default, not a path measurement.
+        let current = *self
+            .limit
+            .get_or_insert(if automatic { 3840 } else { requested });
         if requested == current {
             self.candidate = None;
         } else if let Some((next, since)) = self.candidate
@@ -50,9 +63,18 @@ impl RefreshScale {
     ) -> Option<(u32, u32)> {
         let (long, short) = match strategy {
             SchedulingStrategy::DataSaver => (960, 540),
+            SchedulingStrategy::Auto => {
+                let Some(bps) = link_bps else { return viewport };
+                let edge = self.long_edge(bps, fps, true);
+                // Avoid an unnecessary resize of square or portrait viewports.
+                if source.0.max(source.1) <= edge {
+                    return viewport;
+                }
+                (edge, edge)
+            }
             SchedulingStrategy::RefreshFirst => {
                 // On the socket path ACK pressure governs quality and pacing.
-                let edge = link_bps.map_or(1920, |bps| self.long_edge(bps, fps));
+                let edge = link_bps.map_or(1920, |bps| self.long_edge(bps, fps, false));
                 (edge, edge * 9 / 16)
             }
             SchedulingStrategy::QualityFirst => return None,

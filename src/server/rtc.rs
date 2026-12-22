@@ -24,6 +24,11 @@ pub(super) struct Events {
 
 pub(super) const RECOVERY_MS: u32 = 220;
 
+/// Reserve room for audio/control and transport headers before admitting video.
+pub(super) fn video_budget(bps: u64) -> u64 {
+    bps.saturating_sub(96_000).saturating_mul(9) / 10
+}
+
 pub(super) struct FrameTiming {
     pub captured: Instant,
     pub started: Instant,
@@ -151,7 +156,7 @@ impl Link {
         strategy: SchedulingStrategy,
     ) -> EncoderRate {
         let base = strategy.bitrate(media_codec::default_bitrate_for_fps(width, height, cap));
-        let budget = (self.budget.saturating_sub(96_000) * 9 / 10).clamp(96_000, 80_000_000) as u32;
+        let budget = video_budget(self.budget).clamp(96_000, 80_000_000) as u32;
         // Only scheduled refinements can spend the preceding idle
         // interval on detail. The hardware codec clock stays fixed.
         // Keep the live frame budget and RTP pacer independent of this hint.
@@ -237,7 +242,7 @@ impl Link {
         } else {
             self.recent_bits = None;
         }
-        let available = self.budget.saturating_sub(96_000) as f64 * 0.9;
+        let available = video_budget(self.budget) as f64;
         let network = available / bits;
         self.cost_ms = self.cost_ms * 0.85 + at.elapsed().as_secs_f64() * 150.;
         let ceiling = f64::from(fps.max(1));

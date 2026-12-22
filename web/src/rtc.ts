@@ -5,6 +5,7 @@ type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
   backend?: string;
   send: Send;
+  controlActive(): boolean;
   translate: (text: string) => string;
   frame(video: HTMLVideoElement | VideoFrame, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
   failed(retryAVC: boolean): void;
@@ -24,6 +25,7 @@ export class DesktopPeer {
   private embedded = false;
   private timeout = 0;
   private stalled = 0;
+  private disconnectedAt = 0;
   private packets = 0;
   private canRefresh = false;
   private idleFeedback = false;
@@ -46,12 +48,20 @@ export class DesktopPeer {
     this.video.muted = this.sink.muted = true;
     this.video.playsInline = true;
     this.pc.onconnectionstatechange = () => {
-      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") this.fail();
-      if (this.pc.connectionState === "disconnected") {
-        clearTimeout(this.stalled);
-        this.stalled = window.setTimeout(() => {
-          if (this.pc.connectionState === "disconnected") this.fail();
-        }, 2400);
+      if (this.closed) return;
+      const state = this.pc.connectionState;
+      clearTimeout(this.stalled);
+      if (state === "failed" || state === "closed") this.fail();
+      else if (state === "disconnected") {
+        this.disconnectedAt ||= performance.now();
+        this.stalled = window.setTimeout(this.checkDisconnect, 2400);
+      } else if (state === "connected" && this.disconnectedAt) {
+        const missed = this.lastFrame <= this.disconnectedAt;
+        this.disconnectedAt = 0;
+        this.noPictureSince = 0;
+        if (missed && this.playing && this.canRefresh && !document.hidden) {
+          this.hooks.send({type:"rtc_refresh",id:this.id});
+        }
       }
     };
     this.pc.ontrack = ({track}) => {
@@ -66,6 +76,17 @@ export class DesktopPeer {
     this.timeout = window.setTimeout(() => this.fail(), 6500);
     void this.offer(audio).catch(() => this.fail());
   }
+  private checkDisconnect = () => {
+    if (this.closed || this.pc.connectionState !== "disconnected") return;
+    // If both paths went silent, a TCP fallback is also waiting for recovery.
+    // Give established ICE a bounded chance to resume without losing the peer.
+    // Keep the normal failover deadline for an isolated UDP outage.
+    if (this.playing && !this.hooks.controlActive() && performance.now() - this.disconnectedAt < 12_000) {
+      this.stalled = window.setTimeout(this.checkDisconnect, 500);
+      return;
+    }
+    this.fail();
+  };
   private async offer(audio: boolean) {
     const transceiver = this.pc.addTransceiver("video", {direction:"recvonly"});
     if (this.preference === "h264") {

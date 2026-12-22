@@ -39,7 +39,7 @@ pub(super) struct Media<'a> {
     capture_paused: bool,
     bounds: VideoBounds,
     strategy: SchedulingStrategy,
-    refresh_scale: policy::RefreshScale,
+    link_scale: policy::LinkScale,
     detail: policy::Refinements,
     transport: VideoTransport,
     flow: watch::Sender<FrameScheduler>,
@@ -76,7 +76,7 @@ impl<'a> Media<'a> {
             capture_paused: false,
             bounds: VideoBounds::default(),
             strategy: SchedulingStrategy::Auto,
-            refresh_scale: policy::RefreshScale::default(),
+            link_scale: policy::LinkScale::default(),
             detail: policy::Refinements::default(),
             rtc: None,
             last_offer: 0,
@@ -121,6 +121,7 @@ impl<'a> Media<'a> {
         self.detail = Default::default();
         self.metrics = Default::default();
         self.bounds.cancel_resize();
+        self.link_scale = Default::default();
         self.flow.send_modify(FrameScheduler::reset);
     }
 
@@ -161,7 +162,7 @@ impl<'a> Media<'a> {
         let requested = self.flow.borrow().strategy();
         if requested != self.strategy {
             self.strategy = requested;
-            self.refresh_scale = Default::default();
+            self.link_scale = Default::default();
             // A strategy refresh on an idle desktop must arm bounded detail
             // passes. Keep reference pixels unless dimensions actually change.
             self.detail = Default::default();
