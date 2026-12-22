@@ -46,6 +46,7 @@ pub(super) struct Link {
     pub deadline: Instant,
     pub budget: u64,
     cadence: f64,
+    following_capture: bool,
     cost_ms: f64,
     recent_bits: Option<((u32, u32), scene::Scene, f64)>,
     pub metadata: Option<(u32, u32, bool)>,
@@ -95,6 +96,7 @@ impl Link {
             deadline: Instant::now(),
             budget: 4_000_000,
             cadence: 0.,
+            following_capture: false,
             cost_ms: 0.,
             recent_bits: None,
             metadata: None,
@@ -125,6 +127,7 @@ impl Link {
     pub fn strategy_changed(&mut self) {
         self.deadline = Instant::now();
         self.cadence = 0.;
+        self.following_capture = false;
         self.recent_bits = None;
         self.refresh = true;
     }
@@ -278,7 +281,25 @@ impl Link {
                 .max(self.cost_ms / 950.);
             period = period.min(Duration::from_secs_f64(seconds));
         }
-        self.deadline = stream_scheduler::pacing_anchor(self.deadline, at, period) + period;
+        let mut anchor = stream_scheduler::pacing_anchor(self.deadline, at, period);
+        // A gradual bandwidth ramp can reach display rate with the sender
+        // still almost one refresh behind capture. Rephase once on reaching
+        // the cap. Never borrow another slot on small estimate fluctuations.
+        if self.cadence < ceiling * 0.9 || at.saturating_duration_since(self.deadline) > period {
+            self.following_capture = false;
+        }
+        if !self.following_capture
+            && !refinement
+            && !self.refresh
+            && ceiling >= 40.
+            && self.cadence == ceiling
+        {
+            self.following_capture = true;
+            anchor = at
+                - at.saturating_duration_since(anchor.min(captured))
+                    .min(period);
+        }
+        self.deadline = anchor + period;
         // Skipping a raw frame for rate control preserves the reference chain.
         // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;
