@@ -224,9 +224,9 @@ delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 struct Buffer {
     handle: wl_buffer::WlBuffer,
     map: memmap2::Mmap,
-    // The latest frame and the previous image used for change detection
-    // normally refer to the same allocation. Retain one more for the next copy.
-    snapshots: [Arc<[u8]>; 2],
+    // Allocate lazily. One surface can be in the encoder while another is
+    // still the latest published frame. The third slot is for the next copy.
+    snapshots: [Arc<[u8]>; 3],
     width: u32,
     height: u32,
     format: wl_shm::Format,
@@ -302,12 +302,16 @@ impl Buffer {
     }
     fn pixels(&mut self) -> Arc<[u8]> {
         // Ready transfers the mapping back to us until the next capture.
-        // An asynchronous encoder may still hold either snapshot. If both
-        // are in use, replace only our reference and never wait for a reader.
-        if Arc::get_mut(&mut self.snapshots[0]).is_none() {
-            self.snapshots.swap(0, 1);
-        }
-        let slot = &mut self.snapshots[0];
+        // If all are in use, replace only our reference. Never block capture
+        // waiting for an asynchronous reader to release its snapshot.
+        // Empty slices may share the default Arc allocation. They are
+        // still unused slots even when get_mut cannot borrow them.
+        let index = self
+            .snapshots
+            .iter_mut()
+            .position(|slot| slot.is_empty() || Arc::get_mut(slot).is_some())
+            .unwrap_or(0);
+        let slot = &mut self.snapshots[index];
         match Arc::get_mut(slot) {
             Some(dst) if dst.len() == self.map.len() => dst.copy_from_slice(&self.map),
             _ => *slot = Arc::from(&self.map[..]),
