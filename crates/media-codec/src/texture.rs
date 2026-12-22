@@ -37,6 +37,10 @@ pub struct NativePixelBuffer {
 }
 
 impl NativePixelBuffer {
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub(crate) fn duplicate(&self, child: &tokio::process::Child) -> Result<u64> {
         let process = child.raw_handle().context("video worker exited")?;
         let mut target = std::ptr::null_mut();

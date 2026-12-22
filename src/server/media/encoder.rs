@@ -237,13 +237,16 @@ impl Pipeline {
     }
 
     pub fn direct(&self, frame: &backend::Frame, video: bool, size: (u32, u32)) -> bool {
-        // WGC must still produce CPU pixels for JPEG, resizing and MFT.
+        // The NVENC worker can downscale a shared D3D11 texture. VA-API
+        // still needs a same-size surface. Keep JPEG and MFT on CPU pixels.
         let direct = video
-            && size == (frame.width, frame.height)
-            && matches!(
-                self.selected,
-                Some(EncoderBackend::Nvenc | EncoderBackend::Vaapi)
-            )
+            && match self.selected {
+                Some(EncoderBackend::Nvenc) if cfg!(windows) => true,
+                Some(EncoderBackend::Nvenc | EncoderBackend::Vaapi) => {
+                    size == (frame.width, frame.height)
+                }
+                _ => false,
+            }
             && self
                 .encoder
                 .as_ref()

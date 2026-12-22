@@ -565,7 +565,14 @@ impl VideoEncoder for HardwareEncoder {
             if let Some(mut worker) = self.worker.take() {
                 worker.stop().await
             }
-            self.encode(pixels.rgba()?).await
+            // Import or GPU scaling may fail on the first resized frame.
+            // Retry the same pixels at the negotiated size, off the I/O task.
+            let size = self.dimensions();
+            let rgba = tokio::task::spawn_blocking(move || {
+                crate::RgbaScaler::default().resize(pixels.rgba()?, pixels.dimensions(), size)
+            })
+            .await??;
+            self.encode(rgba).await
         })
     }
 }

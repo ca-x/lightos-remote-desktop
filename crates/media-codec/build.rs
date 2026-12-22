@@ -12,7 +12,13 @@ fn main() {
         ] {
             println!("cargo:rustc-link-lib={lib}");
         }
-        for path in ["mf.cpp", "nvidia.cpp", "texture.cpp", "nvEncodeAPI.h"] {
+        for path in [
+            "mf.cpp",
+            "nvidia.cpp",
+            "nvidia_scale.h",
+            "texture.cpp",
+            "nvEncodeAPI.h",
+        ] {
             println!("cargo:rerun-if-changed=src/native/{path}");
         }
     }

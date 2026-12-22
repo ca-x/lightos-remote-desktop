@@ -21,11 +21,13 @@ using Microsoft::WRL::ComPtr;
     if (FAILED(result_))                                                       \
       return result_;                                                          \
   } while (false)
+#include "nvidia_scale.h"
 namespace {
 struct Nvidia {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> gpu;
   ComPtr<ID3D11Texture2D> texture;
+  DesktopScaler scaler;
   NV_ENCODE_API_FUNCTION_LIST api = {};
   NV_ENC_INITIALIZE_PARAMS init = {};
   NV_ENC_CONFIG config = {};
@@ -136,6 +138,8 @@ struct Nvidia {
     tex.Height = h;
     tex.Format = packed ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_NV12;
     tex.ArraySize = tex.MipLevels = tex.SampleDesc.Count = 1;
+    if (packed)
+      tex.BindFlags = D3D11_BIND_RENDER_TARGET;
     DX(device->CreateTexture2D(&tex, nullptr, &texture));
     NV_ENC_REGISTER_RESOURCE reg = {};
     reg.version = NV_ENC_REGISTER_RESOURCE_VER;
@@ -164,11 +168,19 @@ struct Nvidia {
     DX(sharedDevice->OpenSharedResource1(handle, IID_PPV_ARGS(&source)));
     D3D11_TEXTURE2D_DESC desc = {};
     source->GetDesc(&desc);
-    if (desc.Width != init.encodeWidth || desc.Height != init.encodeHeight ||
+    if (desc.Width < init.encodeWidth || desc.Height < init.encodeHeight ||
+        desc.Width > 3840 || desc.Height > 3840 || desc.Width * desc.Height > 3840 * 2160 ||
         (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
          desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) || desc.ArraySize != 1 ||
         desc.MipLevels != 1 || desc.SampleDesc.Count != 1)
       return E_INVALIDARG;
+    DX(source.As(&mutex));
+    if (desc.Width != init.encodeWidth || desc.Height != init.encodeHeight) {
+      // Sampling a BGRA or RGBA view always returns logical RGBA components.
+      bgraFrame = false;
+      return scaler.scale(device.Get(), gpu.Get(), source.Get(), texture.Get(),
+                          mutex.Get());
+    }
     bgraFrame = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
     if (bgraFrame && !bgraResource) {
       ComPtr<ID3D11Texture2D> input;
@@ -187,7 +199,6 @@ struct Nvidia {
       bgraResource = reg.registeredResource;
       bgraTexture = input;
     }
-    DX(source.As(&mutex));
     if (mutex->AcquireSync(0, 30) != S_OK)
       return DXGI_ERROR_WAIT_TIMEOUT;
     gpu->CopyResource(bgraFrame ? bgraTexture.Get() : texture.Get(), source.Get());
