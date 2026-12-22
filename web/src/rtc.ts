@@ -31,6 +31,10 @@ export class DesktopPeer {
   private idleFeedback = false;
   private reportedFrame = 0;
   private lastFrame = 0;
+  private lossCheck?: number;
+  private missingRtp = 0;
+  private repairAt = -Infinity;
+  private repairDelay = 320;
   private opus = false;
   playing = false;
   metrics = "";
@@ -195,22 +199,44 @@ export class DesktopPeer {
       this.video.requestVideoFrameCallback(this.draw);
     } catch { this.fail(); }
   };
-  // Piggyback on the stats cadence. No frame-by-frame acknowledgements
-  // or extra pacing loop. If a browser cannot identify the last delivered
-  // frame, keep normal RTCP repair.
+  private receivedTimestamp(): number | undefined {
+    try {
+      const rx = this.pc.getReceivers().find(r => r.track.kind === "video");
+      const sources = rx?.getSynchronizationSources?.();
+      if (sources?.length === 1 && Number.isInteger(sources[0].rtpTimestamp)) return sources[0].rtpTimestamp;
+    } catch { /* Optional browser statistic. Keep native RTCP recovery. */ }
+  }
+  private requestRepair() {
+    const now = performance.now();
+    if (!this.closed && this.playing && this.canRefresh && !document.hidden &&
+        this.pc.connectionState === "connected" && !this.pending && now - this.repairAt >= 950 &&
+        this.hooks.send({type:"rtc_refresh",id:this.id})) this.repairAt = now;
+  }
+  // A NACK can arrive just before the desktop stops changing. One bounded
+  // check lets retransmissions win without waiting for the idle PLI timer.
+  private checkLoss(rtp: unknown) {
+    if (!this.playing || !this.canRefresh || document.hidden || typeof rtp !== "number" ||
+        !Number.isInteger(rtp) || rtp < 0 || rtp > 0xffffffff) return;
+    this.missingRtp = rtp;
+    if (this.lossCheck !== undefined) return;
+    this.lossCheck = window.setTimeout(() => {
+      this.lossCheck = undefined;
+      if (this.closed || document.hidden || performance.now() - this.lastFrame < this.repairDelay - 5) return;
+      const received = this.receivedTimestamp();
+      if (received === undefined) return;
+      const behind = (this.missingRtp - received) >>> 0;
+      if (behind > 0 && behind < 0x80000000) this.requestRepair();
+    }, this.repairDelay);
+  }
+  // Piggyback on the stats cadence without per-frame acknowledgements.
   private reportIdleFrame() {
     if (!this.idleFeedback || !this.playing || document.hidden || this.pending ||
         this.pc.connectionState !== "connected" || this.reportedFrame === this.lastFrame ||
         performance.now() - this.lastFrame < 400) return;
-    try {
-      const rx = this.pc.getReceivers().find(r => r.track.kind === "video");
-      const sources = rx?.getSynchronizationSources?.();
-      if (sources?.length !== 1) return;
-      const rtp = sources[0].rtpTimestamp;
-      if (Number.isInteger(rtp) && this.hooks.send({type:"rtc_presented", id:this.id, rtp})) {
-        this.reportedFrame = this.lastFrame;
-      }
-    } catch { /* Unsupported browser. Never disable normal recovery. */ }
+    const rtp = this.receivedTimestamp();
+    if (rtp !== undefined && this.hooks.send({type:"rtc_presented", id:this.id, rtp})) {
+      this.reportedFrame = this.lastFrame;
+    }
   }
   receive(value: Record<string, unknown>) {
     if (this.closed || value.id !== this.id) return;
@@ -231,6 +257,7 @@ export class DesktopPeer {
         this.height = Number(value.source_height);
         this.embedded = value.cursor_embedded === true;
         break;
+      case "rtc_loss": this.checkLoss(value.rtp); break;
       case "rtc_stats": {
         this.reportIdleFrame();
         const kbps = Math.round(Number(value.bps) / 1000);
@@ -240,13 +267,11 @@ export class DesktopPeer {
         const ratio = count>0 ? ((retransmits-this.previousRtx)*100/count).toFixed(1)+"%" : "—";
         this.previousRtx = retransmits;
         const rtt = typeof value.rtt_ms === "number" && value.rtt_ms >= 0 ? value.rtt_ms : undefined;
+        this.repairDelay = Math.max(320,Math.min(900,2*(rtt ?? 0)+100));
         void this.receiverStats.poll(this.pc,rtt,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();
         }, () => {
-          if (this.canRefresh && !this.closed && this.playing && !document.hidden &&
-              performance.now() - this.lastFrame > 700 && this.pc.connectionState === "connected") {
-            this.hooks.send({type:"rtc_refresh",id:this.id});
-          }
+          if (performance.now() - this.lastFrame > 700) this.requestRepair();
         });
         this.metrics = "WebRTC · " + this.codec + " · " + kbps + " kbps · RTT " + (value.rtt_ms??"—") + " ms\n" + this.hooks.translate("Loss") + " " + loss + " · " + this.hooks.translate("Retransmissions") + " " + ratio;
         // A static desktop has no packets. Only time out if media keeps arriving without a decoded frame.
@@ -292,6 +317,7 @@ export class DesktopPeer {
     this.stopAudio();
     clearTimeout(this.timeout);
     clearTimeout(this.stalled);
+    clearTimeout(this.lossCheck);
     this.input?.stop(flush);
     this.pc.close();
     this.video.srcObject = this.sink.srcObject = null;

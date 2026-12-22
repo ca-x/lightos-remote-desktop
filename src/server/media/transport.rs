@@ -125,7 +125,10 @@ impl Media<'_> {
                     self.pipeline.request_keyframe();
                 }
             }
-            rtc::Event::Rate(bps) => link.budget = bps,
+            rtc::Event::Rate(estimate, budget) => {
+                link.estimate = estimate;
+                link.budget = budget;
+            }
             rtc::Event::Stop => self.stop_rtc(writer).await?,
         }
         Ok(None)

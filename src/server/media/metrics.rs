@@ -108,6 +108,7 @@ impl Media<'_> {
         let live = self.live();
         let socket_video = self.socket_video();
         let budget = self.live_link().map(|link| link.budget);
+        let estimate = self.live_link().map(|link| link.estimate);
         let pipe = &self.pipeline;
         let max_fps = pipe.fps(self.state.config.fps);
         let metrics = &mut self.metrics;
@@ -136,7 +137,7 @@ impl Media<'_> {
             "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
             "skipped_frames":interval.skipped,"keyframes":interval.keyframes,
             "hardware":(pipe.socket_h264||live)&&pipe.selected.is_some_and(|b|b.is_hardware()),
-            "budget":budget,
+            "budget":budget,"link_estimate":estimate,
             "ack":flow.ack_summary(),"encode":metrics.encode.summary(),"send":metrics.send.summary(),
             "capture_age":metrics.age.summary(),"capture_encode":metrics.capture_encode.summary(),
             "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),

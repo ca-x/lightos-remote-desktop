@@ -1,5 +1,6 @@
 //! Transport owned by one authenticated desktop socket. Capture, encoding,
 //! control and the WebSocket fallback stay in the host.
+mod feedback;
 use super::media::FrameTiming;
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -15,7 +16,7 @@ pub(super) enum Event {
     Writable,
     Key(Option<u32>),
     Resumed,
-    Rate(u64),
+    Rate(u64, u64),
     Stop,
 }
 #[derive(Clone)]
@@ -44,6 +45,7 @@ pub(super) struct Link {
     pub presented: Option<u32>,
     pub writable: bool,
     pub deadline: Instant,
+    pub estimate: u64,
     pub budget: u64,
     cadence: f64,
     following_capture: bool,
@@ -94,7 +96,8 @@ impl Link {
             presented: None,
             writable: false,
             deadline: Instant::now(),
-            budget: 4_000_000,
+            budget: feedback::INITIAL_BPS,
+            estimate: feedback::INITIAL_BPS,
             cadence: 0.,
             following_capture: false,
             cost_ms: 0.,
@@ -447,7 +450,8 @@ impl Transport {
         }
         let mut config = RtcConfig::new(SocketAddr::from((ip, port)), paths);
         config.connect_timeout = Duration::from_secs(5);
-        config.initial_bps = 4_000_000;
+        config.initial_bps = feedback::INITIAL_BPS;
+        config.stats_interval = Duration::from_millis(250);
         config.desired_bps = 24_000_000;
         // Stop admitting new pictures after roughly two display intervals.
         // Preserve accepted references and let capture replace only raw frames.
@@ -483,6 +487,7 @@ impl Transport {
         let mut connected = false;
         let mut granted = false;
         let mut feedback = Feedback::default();
+        let mut reports = feedback::Reports::new(start);
         let mut resumed = false;
         let mut audio_start: Option<tokio::task::JoinHandle<_>> = None;
         loop {
@@ -518,13 +523,29 @@ impl Transport {
                         }))
                         .await?;
                     }
-                    Output::BandwidthEstimate(bps) => self.event(Event::Rate(bps)).await?,
+                    Output::BandwidthEstimate(bps) => {
+                        if let Some((estimate, budget)) = reports.update(Some(bps), Instant::now())
+                        {
+                            self.event(Event::Rate(estimate, budget)).await?;
+                        }
+                    }
                     Output::Stats(s) => {
                         #[cfg(windows)]
                         video_timer.release_if_idle();
+                        let now = Instant::now();
+                        let check = reports.observe(now, s, rtc.last_video_timestamp());
+                        if let Some((estimate, budget)) = reports.update(None, now) {
+                            self.event(Event::Rate(estimate, budget)).await?;
+                        }
+                        if let Some(rtp) = check {
+                            self.signal(json!({"type":"rtc_loss","rtp":rtp})).await?;
+                        }
+                        let Some(bps) = reports.bitrate(now, s.bytes_sent) else {
+                            continue;
+                        };
                         self.signal(
                             json!({"type":"rtc_stats","rtt_ms":s.rtt.map(|d|d.as_millis()),
-                        "loss":s.loss_fraction,"bps":s.send_bps,"packets":s.video_packets,
+                        "loss":s.loss_fraction,"bps":bps,"packets":s.video_packets,
                         "nacks":s.video_nacks,"plis":s.video_plis,"firs":s.video_firs,
                         "retransmits":s.video_retransmits,"opus_packets":samples}),
                         )
