@@ -1,0 +1,342 @@
+//! Raw captures are borrowed from a latest-only watch, then held by Arc only
+//! while scaling/encoding. An encoded access unit must be submitted intact or
+//! invalidate its reference chain. The socket owns its packet until write ends.
+//! No raw frame or encoded buffer lives in a timer, metric, or retry queue.
+use super::*;
+
+pub(super) struct Pixels {
+    pub raw: Arc<backend::Frame>,
+    pub native: bool,
+    scaled: Option<Arc<[u8]>>,
+}
+impl Pixels {
+    pub fn rgba(&self) -> anyhow::Result<Arc<[u8]>> {
+        match &self.scaled {
+            Some(rgba) => Ok(rgba.clone()),
+            None => self.raw.rgba_pixels(),
+        }
+    }
+}
+
+pub(super) struct Picture {
+    pub epoch: u64,
+    pub source: (u32, u32),
+    pub size: (u32, u32),
+    pub cursor_embedded: bool,
+    pub timing: rtc::FrameTiming,
+    pub policy: policy::Policy,
+    pub idle_ms: Option<u32>,
+    pub refresh: bool,
+}
+
+impl Media<'_> {
+    fn bootstrap(&mut self) -> FrameResult<bool> {
+        // A cold hardware probe may take seconds. Send one privacy-checked
+        // JPEG, but wait for validation before opening any video encoder.
+        match self.state.codec_capabilities.initialized_snapshot() {
+            Some(current) => {
+                self.pipeline
+                    .update_capabilities(current, self.live(), &self.flow);
+                Ok(false)
+            }
+            None if !self.first_sent && !self.live() => Ok(true),
+            None => Err(FrameError::Discard),
+        }
+    }
+
+    async fn capture(&mut self, writer: &mut Writer) -> FrameResult<Arc<backend::Frame>> {
+        let epoch = self.state.backend.privacy_epoch();
+        if epoch != self.observed_epoch {
+            self.stop_rtc(writer).await?;
+            self.invalidate();
+            self.observed_epoch = epoch;
+        }
+        let frame = self.frames.borrow_and_update().clone();
+        let Some(frame) = frame else {
+            if self.state.backend.is_stopped() {
+                return Err(FrameError::Closed);
+            }
+            if !self.capture_paused {
+                self.pause(writer).await?;
+                self.stop_rtc(writer).await?;
+                self.invalidate();
+            }
+            return Err(FrameError::Discard);
+        };
+        self.guard(epoch)?;
+        let current = self.state.backend.lock_screen_epoch();
+        if self.capture_paused || current != self.lock_screen_epoch {
+            self.capture_paused = false;
+            self.lock_screen_epoch = current;
+            write(writer,text(json!({"type":"desktop_state","available":true,
+                "lock_screen_epoch":current,"audio":self.state.config.audio&&self.state.audio.available()}))).await?;
+            self.guard(epoch)?;
+        }
+        // Observe resume while ICE is pending without bootstrapping a socket
+        // picture or a fallback encoder in WebRTC-only mode.
+        if !self.live() && !self.socket_video() {
+            return Err(FrameError::Discard);
+        }
+        Ok(frame)
+    }
+
+    fn dimensions(&mut self, source: (u32, u32), video: bool, budget: Option<u64>) -> (u32, u32) {
+        let flow = self.flow.borrow();
+        let limit = if flow.sequenced() {
+            self.refresh_scale.bounds(
+                self.strategy,
+                source,
+                self.bounds.for_frame(source),
+                budget,
+                flow.viewer_hz().min(self.state.config.fps),
+            )
+        } else {
+            None
+        };
+        // Fit once to the video worker's 4K limits, even in quality mode.
+        let limit = if video && source.0 >= 320 && source.1 >= 200 {
+            let (w, h) = limit.unwrap_or(source);
+            Some((
+                w.min(source.0).min(3840) & !1,
+                h.min(source.1).min(2160) & !1,
+            ))
+        } else {
+            limit
+        };
+        fit_dimensions(source, limit)
+    }
+
+    fn plan(&mut self, frame: &backend::Frame, changed: bool, refresh: bool) -> Picture {
+        let source = (frame.width, frame.height);
+        let live = self.live();
+        let video = self.pipeline.socket_h264 || live;
+        let budget = self.live_link().map(|link| link.budget);
+        let size = self.dimensions(source, video, budget);
+        if !live {
+            self.flow.send_modify(|flow| flow.begin_frame(size));
+        }
+        let policy = policy::Policy {
+            strategy: self.strategy,
+            backend: self.pipeline.selected,
+            budget,
+            fps: self.pipeline.fps(self.state.config.fps),
+            target: self.flow.borrow().target(),
+        };
+        let started = Instant::now();
+        let refinement = !changed && !refresh;
+        let idle_ms = if refinement {
+            self.detail.idle_ms()
+        } else {
+            None
+        };
+        if self.detail.needs_sample(changed) {
+            self.metrics.captured(frame, started);
+            self.detail.sample(frame, started, &policy, video);
+        } else if refinement {
+            self.detail.advance(started, &policy);
+        }
+        if !live {
+            self.flow.send_modify(|flow| flow.frame_started(started));
+        }
+        Picture {
+            epoch: self.observed_epoch,
+            source,
+            size,
+            cursor_embedded: frame.cursor_embedded,
+            timing: rtc::FrameTiming {
+                captured: frame.captured_at,
+                started,
+                refinement,
+            },
+            policy,
+            idle_ms,
+            refresh,
+        }
+    }
+
+    async fn pixels(
+        &mut self,
+        raw: Arc<backend::Frame>,
+        picture: &Picture,
+        video: bool,
+    ) -> FrameResult<Pixels> {
+        let native = self.pipeline.direct(&raw, video, picture.size);
+        let scaled = if !native && picture.size != picture.source {
+            let mut scaler = self.pipeline.scaler.take().unwrap_or_default();
+            let frame = raw.clone();
+            let (source, size) = (picture.source, picture.size);
+            let result = tokio::task::spawn_blocking(move || {
+                let rgba = frame.rgba_pixels()?;
+                let pixels = scaler.resize(rgba, source, size)?;
+                anyhow::Ok((scaler, pixels))
+            })
+            .await;
+            self.guard(picture.epoch)?;
+            match result {
+                Ok(Ok((scaler, pixels))) => {
+                    self.pipeline.scaler = Some(scaler);
+                    Some(pixels)
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error,"video scaling failed");
+                    return Err(FrameError::Closed);
+                }
+                Err(error) => {
+                    tracing::warn!(%error,"video scaling worker failed");
+                    return Err(FrameError::Closed);
+                }
+            }
+        } else {
+            self.pipeline.scaler = None;
+            None
+        };
+        Ok(Pixels {
+            raw,
+            native,
+            scaled,
+        })
+    }
+
+    async fn encode(&mut self, pixels: &Pixels, picture: &Picture) -> anyhow::Result<EncodedFrame> {
+        let (width, height) = picture.size;
+        let policy = &picture.policy;
+        let settings = EncoderSettings {
+            width,
+            height,
+            fps: policy.fps,
+            quality: self.state.config.quality,
+        };
+        let (rate, hevc) = match self.live_link() {
+            Some(link) => (
+                link.rate(
+                    width,
+                    height,
+                    policy.fps,
+                    policy.backend.zip(picture.idle_ms),
+                    policy.strategy,
+                ),
+                link.hevc,
+            ),
+            None => (
+                policy.socket_rate(picture.size, picture.timing.refinement),
+                false,
+            ),
+        };
+        let (encoded, native) = self
+            .pipeline
+            .encode(pixels, settings, rate, self.live(), hevc)
+            .await?;
+        if native {
+            self.metrics.native = self.metrics.native.saturating_add(1);
+        }
+        Ok(encoded)
+    }
+
+    async fn jpeg(&mut self, pixels: Pixels, picture: &Picture) -> FrameResult<Vec<u8>> {
+        let quality = picture
+            .policy
+            .jpeg_quality(self.state.config.quality, picture.timing.refinement);
+        self.pipeline.applied_jpeg_quality = Some(quality);
+        self.pipeline.applied_rate = None;
+        let (width, height) = picture.size;
+        #[cfg(test)]
+        let encode_pause = self.state.encode_pause.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            if let Some(pause) = encode_pause {
+                let release = pause.release.lock().unwrap().take();
+                if let Some(release) = release {
+                    pause.entered.notify_one();
+                    release
+                        .recv_timeout(Duration::from_secs(3))
+                        .expect("resume JPEG encode");
+                }
+            }
+
+            match pixels.scaled {
+                Some(rgba) => media_codec::encode_jpeg(width, height, &rgba, quality),
+                None => pixels.raw.jpeg(quality),
+            }
+        })
+        .await;
+        self.guard(picture.epoch)?;
+        let jpeg = match result {
+            Ok(Ok(jpeg)) => jpeg,
+            result => {
+                tracing::warn!(?result, "JPEG encoding failed");
+                return Err(FrameError::Closed);
+            }
+        };
+        let mut packet = Vec::with_capacity(jpeg.len() + 1);
+        packet.push(1);
+        packet.extend_from_slice(&jpeg);
+        Ok(packet)
+    }
+
+    async fn failed(
+        &mut self,
+        writer: &mut Writer,
+        picture: &Picture,
+        error: anyhow::Error,
+    ) -> FrameResult<()> {
+        if let Some(link) = self.live_link() {
+            tracing::warn!(%error,transport=?self.transport,"RTC encoder failed");
+            if !link.hevc
+                && let Some(backend) = self.pipeline.selected
+            {
+                self.pipeline.exclude(backend);
+            }
+            self.stop_rtc(writer).await?;
+            return Err(FrameError::Discard);
+        }
+        tracing::warn!(%error,backend=?self.pipeline.selected,"H264 backend failed; selecting fallback");
+        self.pipeline
+            .fallback(format!("{error:#}"), &self.flow, self.state.config.quality);
+        if self.pipeline.socket_h264 {
+            return Err(FrameError::Discard);
+        }
+        self.guard(picture.epoch)?;
+        write(writer, self.pipeline.jpeg_config()).await?;
+        self.guard(picture.epoch)
+    }
+
+    pub async fn send_frame(
+        &mut self,
+        writer: &mut Writer,
+        changed: bool,
+        refresh: bool,
+    ) -> FrameResult<()> {
+        let bootstrap = self.bootstrap()?;
+        let frame = self.capture(writer).await?;
+        let picture = self.plan(&frame, changed, refresh);
+        let video = !bootstrap && (self.pipeline.socket_h264 || self.live());
+        let pixels = self.pixels(frame, &picture, video).await?;
+        if bootstrap && self.pipeline.socket_h264 {
+            // A static desktop still needs a keyframe once probes complete.
+            self.flow.send_modify(FrameScheduler::frame_skipped);
+        }
+        if video {
+            let result = self.encode(&pixels, &picture).await;
+            self.guard(picture.epoch)?;
+            match result {
+                Ok(encoded) => {
+                    if pixels.raw.pixels.is_empty() && changed && !encoded.key {
+                        let hevc = self.live_link().is_some_and(|link| link.hevc);
+                        self.detail
+                            .activity
+                            .observe_inter(picture.size, encoded.data.len(), hevc);
+                    }
+                    drop(pixels);
+                    if self.live() {
+                        return self.submit_rtc(writer, picture, encoded).await;
+                    }
+                    let packet = self.socket_packet(writer, &picture, encoded).await?;
+                    return self.send_socket(writer, picture, packet).await;
+                }
+                Err(error) => self.failed(writer, &picture, error).await?,
+            }
+        }
+        let packet = self.jpeg(pixels, &picture).await?;
+        self.send_socket(writer, picture, packet).await
+    }
+}

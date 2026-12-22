@@ -1,6 +1,6 @@
 //! A strategy changes the encoded stream only. The desktop, cursor and input
 //! coordinates continue to refer to the original capture on both transports.
-use super::SchedulingStrategy;
+use super::{EncoderBackend, EncoderRate, RateTarget, SchedulingStrategy, backend, rtc, scene};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -64,5 +64,141 @@ impl RefreshScale {
         } else {
             (w.min(short), h.min(long))
         })
+    }
+}
+
+pub(super) fn encoder_rate(width: u32, height: u32, cap: u32, target: RateTarget) -> EncoderRate {
+    // Pacing already limits the number of frames sent. Keep the codec clock
+    // stable so FPS adaptation does not recreate a hardware session/IDR.
+    // The per-frame budget stays base * quality / cap in both cases.
+    let bitrate = u64::from(media_codec::default_bitrate_for_fps(width, height, cap))
+        * u64::from(target.quality_percent)
+        / 100;
+    EncoderRate {
+        bitrate_bps: bitrate.max(1_000) as u32,
+        fps: cap,
+    }
+}
+
+pub(super) fn jpeg_quality(configured: u8, percent: u32) -> u8 {
+    configured
+        .saturating_sub(((100 - percent.min(100)) / 2) as u8)
+        .max(configured.min(20))
+}
+
+/// A refinement never owns pixels. If a fresh capture is available it wins
+/// over the timer, including after a period of transport backpressure.
+#[derive(Default)]
+pub(super) struct Refinements {
+    pub activity: scene::Activity,
+    last: Option<Instant>,
+    // Preserve the scheduled idle interval. A silent liveness update can
+    // change captured_at without publishing new pixels.
+    next: Option<(Instant, u32)>,
+    remaining: u8,
+    recovery: bool,
+}
+
+pub(super) struct Policy {
+    pub strategy: SchedulingStrategy,
+    pub backend: Option<EncoderBackend>,
+    pub budget: Option<u64>,
+    pub fps: u32,
+    pub target: RateTarget,
+}
+
+impl Policy {
+    fn delay(&self) -> u32 {
+        if (self.backend == Some(EncoderBackend::Nvenc)
+            || (self.backend == Some(EncoderBackend::VideoToolbox) && self.fps > 60))
+            && self.budget.is_some_and(|bps| bps < 3_000_000)
+        {
+            rtc::RECOVERY_MS
+        } else {
+            80
+        }
+    }
+    pub fn socket_rate(&self, (width, height): (u32, u32), refinement: bool) -> EncoderRate {
+        let mut rate = encoder_rate(width, height, self.fps, self.target);
+        rate.bitrate_bps = self.strategy.bitrate(rate.bitrate_bps);
+        // Charge at most three reduced or two ordinary slots for detail.
+        // The actual ACK window and live rate target are unchanged.
+        if refinement
+            && self.target.quality_percent < 100
+            && self.backend == Some(EncoderBackend::Nvenc)
+        {
+            let base = media_codec::default_bitrate_for_fps(width, height, self.fps);
+            rate.bitrate_bps = (rate.bitrate_bps * 3).min(base * 2);
+        }
+        rate
+    }
+    pub fn jpeg_quality(&self, configured: u8, refinement: bool) -> u8 {
+        let percent = self.target.quality_percent;
+        match self.strategy {
+            SchedulingStrategy::QualityFirst => 95,
+            SchedulingStrategy::DataSaver => jpeg_quality(configured.min(45), percent),
+            SchedulingStrategy::RefreshFirst => jpeg_quality(configured.min(65), percent),
+            _ => jpeg_quality(configured, if refinement { 100 } else { percent }),
+        }
+    }
+}
+
+impl Refinements {
+    pub fn deadline(&self) -> Option<Instant> {
+        self.next.map(|(at, _)| at)
+    }
+    pub fn idle_ms(&self) -> Option<u32> {
+        self.next.map(|(_, ms)| ms)
+    }
+    pub fn needs_sample(&self, changed: bool) -> bool {
+        changed || self.last.is_none()
+    }
+
+    fn schedule(&mut self, at: Instant, delay: u32) {
+        self.next =
+            (self.remaining > 0).then_some((at + Duration::from_millis(u64::from(delay)), delay));
+    }
+
+    pub fn sample(&mut self, frame: &backend::Frame, at: Instant, policy: &Policy, video: bool) {
+        let moving = self.last.is_some_and(|t| {
+            frame.captured_at.saturating_duration_since(t) < Duration::from_millis(200)
+        });
+        self.last = Some(frame.captured_at);
+        self.recovery = false;
+        self.activity.update(frame, moving);
+        self.remaining = match policy.strategy {
+            SchedulingStrategy::DataSaver => 0,
+            SchedulingStrategy::QualityFirst if video => 4,
+            _ if video => self.activity.scene.refinements(moving),
+            _ if moving && policy.target.quality_percent < 100 => 1,
+            _ => 0,
+        };
+        self.schedule(at, 95);
+    }
+
+    pub fn advance(&mut self, at: Instant, policy: &Policy) {
+        self.remaining = self.remaining.saturating_sub(1);
+        self.schedule(at, policy.delay());
+    }
+
+    // A late loss repair may replace both detail passes with a low-budget
+    // keyframe. Allow one paced update per capture, never a self-feeding timer.
+    pub fn settle(&mut self, at: Instant, policy: &Policy, idle_ms: Option<u32>, repair: bool) {
+        if policy.strategy == SchedulingStrategy::DataSaver
+            || self.recovery
+            || self.remaining != 0
+            || policy.backend != Some(EncoderBackend::Nvenc)
+            || policy.fps < 30
+        {
+            return;
+        }
+        if let Some(bps) = policy.budget
+            && bps >= 400_000
+            && (repair || (idle_ms == Some(rtc::RECOVERY_MS) && bps < 1_800_000))
+        {
+            self.recovery = true;
+            self.remaining = 1;
+            self.schedule(at, rtc::RECOVERY_MS);
+        }
     }
 }

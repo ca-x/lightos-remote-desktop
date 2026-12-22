@@ -1,0 +1,217 @@
+//! Exactly one video producer per controller. WebSocket continues to own the
+//! encoder during an ICE probe. Only a matching Ready event transfers ownership.
+//! A live peer paces by its send permits, a socket by the viewer's ACK window.
+use super::session::{Closed, Writer, text, write};
+use super::*;
+use media_codec::{CodecCapability, EncodedFrame};
+
+mod encoder;
+mod frame;
+mod metrics;
+mod transport;
+use encoder::Pipeline;
+use metrics::{Metrics, StreamKey};
+
+pub(super) struct Gate {
+    pub enabled: bool,
+    pub refresh: bool,
+    pub deadline: Option<Instant>,
+    pub refine_at: Option<Instant>,
+    pub epoch: u64,
+}
+
+pub(super) enum FrameError {
+    Discard,
+    Closed,
+}
+impl From<Closed> for FrameError {
+    fn from(_: Closed) -> Self {
+        Self::Closed
+    }
+}
+type FrameResult<T> = Result<T, FrameError>;
+
+pub(super) struct Media<'a> {
+    state: &'a AppState,
+    pub frames: desktop::Frames,
+    observed_epoch: u64,
+    lock_screen_epoch: Option<u64>,
+    capture_paused: bool,
+    bounds: VideoBounds,
+    strategy: SchedulingStrategy,
+    refresh_scale: policy::RefreshScale,
+    detail: policy::Refinements,
+    transport: VideoTransport,
+    flow: watch::Sender<FrameScheduler>,
+    rtc: Option<rtc::Link>,
+    events: rtc::Events,
+    last_offer: u64,
+    pipeline: Pipeline,
+    metrics: Metrics,
+    video_started: Instant,
+    frame_id: u64,
+    pub first_sent: bool,
+    #[cfg(windows)]
+    socket_timer: crate::platform::windows::VideoTimer,
+}
+
+impl<'a> Media<'a> {
+    pub fn new(
+        state: &'a AppState,
+        transport: VideoTransport,
+        flow: watch::Sender<FrameScheduler>,
+        events: rtc::Events,
+        frames: desktop::Frames,
+        lock_screen_epoch: Option<u64>,
+        capabilities: Vec<CodecCapability>,
+    ) -> Self {
+        Self {
+            state,
+            transport,
+            flow,
+            events,
+            frames,
+            lock_screen_epoch,
+            observed_epoch: state.backend.privacy_epoch(),
+            capture_paused: false,
+            bounds: VideoBounds::default(),
+            strategy: SchedulingStrategy::Auto,
+            refresh_scale: policy::RefreshScale::default(),
+            detail: policy::Refinements::default(),
+            rtc: None,
+            last_offer: 0,
+            pipeline: Pipeline::new(capabilities),
+            metrics: Metrics::default(),
+            video_started: Instant::now(),
+            frame_id: 0,
+            first_sent: false,
+            #[cfg(windows)]
+            socket_timer: Default::default(),
+        }
+    }
+
+    pub fn live(&self) -> bool {
+        self.rtc.as_ref().is_some_and(|link| link.live)
+    }
+    fn socket_video(&self) -> bool {
+        self.transport != VideoTransport::WebRtc
+    }
+    fn live_link(&self) -> Option<&rtc::Link> {
+        self.rtc.as_ref().filter(|link| link.live)
+    }
+
+    pub fn active_bounds(&mut self) -> Option<&mut VideoBounds> {
+        (self.first_sent || self.live()).then_some(&mut self.bounds)
+    }
+
+    pub fn scale(&mut self, value: &serde_json::Value) -> anyhow::Result<()> {
+        if self.bounds.update(value)? {
+            // begin_frame resets pacing if the actual encoded dimensions change.
+            if let Some(link) = self.rtc.as_mut().filter(|link| link.live) {
+                link.refresh = true
+            } else {
+                self.flow.send_modify(FrameScheduler::frame_skipped)
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_delivery(&mut self) {
+        self.pipeline.reset_delivery();
+        self.detail = Default::default();
+        self.metrics = Default::default();
+        self.bounds.cancel_resize();
+        self.flow.send_modify(FrameScheduler::reset);
+    }
+
+    // An encoder can retain raw pixels through a complete lock/unlock cycle.
+    // Discard the whole reference chain when a privacy boundary is crossed.
+    fn invalidate(&mut self) {
+        self.pipeline.encoder.take();
+        self.reset_delivery();
+    }
+
+    fn guard(&mut self, epoch: u64) -> FrameResult<()> {
+        if frame_privacy_current(self.state.backend.as_ref(), epoch) {
+            Ok(())
+        } else {
+            self.invalidate();
+            Err(FrameError::Discard)
+        }
+    }
+
+    async fn pause(&mut self, writer: &mut Writer) -> Result<(), Closed> {
+        self.capture_paused = true;
+        write(
+            writer,
+            text(json!({"type":"desktop_state","available":false})),
+        )
+        .await
+    }
+
+    pub fn tick(&self) {
+        self.flow.send_if_modified(|flow| {
+            let before = flow.target();
+            flow.tick(Instant::now());
+            before != flow.target()
+        });
+    }
+
+    fn sync_strategy(&mut self) {
+        let requested = self.flow.borrow().strategy();
+        if requested != self.strategy {
+            self.strategy = requested;
+            self.refresh_scale = Default::default();
+            // A strategy refresh on an idle desktop must arm bounded detail
+            // passes. Keep reference pixels unless dimensions actually change.
+            self.detail = Default::default();
+            self.pipeline.clear_rates();
+            if let Some(link) = self.rtc.as_mut().filter(|link| link.live) {
+                link.strategy_changed();
+            }
+        }
+    }
+
+    pub async fn schedule(&mut self, writer: &mut Writer) -> Result<Gate, Closed> {
+        let epoch = self.state.backend.privacy_epoch();
+        if epoch != self.observed_epoch {
+            self.stop_rtc(writer).await?;
+            self.invalidate();
+            self.observed_epoch = epoch;
+        }
+        self.sync_strategy();
+        #[cfg(windows)]
+        self.socket_timer.release_if_idle();
+        let live = self.live();
+        let stream = StreamKey {
+            live,
+            h264: self.pipeline.socket_h264,
+            hevc: self.live_link().is_some_and(|link| link.hevc),
+            backend: self.pipeline.selected,
+            epoch,
+            strategy: self.strategy,
+        };
+        if self.metrics.enter(stream, &self.frames) {
+            self.detail.activity = Default::default();
+        }
+        let (writable, deadline, refresh) = match self.live_link() {
+            Some(link) => (link.writable, Some(link.deadline), link.refresh),
+            None => {
+                let flow = self.flow.borrow();
+                (
+                    self.socket_video() && !flow.waiting(),
+                    flow.next_frame_at(),
+                    flow.refresh_requested(),
+                )
+            }
+        };
+        Ok(Gate {
+            enabled: ((!self.first_sent && !live) || self.state.codec_capabilities.initialized())
+                && (writable || self.capture_paused || self.state.backend.paused()),
+            refresh: !self.capture_paused && refresh,
+            deadline,
+            refine_at: self.detail.deadline(),
+            epoch,
+        })
+    }
+}
