@@ -195,7 +195,7 @@ impl Link {
     pub fn submit(
         &mut self,
         timing: FrameTiming,
-        data: Vec<u8>,
+        encoded: media_codec::EncodedFrame,
         fps: u32,
         size: (u32, u32),
         strategy: SchedulingStrategy,
@@ -206,6 +206,7 @@ impl Link {
             started: at,
             refinement,
         } = timing;
+        let data = encoded.data;
         // Keep the encoder clock stable. Only pace admission of raw frames.
         // The writable grant is still the authoritative RTP backpressure.
         let weight = match strategy {
@@ -226,6 +227,7 @@ impl Link {
             SchedulingStrategy::Auto | SchedulingStrategy::RefreshFirst
         ) && matches!(scene, scene::Scene::Motion | scene::Scene::Scroll)
             && !self.refresh
+            && !encoded.key
             && !data.is_empty()
             && at.saturating_duration_since(self.deadline) < Duration::from_millis(100)
         {
@@ -252,8 +254,19 @@ impl Link {
         }
         let available = video_budget(self.budget) as f64;
         let network = available / bits;
-        self.cost_ms = self.cost_ms * 0.85 + at.elapsed().as_secs_f64() * 150.;
         let ceiling = f64::from(fps.max(1));
+        // Do not budget every live update as an encoder initialization,
+        // keyframe or idle pass. Estimate only steady inter-frame work.
+        // The writable grant still paces the actual bytes of every picture.
+        if self.refresh
+            || encoded.key
+            || at.saturating_duration_since(self.deadline) > Duration::from_millis(350)
+        {
+            self.cost_ms = 0.;
+        } else if !refinement && !data.is_empty() {
+            let sample = (at.elapsed().as_secs_f64() * 1000.).min(4000. / ceiling);
+            self.cost_ms += (sample - self.cost_ms) * 0.15;
+        }
         let target = network
             .min(950. / self.cost_ms.max(1.))
             .max(MIN_PACED_FPS)

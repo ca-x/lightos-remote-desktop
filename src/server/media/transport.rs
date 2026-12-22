@@ -194,7 +194,7 @@ impl Media<'_> {
         if link
             .submit(
                 picture.timing,
-                encoded.data,
+                encoded,
                 limit,
                 picture.size,
                 self.strategy,
