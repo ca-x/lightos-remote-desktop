@@ -4,18 +4,16 @@
 
 const START: [u8; 4] = [0, 0, 0, 1];
 
-pub(super) fn copy_packet(packet: &[u8]) -> Vec<u8> {
-    let Some((sps, tail)) = leading_sps(packet) else {
-        return packet.to_vec();
-    };
-    let Some(replacement) = restrict_reordering(sps) else {
-        return packet.to_vec();
-    };
-    let mut data = Vec::with_capacity(START.len() + replacement.len() + tail.len());
-    data.extend_from_slice(&START);
-    data.extend_from_slice(&replacement);
-    data.extend_from_slice(tail);
-    data
+pub(super) fn append_parameters(data: &mut Vec<u8>, packet: &[u8]) {
+    if let Some((sps, tail)) = leading_sps(packet)
+        && let Some(replacement) = restrict_reordering(sps)
+    {
+        data.extend_from_slice(&START);
+        data.extend_from_slice(&replacement);
+        data.extend_from_slice(tail);
+    } else {
+        data.extend_from_slice(packet);
+    }
 }
 
 // The native callback prepends the parameter sets with four-byte start codes.

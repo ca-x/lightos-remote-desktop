@@ -25,7 +25,7 @@ unsafe extern "C" {
         pixels: *mut c_void,
         key: bool,
         context: *mut c_void,
-        done: extern "C" fn(*mut c_void, i32, *const u8, usize),
+        done: extern "C" fn(*mut c_void, i32, *const EncodedSample),
     );
     fn lrd_vt_snapshot(input: *mut c_void) -> *mut c_void;
     fn lrd_vt_rgba(rgba: *const u8, width: u32, height: u32) -> *mut c_void;
@@ -33,33 +33,86 @@ unsafe extern "C" {
 }
 mod avc;
 
+#[repr(C)]
+struct EncodedSample {
+    parameters: *const u8,
+    bytes: *const u8,
+    parameter_size: usize,
+    size: usize,
+    length_field: usize,
+}
+
+impl EncodedSample {
+    // SAFETY: the native callback owns the sample and its optional prefix
+    // for this call. Return only the final, owned Annex B access unit.
+    unsafe fn annex_b(&self, hevc: bool) -> Result<Vec<u8>> {
+        const MAX: usize = 16 * 1024 * 1024;
+        let width = self.length_field;
+        ensure!(
+            (1..=4).contains(&width) && !self.bytes.is_null() && self.size > 0,
+            "invalid VideoToolbox sample"
+        );
+        ensure!(
+            self.parameter_size.saturating_add(self.size) <= MAX,
+            "VideoToolbox output exceeds limit"
+        );
+        let mut data = Vec::with_capacity(self.parameter_size + self.size + 16);
+        if self.parameter_size > 0 {
+            ensure!(
+                !self.parameters.is_null(),
+                "missing VideoToolbox parameter sets"
+            );
+            let prefix =
+                unsafe { std::slice::from_raw_parts(self.parameters, self.parameter_size) };
+            if hevc {
+                data.extend_from_slice(prefix);
+            } else {
+                avc::append_parameters(&mut data, prefix);
+            }
+        }
+        let mut remaining = unsafe { std::slice::from_raw_parts(self.bytes, self.size) };
+        while !remaining.is_empty() {
+            ensure!(remaining.len() >= width, "truncated VideoToolbox length");
+            let (length, rest) = remaining.split_at(width);
+            let n = length
+                .iter()
+                .fold(0usize, |n, &byte| n << 8 | usize::from(byte));
+            ensure!(n > 0 && n <= rest.len(), "invalid VideoToolbox NAL unit");
+            ensure!(
+                data.len() + 4 + n <= MAX,
+                "VideoToolbox output exceeds limit"
+            );
+            data.extend_from_slice(&[0, 0, 0, 1]);
+            data.extend_from_slice(&rest[..n]);
+            remaining = &rest[n..];
+        }
+        Ok(data)
+    }
+}
+
 type Reply = (oneshot::Sender<Result<EncodedFrame>>, bool);
-extern "C" fn completed(context: *mut c_void, status: i32, bytes: *const u8, length: usize) {
+extern "C" fn completed(context: *mut c_void, status: i32, sample: *const EncodedSample) {
     // The native callback consumes the transferred Box exactly once. It never
     // references the Rust encoder, so cancelled requests cannot leave a dangling borrow.
     let (sender, hevc) = *unsafe { Box::from_raw(context.cast::<Reply>()) };
     let result = if status != 0 {
         Err(anyhow::anyhow!("VideoToolbox encode: OSStatus {status}"))
-    } else if length > 16 * 1024 * 1024 {
-        Err(anyhow::anyhow!("VideoToolbox output exceeds limit"))
     } else {
-        let data = if bytes.is_null() || length == 0 {
-            Vec::new()
-        } else {
-            let packet = unsafe { std::slice::from_raw_parts(bytes, length) };
-            if hevc {
-                packet.to_vec()
-            } else {
-                avc::copy_packet(packet)
-            }
-        };
+        // A dropped sample is successful but has no access unit.
+        unsafe {
+            sample
+                .as_ref()
+                .map_or_else(|| Ok(Vec::new()), |s| s.annex_b(hevc))
+        }
+    }
+    .map(|data| {
         let (key, codec) = if hevc {
             (crate::hevc_sync(&data), None)
         } else {
             h264_packet_info(&data)
         };
-        Ok(EncodedFrame { data, key, codec })
-    };
+        EncodedFrame { data, key, codec }
+    });
     let _ = sender.send(result);
 }
 pub struct VideoToolbox {

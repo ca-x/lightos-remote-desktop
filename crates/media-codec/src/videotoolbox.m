@@ -4,46 +4,68 @@
 #import <CoreMedia/CoreMedia.h>
 #include <stdlib.h>
 
-typedef void (*Completion)(void *, int32_t, const uint8_t *, size_t);
+// Borrowed only for the duration of Completion. The parameter sets have
+// Annex B start codes, while the sample still contains length-prefixed NALs.
+typedef struct {
+    const uint8_t *parameters, *bytes;
+    size_t parameterSize, size, lengthField;
+} EncodedSample;
+typedef void (*Completion)(void *, int32_t, const EncodedSample *);
 typedef struct {Completion done;void *context;CVPixelBufferRef image;} Pending;
 typedef struct {VTCompressionSessionRef codec;VTPixelTransferSessionRef transfer;CVPixelBufferPoolRef pool;int width,height,fps;int64_t sequence;} Encoder;
-static void finish(Pending *pending,OSStatus status,NSData *data) {
-    pending->done(pending->context,status,data.bytes,data.length);
+static void finish(Pending *pending,OSStatus status,const EncodedSample *data) {
+    pending->done(pending->context,status,data);
     CVPixelBufferRelease(pending->image);free(pending);
 }
 static void output(void *context,void *frame,OSStatus status,VTEncodeInfoFlags flags,CMSampleBufferRef sample) {
     (void)context;(void)flags;
     @autoreleasepool {
         Pending *pending=frame;
-        if(status || !sample){finish(pending,status,nil);return;}
+        if(status || !sample){finish(pending,status,NULL);return;}
         CMBlockBufferRef block=CMSampleBufferGetDataBuffer(sample);
         size_t size=block?CMBlockBufferGetDataLength(block):0;
-        if(!size || size>16*1024*1024){finish(pending,-1,nil);return;}
-        NSMutableData *avcc=[NSMutableData dataWithLength:size];
-        if(CMBlockBufferCopyDataBytes(block,0,size,avcc.mutableBytes)){finish(pending,-1,nil);return;}
+        if(!size || size>16*1024*1024){finish(pending,-1,NULL);return;}
+        // VideoToolbox usually supplies one contiguous block. Keep a
+        // temporary copy alive through the callback only for split blocks.
+        char *bytes = NULL;
+        size_t contiguous = 0;
+        __attribute__((objc_precise_lifetime)) NSMutableData *copy = nil;
+        if (CMBlockBufferGetDataPointer(block,0,&contiguous,NULL,&bytes) ||
+            !bytes || contiguous < size) {
+            copy = [NSMutableData dataWithLength:size];
+            if (!copy || CMBlockBufferCopyDataBytes(block,0,size,copy.mutableBytes)) {
+                finish(pending,-1,NULL);
+                return;
+            }
+            bytes = copy.mutableBytes;
+        }
         CMVideoFormatDescriptionRef format=CMSampleBufferGetFormatDescription(sample);
+        if(!format){finish(pending,-1,NULL);return;}
         size_t count=0,parameterSize=0;const uint8_t *parameter=NULL;int length=0;
         __auto_type parameterSet = CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_HEVC ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex : CMVideoFormatDescriptionGetH264ParameterSetAtIndex;
-        if(parameterSet(format,0,&parameter,&parameterSize,&count,&length)||length<1||length>4){finish(pending,-1,nil);return;}
+        if(parameterSet(format,0,&parameter,&parameterSize,&count,&length)||length<1||length>4){finish(pending,-1,NULL);return;}
         CFArrayRef attachments=CMSampleBufferGetSampleAttachmentsArray(sample,false);
         bool key=true;
         if(attachments&&CFArrayGetCount(attachments)){
             CFDictionaryRef info=CFArrayGetValueAtIndex(attachments,0);
             key=!CFDictionaryContainsKey(info,kCMSampleAttachmentKey_NotSync)||CFDictionaryGetValue(info,kCMSampleAttachmentKey_NotSync)==kCFBooleanFalse;
         }
-        NSMutableData *annex=[NSMutableData dataWithCapacity:size+128];const uint8_t start[4]={0,0,0,1};
-        if(key)for(size_t i=0;i<count;i++){
-            if(parameterSet(format,i,&parameter,&parameterSize,NULL,NULL)){finish(pending,-1,nil);return;}
-            [annex appendBytes:start length:4];[annex appendBytes:parameter length:parameterSize];
+        __attribute__((objc_precise_lifetime)) NSMutableData *prefix = nil;
+        if(key){
+            prefix = [NSMutableData dataWithCapacity:128];
+            const uint8_t start[4]={0,0,0,1};
+            for(size_t i=0;i<count;i++){
+                if(parameterSet(format,i,&parameter,&parameterSize,NULL,NULL) ||
+                   parameterSize > 16*1024*1024 || prefix.length+4+parameterSize > 16*1024*1024) {
+                    finish(pending,-1,NULL);
+                    return;
+                }
+                [prefix appendBytes:start length:4];
+                [prefix appendBytes:parameter length:parameterSize];
+            }
         }
-        const uint8_t *bytes=avcc.bytes;size_t at=0;
-        while(at<size){
-            if(size-at<(size_t)length){finish(pending,-1,nil);return;}uint32_t n=0;
-            for(int i=0;i<length;i++)n=(n<<8)|bytes[at++];
-            if(n==0||n>size-at){finish(pending,-1,nil);return;}
-            [annex appendBytes:start length:4];[annex appendBytes:bytes+at length:n];at+=n;
-        }
-        finish(pending,0,annex);
+        EncodedSample encoded = {prefix.bytes,(const uint8_t *)bytes,prefix.length,size,(size_t)length};
+        finish(pending,0,&encoded);
     }
 }
 static OSStatus number(VTSessionRef session,CFStringRef key,int32_t value){
@@ -100,12 +122,12 @@ void lrd_vt_submit(Encoder *e,CVPixelBufferRef input,bool key,void *context,Comp
             status=CVPixelBufferPoolCreatePixelBuffer(NULL,e->pool,&image);
             if(!status)status=VTPixelTransferSessionTransferImage(e->transfer,input,image);
         }
-        if(status){if(image)CVPixelBufferRelease(image);done(context,status,NULL,0);return;}
-        Pending *pending=calloc(1,sizeof(*pending));if(!pending){CVPixelBufferRelease(image);done(context,-1,NULL,0);return;}
+        if(status){if(image)CVPixelBufferRelease(image);done(context,status,NULL);return;}
+        Pending *pending=calloc(1,sizeof(*pending));if(!pending){CVPixelBufferRelease(image);done(context,-1,NULL);return;}
         pending->image=image;pending->done=done;pending->context=context;
         NSDictionary *options=key?@{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame:@YES}:nil;
         status=VTCompressionSessionEncodeFrame(e->codec,image,CMTimeMake(e->sequence++,e->fps),kCMTimeInvalid,(__bridge CFDictionaryRef)options,pending,NULL);
-        if(status)finish(pending,status,nil);
+        if(status)finish(pending,status,NULL);
     }
 }
 // Only JPEG thumbnails and software paths need a packed snapshot. Keep
