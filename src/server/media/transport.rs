@@ -112,6 +112,12 @@ impl Media<'_> {
                 tracing::info!(?backend, h265, "RTC media connected");
             }
             rtc::Event::Writable => link.writable = true,
+            rtc::Event::Resumed => {
+                if link.request_repair(false) {
+                    link.deadline = Instant::now();
+                    self.pipeline.request_keyframe();
+                }
+            }
             rtc::Event::Key(idle) => {
                 // Defer a PLI only for the exact frame already presented.
                 let deferred = idle.is_some() && idle == link.presented;

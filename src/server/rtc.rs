@@ -14,6 +14,7 @@ pub(super) enum Event {
     Ready(EncoderBackend, bool),
     Writable,
     Key(Option<u32>),
+    Resumed,
     Rate(u64),
     Stop,
 }
@@ -304,6 +305,43 @@ struct Transport {
     enabled: watch::Receiver<bool>,
 }
 
+/// The UDP peer can recover before TCP signaling catches up. Count pictures
+/// accepted since its last authenticated packet, never wall time spent idle.
+#[derive(Default)]
+struct Feedback {
+    first: Option<Instant>,
+    last: Option<Instant>,
+    pictures: u32,
+}
+
+impl Feedback {
+    fn sent(&mut self, now: Instant) {
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        self.pictures = self.pictures.saturating_add(1);
+    }
+
+    fn silent(&self, now: Instant) -> bool {
+        self.pictures >= 4
+            && self
+                .first
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(1500))
+    }
+
+    fn received(&mut self, now: Instant) -> bool {
+        let resumed = self.silent(now);
+        *self = Self::default();
+        resumed
+    }
+
+    fn next_probe(&self, now: Instant) -> Option<Instant> {
+        self.last
+            .filter(|_| self.silent(now))
+            .map(|last| last + Duration::from_millis(250))
+            .filter(|deadline| *deadline > now)
+    }
+}
+
 fn local_ip() -> Ipv4Addr {
     // Route lookup only. No probe or signaling traffic leaves the socket.
     (|| {
@@ -379,6 +417,11 @@ impl Transport {
         config.connect_timeout = Duration::from_secs(5);
         config.initial_bps = 4_000_000;
         config.desired_bps = 24_000_000;
+        // Stop admitting new pictures after roughly two display intervals.
+        // Preserve accepted references and let capture replace only raw frames.
+        config.max_queue_delay = Duration::from_micros(
+            (2_000_000 / u64::from(self.state.config.fps.max(1))).clamp(16_000, 67_000),
+        );
         let start = Instant::now();
         let (mut rtc, mut answer) = Session::accept(config, &offer, start)?;
         let mut last_video: Option<Instant> = None;
@@ -407,6 +450,8 @@ impl Transport {
         let mut samples = 0u64;
         let mut connected = false;
         let mut granted = false;
+        let mut feedback = Feedback::default();
+        let mut resumed = false;
         let mut audio_start: Option<tokio::task::JoinHandle<_>> = None;
         loop {
             ensure!(self.current(), "desktop changed");
@@ -429,9 +474,11 @@ impl Transport {
                     Output::KeyframeRequested(kind) => {
                         // Chromium can send periodic PLIs for a completely still
                         // desktop. A FIR or a recent frame always needs repair now.
-                        let idle = matches!(kind, lzc_rtc::KeyframeRequest::Pli)
+                        let idle = !resumed
+                            && matches!(kind, lzc_rtc::KeyframeRequest::Pli)
                             && last_video
                                 .is_some_and(|at| at.elapsed() >= Duration::from_millis(1500));
+                        resumed = false;
                         self.event(Event::Key(if idle {
                             rtc.last_video_timestamp()
                         } else {
@@ -457,8 +504,17 @@ impl Transport {
             // Grant one frame at a time. While the RTP pacer drains, the
             // capture watch retains just the latest raw frame. Dropping an
             // already encoded reference would require another IDR.
-            let writable = connected && rtc.video_ready(Instant::now());
-            if writable && !granted {
+            if resumed {
+                self.event(Event::Resumed).await?;
+                resumed = false;
+            }
+            let now = Instant::now();
+            let writable = connected && rtc.video_ready(now);
+            // During a shared outage, limit *new* permits to four per
+            // second. Always accept a picture already granted to the codec.
+            let probe = feedback.next_probe(now).filter(|_| !granted);
+            let next = probe.map_or(next, |at| at.min(next));
+            if writable && !granted && probe.is_none() {
                 self.event(Event::Writable).await?;
                 granted = true;
             }
@@ -469,10 +525,13 @@ impl Transport {
             tokio::select! {
                 result=socket.recv_from(&mut buf)=>{
                     let (len,peer)=result?;
-                    rtc.receive(Instant::now(),peer,&buf[..len])?;
+                    let now = Instant::now();
+                    if rtc.receive(now,peer,&buf[..len])? && connected {
+                        resumed = feedback.received(now);
+                    }
                 }
                 _=tokio::time::sleep_until(next.into())=>rtc.handle_timeout(Instant::now())?,
-                next=self.frames.recv(),if writable=>{
+                next=self.frames.recv(),if writable && granted=>{
                     granted = false;
                     let Some((captured,data))=next else {break};
                     #[cfg(windows)]
@@ -486,7 +545,7 @@ impl Transport {
                         captured
                     } else { now };
                     match rtc.write_video(selected.video.codec,at,data) {
-                        Ok(())=>{last_video=Some(at);},
+                        Ok(())=>{last_video=Some(at);feedback.sent(now);},
                         Err(Error::Backpressure|Error::KeyframeRequired)=>self.event(Event::Key(None)).await?,
                         Err(error)=>return Err(error.into()),
                     }
