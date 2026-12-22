@@ -11,6 +11,8 @@ use crate::{
     config::Config,
 };
 
+#[cfg(any(windows, target_os = "macos"))]
+mod capture;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]

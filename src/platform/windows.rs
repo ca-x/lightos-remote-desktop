@@ -76,6 +76,7 @@ use windows_capture::{
 
 use super::{
     NativeCapture, NativePlatform, NativeSurface, PermissionProvider, PermissionState, Permissions,
+    capture::CaptureEvents,
 };
 use crate::{
     audio::{AudioCapture, AudioCaptureFactory, AudioFormat, AudioStream, PcmWriter},
@@ -907,22 +908,20 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
 }
 
 struct CaptureHandler {
-    damage: Option<super::native::DamageSample>,
-    frames: mpsc::SyncSender<std::result::Result<Frame, String>>,
+    damage: bool,
+    frames: Arc<CaptureEvents>,
     texture_demand: Arc<AtomicBool>,
     textures: media_codec::texture::TexturePool,
 }
 
 impl GraphicsCaptureApiHandler for CaptureHandler {
-    type Flags = mpsc::SyncSender<std::result::Result<Frame, String>>;
+    type Flags = Arc<CaptureEvents>;
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn new(ctx: Context<Self::Flags>) -> std::result::Result<Self, Self::Error> {
         Ok(Self {
             frames: ctx.flags,
-            damage: GraphicsCaptureApi::is_dirty_region_supported()
-                .unwrap_or(false)
-                .then(Default::default),
+            damage: GraphicsCaptureApi::is_dirty_region_supported().unwrap_or(false),
             texture_demand: Arc::new(AtomicBool::new(false)),
             textures: media_codec::texture::TexturePool::default(),
         })
@@ -934,6 +933,7 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         _control: InternalCaptureControl,
     ) -> std::result::Result<(), Self::Error> {
         if !session_active()? {
+            self.frames.clear_frame();
             return Ok(());
         }
         let started = std::time::Instant::now();
@@ -954,20 +954,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             self.textures = Default::default();
             None
         };
-        let mut frame = if let Some(native) = native {
+        let mut result = if let Some(native) = native {
             let mut next = Frame::new(width, height, Arc::from([]));
             next.native = Some(native);
-            if let Some(sample) = &mut self.damage {
-                next.damage = sample.sample(width, height, || {
-                    Some(
-                        frame
-                            .dirty_regions()
-                            .ok()?
-                            .into_iter()
-                            .map(|r| (f64::from(r.width), f64::from(r.height))),
-                    )
-                });
-            }
             next
         } else {
             let mut buffer = frame.buffer()?;
@@ -975,19 +964,29 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
             let pixels = pack_rgba(buffer.as_raw_buffer(), width, height, stride)?;
             Frame::new(width, height, pixels.into())
         };
-        frame.capture_duration = Some(started.elapsed());
-        frame.texture_demand = Some(self.texture_demand.clone());
-        frame.cursor_embedded = false;
-        match self.frames.try_send(Ok(frame)) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
-            Err(mpsc::TrySendError::Disconnected(_)) => Err("capture receiver closed".into()),
-        }
+        result.capture_duration = Some(started.elapsed());
+        result.texture_demand = Some(self.texture_demand.clone());
+        result.cursor_embedded = false;
+        let measure_damage = self.damage && result.has_native_pixels();
+        self.frames.publish(result, |damage| {
+            if !measure_damage {
+                return None;
+            }
+            damage.sample(width, height, || {
+                Some(
+                    frame
+                        .dirty_regions()
+                        .ok()?
+                        .into_iter()
+                        .map(|r| (f64::from(r.width), f64::from(r.height))),
+                )
+            })
+        });
+        Ok(())
     }
 
     fn on_closed(&mut self) -> std::result::Result<(), Self::Error> {
-        let _ = self
-            .frames
-            .try_send(Err("Windows capture item closed".into()));
+        self.frames.fail("Windows capture item closed".into());
         Ok(())
     }
 }
@@ -1006,7 +1005,7 @@ fn open_wgc(monitor: Monitor, fps: u32) -> Result<Box<dyn NativeCapture>> {
     } else {
         MinimumUpdateIntervalSettings::Default
     };
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let events = Arc::new(CaptureEvents::default());
     let settings = Settings::new(
         monitor,
         CursorCaptureSettings::WithoutCursor,
@@ -1015,43 +1014,36 @@ fn open_wgc(monitor: Monitor, fps: u32) -> Result<Box<dyn NativeCapture>> {
         update_interval,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
-        sender,
+        events.clone(),
     );
     let control =
         CaptureHandler::start_free_threaded(settings).context("start Windows screen capture")?;
     Ok(Box::new(WindowsCapture {
-        receiver,
+        events,
         control: Some(control),
     }))
 }
 
 struct WindowsCapture {
-    receiver: mpsc::Receiver<std::result::Result<Frame, String>>,
+    events: Arc<CaptureEvents>,
     control: Option<CaptureControl<CaptureHandler, Box<dyn std::error::Error + Send + Sync>>>,
 }
 
 impl NativeCapture for WindowsCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
         if !session_active()? {
+            self.events.clear_frame();
             return Ok(None);
         }
-        match self
-            .receiver
-            .recv_timeout(timeout.min(Duration::from_secs(2)))
+        let frame = self.events.next(timeout.min(Duration::from_secs(2)))?;
+        if self
+            .control
+            .as_ref()
+            .is_some_and(|control| control.is_finished())
         {
-            Ok(Ok(frame)) => Ok(Some(frame)),
-            Ok(Err(error)) => bail!("{error}"),
-            Err(mpsc::RecvTimeoutError::Timeout)
-                if self
-                    .control
-                    .as_ref()
-                    .is_some_and(|control| control.is_finished()) =>
-            {
-                bail!("Windows capture stopped")
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Windows capture disconnected"),
+            bail!("Windows capture stopped");
         }
+        Ok(frame)
     }
 }
 

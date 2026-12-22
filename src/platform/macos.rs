@@ -24,6 +24,7 @@ use screencapturekit::{cm::SCFrameStatus, prelude::*};
 
 use super::{
     NativeCapture, NativePlatform, NativeSurface, PermissionProvider, PermissionState, Permissions,
+    capture::CaptureEvents,
 };
 use crate::{
     audio::{AudioCapture, AudioCaptureFactory, AudioFormat, AudioStream, PcmWriter},
@@ -476,31 +477,6 @@ fn selected_display(output: &DisplayOutput) -> Result<SCDisplay> {
         .context("selected macOS display unavailable")
 }
 
-#[derive(Default)]
-struct CaptureState {
-    damage: super::native::DamageSample,
-    frame: Option<Frame>,
-    error: Option<String>,
-}
-#[derive(Default)]
-struct CaptureEvents {
-    state: Mutex<CaptureState>,
-    ready: Condvar,
-}
-impl CaptureEvents {
-    fn clear_frame(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.frame = None;
-        self.ready.notify_all();
-    }
-
-    fn fail(&self, error: String) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.error.get_or_insert(error);
-        state.frame = None;
-        self.ready.notify_all();
-    }
-}
 struct CaptureDelegate(Arc<CaptureEvents>);
 impl SCStreamDelegateTrait for CaptureDelegate {
     fn did_stop_with_error(&self, error: SCError) {
@@ -541,32 +517,30 @@ fn copy_frame(
         events.clear_frame();
         return Ok(());
     }
-    let mut state = events.state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.error.is_none() {
-        let mut frame = Frame::new(width, height, Arc::from([]));
-        let observed = Instant::now();
-        let age = unsafe { media_codec::videotoolbox::lrd_capture_age(sample.as_ptr()) };
-        let captured_at = sample_instant(observed, age);
-        if surface == NativeSurface::LockScreen && captured_at.is_none_or(|time| time < opened_at) {
-            return Ok(());
-        }
-        frame.native = Some(buffer);
-        if surface == NativeSurface::Desktop {
-            frame.damage = state.damage.sample(width, height, || {
-                Some(
-                    sample
-                        .dirty_rects()?
-                        .into_iter()
-                        .map(|r| (r.size.width, r.size.height)),
-                )
-            });
-        }
-        frame.capture_duration = captured_at.map(|time| time.elapsed());
-        frame.captured_at = captured_at.unwrap_or(frame.captured_at);
-        frame.cursor_embedded = false;
-        state.frame = Some(frame);
-        events.ready.notify_one();
+    let mut frame = Frame::new(width, height, Arc::from([]));
+    let observed = Instant::now();
+    let age = unsafe { media_codec::videotoolbox::lrd_capture_age(sample.as_ptr()) };
+    let captured_at = sample_instant(observed, age);
+    if surface == NativeSurface::LockScreen && captured_at.is_none_or(|time| time < opened_at) {
+        return Ok(());
     }
+    frame.native = Some(buffer);
+    frame.capture_duration = captured_at.map(|time| time.elapsed());
+    frame.captured_at = captured_at.unwrap_or(frame.captured_at);
+    frame.cursor_embedded = false;
+    events.publish(frame, |damage| {
+        if surface != NativeSurface::Desktop {
+            return None;
+        }
+        damage.sample(width, height, || {
+            Some(
+                sample
+                    .dirty_rects()?
+                    .into_iter()
+                    .map(|r| (r.size.width, r.size.height)),
+            )
+        })
+    });
     Ok(())
 }
 
@@ -682,35 +656,12 @@ impl NativeCapture for MacCapture {
             self.events.clear_frame();
             return Ok(None);
         }
-        let deadline = Instant::now() + timeout;
-        let mut state = self.events.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(error) = &state.error {
-                bail!("{error}");
-            }
-            if let Some(frame) = state.frame.take() {
-                drop(state);
-                if !capture_allowed(self.session_id, self.surface).unwrap_or(false) {
-                    self.events.clear_frame();
-                    return Ok(None);
-                }
-                return Ok(Some(frame));
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                drop(state);
-                if !capture_allowed(self.session_id, self.surface).unwrap_or(false) {
-                    self.events.clear_frame();
-                }
-                return Ok(None);
-            }
-            state = self
-                .events
-                .ready
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+        let frame = self.events.next(timeout)?;
+        if !capture_allowed(self.session_id, self.surface).unwrap_or(false) {
+            self.events.clear_frame();
+            return Ok(None);
         }
+        Ok(frame)
     }
 }
 impl Drop for MacCapture {
@@ -1372,15 +1323,6 @@ mod tests {
             [3, 2, 1, 4, 7, 6, 5, 8, 11, 10, 9, 12, 15, 14, 13, 16]
         );
         assert!(padded_bgra_to_rgba(&source[..17], 2, 2, 10).is_err());
-    }
-    #[test]
-    fn stream_error_clears_queued_frame() {
-        let events = CaptureEvents::default();
-        events.state.lock().unwrap().frame = Some(Frame::new(1, 1, vec![0; 4].into()));
-        events.fail("revoked".into());
-        let state = events.state.lock().unwrap();
-        assert!(state.frame.is_none());
-        assert_eq!(state.error.as_deref(), Some("revoked"));
     }
     #[test]
     fn planar_float_samples_are_interleaved() {
