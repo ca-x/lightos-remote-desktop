@@ -4,6 +4,7 @@ use super::*;
 use anyhow::Context;
 use std::{
     collections::HashMap,
+    io::{Read, Write},
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixStream,
@@ -40,6 +41,7 @@ enum Request {
 }
 pub(crate) struct Clipboard {
     requests: sync_mpsc::SyncSender<Request>,
+    wake: UnixStream,
     stopped: Arc<AtomicBool>,
     socket: UnixStream,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -51,12 +53,13 @@ impl Clipboard {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let (requests, receiver) = sync_mpsc::sync_channel(32);
+        let (wake, notifications) = UnixStream::pair()?;
         let (ready, initialized) = sync_mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("wayland-data-control".into())
             .spawn(move || {
                 let mut ready = Some(ready);
-                let result = run(stream, receiver, stop.clone(), &mut ready);
+                let result = run(stream, receiver, notifications, stop.clone(), &mut ready);
                 stop.store(true, Ordering::Release);
                 if let Some(ready) = ready {
                     let _ = ready.send(result.map_err(|e| format!("{e:#}")));
@@ -67,6 +70,7 @@ impl Clipboard {
         match initialized.recv_timeout(TIMEOUT) {
             Ok(Ok(())) => Ok(Self {
                 requests,
+                wake,
                 stopped,
                 socket,
                 worker: Mutex::new(Some(worker)),
@@ -79,13 +83,20 @@ impl Clipboard {
             }
         }
     }
+    // Publish a request before signalling it. One byte per item in the
+    // bounded queue lets the worker wait on both sources without a 5 ms tick.
+    fn enqueue(&self, request: Request) -> Result<()> {
+        self.requests.try_send(request)?;
+        (&self.wake).write_all(&[1])?;
+        Ok(())
+    }
     #[cfg(feature = "portal")]
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
     pub(crate) async fn read(&self, image: bool) -> Result<Option<Vec<u8>>> {
         let (done, response) = oneshot::channel();
-        self.requests.try_send(Request::Read(image, false, done))?;
+        self.enqueue(Request::Read(image, false, done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) async fn write(&self, image: bool, bytes: &[u8]) -> Result<()> {
@@ -99,13 +110,12 @@ impl Clipboard {
             "clipboard too large"
         );
         let (done, response) = oneshot::channel();
-        self.requests
-            .try_send(Request::Write(image, bytes.to_vec(), None, done))?;
+        self.enqueue(Request::Write(image, bytes.to_vec(), None, done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) async fn html(&self) -> Result<Option<String>> {
         let (done, response) = oneshot::channel();
-        self.requests.try_send(Request::Read(false, true, done))?;
+        self.enqueue(Request::Read(false, true, done))?;
         Ok(tokio::time::timeout(TIMEOUT, response)
             .await???
             .and_then(|v| String::from_utf8(v).ok()))
@@ -116,7 +126,7 @@ impl Clipboard {
             "clipboard too large"
         );
         let (done, response) = oneshot::channel();
-        self.requests.try_send(Request::Write(
+        self.enqueue(Request::Write(
             false,
             text.as_bytes().to_vec(),
             Some(html.as_bytes().to_vec()),
@@ -126,7 +136,7 @@ impl Clipboard {
     }
     pub(crate) async fn revision(&self) -> Result<ClipboardRevision> {
         let (done, response) = oneshot::channel();
-        self.requests.try_send(Request::Revision(done))?;
+        self.enqueue(Request::Revision(done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) fn stop(&self) {
@@ -322,6 +332,7 @@ fn pipe() -> Result<(OwnedFd, OwnedFd)> {
 fn run(
     stream: UnixStream,
     requests: sync_mpsc::Receiver<Request>,
+    mut notifications: UnixStream,
     stopped: Arc<AtomicBool>,
     ready: &mut Option<sync_mpsc::SyncSender<std::result::Result<(), String>>>,
 ) -> Result<()> {
@@ -364,27 +375,39 @@ fn run(
         while !stopped.load(Ordering::Acquire) {
             queue.dispatch_pending(&mut state)?;
             connection.flush()?;
-            if let Some(read) = queue.prepare_read() {
-                let mut fd = libc::pollfd {
-                    fd: connection.as_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let n = unsafe { libc::poll(&mut fd, 1, 5) };
-                if n > 0 {
-                    read.read()?;
-                } else if n < 0
-                    && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-                {
-                    return Err(std::io::Error::last_os_error().into());
+            let Some(read) = queue.prepare_read() else {
+                continue;
+            };
+            let mut fds = [connection.as_fd(), notifications.as_fd()].map(|fd| libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // stop() shuts down the compositor socket, including while idle.
+            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
                 }
+                return Err(error.into());
             }
+            if fds[0].revents != 0 {
+                read.read()?;
+            } else {
+                drop(read);
+            }
+            // Apply selection changes before answering queued reads/revisions.
             queue.dispatch_pending(&mut state)?;
             ensure!(!state.finished, "clipboard compositor disconnected");
-            for _ in 0..16 {
-                let Ok(request) = requests.try_recv() else {
-                    break;
-                };
+            if fds[1].revents == 0 {
+                continue;
+            }
+            let count = notifications.read(&mut [0; 16])?;
+            if count == 0 {
+                break;
+            }
+            for _ in 0..count {
+                let request = requests.try_recv()?;
                 match request {
                     Request::Revision(reply) => {
                         let _ = reply.send(Ok(ClipboardRevision {

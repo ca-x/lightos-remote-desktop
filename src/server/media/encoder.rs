@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct Pipeline {
     hardware: HardwareEncoders,
-    pub capabilities: Vec<CodecCapability>,
+    pub capabilities: Arc<[CodecCapability]>,
     pub preference: BackendPreference,
     pub excluded: Vec<EncoderBackend>,
     failures: Vec<(EncoderBackend, String)>,
@@ -23,7 +23,7 @@ impl Pipeline {
     pub fn new(capabilities: Vec<CodecCapability>) -> Self {
         Self {
             hardware: HardwareEncoders::discover(),
-            capabilities,
+            capabilities: capabilities.into(),
             preference: BackendPreference::Auto,
             excluded: Vec::new(),
             failures: Vec::new(),
@@ -95,13 +95,6 @@ impl Pipeline {
                 .any(|cap| cap.backend == backend.id() && cap.available && cap.dynamic_bitrate)
         })
     }
-    pub fn restore_socket_backend(&mut self) {
-        self.selected = if self.socket_h264 {
-            self.choose()
-        } else {
-            None
-        };
-    }
     pub fn preference_from(&mut self, value: &serde_json::Value) {
         if let Some(pref) = value
             .get("backend")
@@ -113,12 +106,24 @@ impl Pipeline {
 
     pub fn update_capabilities(
         &mut self,
-        capabilities: Vec<CodecCapability>,
+        capabilities: Arc<[CodecCapability]>,
         live: bool,
         flow: &watch::Sender<FrameScheduler>,
     ) {
+        // A frame can observe a finished probe before its watch notification.
+        // Apply that generation once, without waking pacing on every frame.
+        if Arc::ptr_eq(&self.capabilities, &capabilities) {
+            return;
+        }
         self.capabilities = capabilities;
-        if live || !self.socket_h264 {
+        if !live && self.socket_h264 {
+            self.restore_socket_backend(flow);
+        }
+    }
+
+    pub fn restore_socket_backend(&mut self, flow: &watch::Sender<FrameScheduler>) {
+        if !self.socket_h264 {
+            self.selected = None;
             return;
         }
         let next = self.choose();

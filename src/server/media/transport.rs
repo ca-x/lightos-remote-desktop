@@ -19,7 +19,7 @@ impl Media<'_> {
         // A failed probe cannot reset the socket GOP or its ACK window.
         if was_live {
             self.invalidate();
-            self.pipeline.restore_socket_backend();
+            self.pipeline.restore_socket_backend(&self.flow);
         }
         // A display change can retire a peer before the capture notification.
         // Report the pause before rtc_stopped, even on a very fast unlock.
@@ -142,11 +142,14 @@ impl Media<'_> {
 
     pub fn capabilities_changed(&mut self) -> Message {
         self.pipeline.update_capabilities(
-            self.state.codec_capabilities.snapshot(),
+            self.state
+                .codec_capabilities
+                .initialized_snapshot()
+                .unwrap_or_else(|| self.state.codec_capabilities.snapshot().into()),
             self.live(),
             &self.flow,
         );
-        let caps = &self.pipeline.capabilities;
+        let caps = self.pipeline.capabilities.as_ref();
         let codecs: Vec<_> = caps
             .iter()
             .filter(|cap| cap.available)

@@ -224,6 +224,9 @@ delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 struct Buffer {
     handle: wl_buffer::WlBuffer,
     map: memmap2::Mmap,
+    // The latest frame and the previous image used for change detection
+    // normally refer to the same allocation. Retain one more for the next copy.
+    snapshots: [Arc<[u8]>; 2],
     width: u32,
     height: u32,
     format: wl_shm::Format,
@@ -291,42 +294,42 @@ impl Buffer {
         Ok(Self {
             handle,
             map,
+            snapshots: Default::default(),
             width,
             height,
             format,
         })
     }
-    fn pixels(&self) -> Arc<[u8]> {
-        let mut pixels = Arc::<[u8]>::new_uninit_slice(self.map.len());
-        let target = Arc::get_mut(&mut pixels).unwrap().as_mut_ptr().cast::<u8>();
-        // The compositor has sent Ready and cannot write again until the next
-        // capture. Initialize every byte of this exclusively owned allocation.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.map.as_ptr(), target, self.map.len());
-            if matches!(
-                self.format,
-                wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
-            ) {
-                for pixel in std::slice::from_raw_parts_mut(target, self.map.len())
-                    .as_chunks_mut::<4>()
-                    .0
-                {
-                    pixel.swap(0, 2);
-                }
-            }
-            if matches!(
-                self.format,
-                wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888
-            ) {
-                for pixel in std::slice::from_raw_parts_mut(target, self.map.len())
-                    .as_chunks_mut::<4>()
-                    .0
-                {
-                    pixel[3] = 255;
-                }
-            }
-            pixels.assume_init()
+    fn pixels(&mut self) -> Arc<[u8]> {
+        // Ready transfers the mapping back to us until the next capture.
+        // An asynchronous encoder may still hold either snapshot. If both
+        // are in use, replace only our reference and never wait for a reader.
+        if Arc::get_mut(&mut self.snapshots[0]).is_none() {
+            self.snapshots.swap(0, 1);
         }
+        let slot = &mut self.snapshots[0];
+        match Arc::get_mut(slot) {
+            Some(dst) if dst.len() == self.map.len() => dst.copy_from_slice(&self.map),
+            _ => *slot = Arc::from(&self.map[..]),
+        }
+        let pixels = Arc::get_mut(slot).expect("exclusive capture snapshot");
+        let swap = matches!(
+            self.format,
+            wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
+        );
+        let opaque = matches!(
+            self.format,
+            wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888
+        );
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            if swap {
+                pixel.swap(0, 2);
+            }
+            if opaque {
+                pixel[3] = 255;
+            }
+        }
+        slot.clone()
     }
 }
 struct Pending(ExtImageCopyCaptureFrameV1);
@@ -512,6 +515,9 @@ impl Reusable {
                     self.pool = None;
                     continue;
                 }
+                // Do not retain full-resolution CPU copies after transitioning
+                // to a validated DMA-BUF capture.
+                self.buffer = None;
                 return Ok((
                     Pixels {
                         width,
@@ -522,7 +528,7 @@ impl Reusable {
                     Some(pixels),
                 ));
             }
-            let buffer = self.buffer.as_ref().unwrap();
+            let buffer = self.buffer.as_mut().unwrap();
             // Damage may take minutes. Count only work on the returned pixels.
             let start = Instant::now();
             let pixels = Pixels {

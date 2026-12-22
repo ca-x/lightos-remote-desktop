@@ -3,7 +3,7 @@ use crate::{CodecCapability, EncoderFactory, HardwareEncoders, SoftwareEncoders}
 use std::{
     future::Future,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::{OnceCell, watch};
@@ -16,6 +16,7 @@ struct Cached {
     identity: Identity,
     expires: Instant,
     capabilities: Vec<CodecCapability>,
+    combined: OnceLock<Arc<[CodecCapability]>>,
 }
 #[derive(Default)]
 struct HardwareState {
@@ -52,16 +53,23 @@ impl CapabilityCache {
     pub fn initialized(&self) -> bool {
         self.software.initialized() && self.hardware.lock().unwrap().cached.is_some()
     }
-    pub fn initialized_snapshot(&self) -> Option<Vec<CodecCapability>> {
+    /// One immutable list per successful probe, shared across all frames and
+    /// viewers. Either probe can finish first. Publish only after both finish.
+    pub fn initialized_snapshot(&self) -> Option<Arc<[CodecCapability]>> {
         let software = self.software.get()?;
         let hardware = self.hardware.lock().unwrap();
         let cached = hardware.cached.as_ref()?;
         Some(
-            software
-                .iter()
-                .chain(cached.capabilities.iter())
-                .cloned()
-                .collect(),
+            cached
+                .combined
+                .get_or_init(|| {
+                    software
+                        .iter()
+                        .chain(&cached.capabilities)
+                        .cloned()
+                        .collect()
+                })
+                .clone(),
         )
     }
     /// Only software's real test frame is on the handshake path. Native probes
@@ -124,6 +132,7 @@ impl CapabilityCache {
                     identity,
                     expires: Instant::now() + if failed { FAILURE_TTL } else { SUCCESS_TTL },
                     capabilities,
+                    combined: OnceLock::new(),
                 });
             }
             drop(state);

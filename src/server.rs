@@ -836,6 +836,26 @@ impl Drop for ControllerLease {
     }
 }
 
+// glibc keeps large, freed frame allocations in worker arenas. Give normal
+// reconnects time to reuse them. The browser slot retains this selection only
+// until the next controller, so a stale timer cannot trim on every disconnect.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_after_disconnect(selection: std::sync::Weak<Mutex<DesktopSelection>>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        if selection.strong_count() == 0 {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || {
+            if selection.strong_count() != 0 {
+                // malloc_trim is thread-safe and only releases unused pages.
+                unsafe { libc::malloc_trim(0) };
+            }
+        })
+        .await;
+    });
+}
+
 async fn upgrade(
     State(state): State<AppState>,
     Query(mut request): Query<DesktopRequest>,
@@ -906,6 +926,8 @@ async fn upgrade(
                 standby: request.standby,
                 output: request.output.clone(),
             }));
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let current_target = Arc::downgrade(&selected_target);
             *owner = Some(BrowserController { cancelled: takeover.clone(), target: selected_target.clone() });
             drop(owner);
             let mut lease = ControllerLease { state: state.clone() };
@@ -966,6 +988,8 @@ async fn upgrade(
                     let end = connection(socket, selected, connection_id, started, takeover.clone(), transport).await;
                     takeover.cancel();
                     let released = lease.release().await;
+                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                    if released { trim_after_disconnect(current_target); }
                     tracing::info!(connection_id, "desktop controller released");
                     if let Some(mut end) = end {
                         if end.release_requested && released {

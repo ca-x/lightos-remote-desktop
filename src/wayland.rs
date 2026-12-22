@@ -476,6 +476,10 @@ impl Backend {
         if workers.is_empty() {
             return;
         }
+        // Wake the input receiver before waiting for its release roundtrip.
+        for worker in workers.iter() {
+            worker.thread().unpark();
+        }
         let _ = self
             .input_done
             .lock()
@@ -483,7 +487,6 @@ impl Backend {
             .recv_timeout(Duration::from_millis(100));
         let _ = self.input_socket.shutdown(Shutdown::Both);
         for worker in workers.drain(..) {
-            worker.thread().unpark();
             let _ = worker.join();
         }
         self.shared.frames.send_replace(None);
@@ -1324,6 +1327,16 @@ fn unicode_keymap(context: &xkb::Context, characters: &[char]) -> Result<xkb::Ke
     .context("compile Unicode virtual keymap")
 }
 
+// This worker owns the compositor connection and runs outside Tokio. A
+// channel send must interrupt its wait without another runtime or a polling
+// timer. The unpark token also covers a send between poll_recv and park.
+struct InputWake(thread::Thread);
+impl std::task::Wake for InputWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
 fn run_input(
     stream: UnixStream,
     mut receiver: mpsc::Receiver<InputCommand>,
@@ -1399,18 +1412,31 @@ fn run_input(
         .context("initialize virtual input devices")?;
     ready.send(Ok(()))?;
     let result = (|| -> Result<()> {
+        use std::task::{Context, Poll, Waker};
+        const SYNC_INTERVAL: Duration = Duration::from_millis(250);
+        let wake = Waker::from(Arc::new(InputWake(thread::current())));
+        let mut context = Context::from_waker(&wake);
         let mut last_sync = Instant::now();
         while !shared.stopped.load(Ordering::Acquire) {
-            let received = receiver
-                .try_recv()
-                .map(|command| validated_input(command).and_then(InputCommand::into_active));
-            match received {
-                Ok(Some((InputCommand::ReleaseSync { done }, _))) => {
+            if last_sync.elapsed() >= SYNC_INTERVAL {
+                queue.roundtrip(&mut dispatch)?;
+                last_sync = Instant::now();
+            }
+            let command = match receiver.poll_recv(&mut context) {
+                Poll::Ready(Some(command)) => command,
+                Poll::Ready(None) => break,
+                Poll::Pending => {
+                    thread::park_timeout(SYNC_INTERVAL.saturating_sub(last_sync.elapsed()));
+                    continue;
+                }
+            };
+            match validated_input(command).and_then(InputCommand::into_active) {
+                Some((InputCommand::ReleaseSync { done }, _)) => {
                     devices.release();
                     queue.roundtrip(&mut dispatch)?;
                     let _ = done.send(());
                 }
-                Ok(Some((InputCommand::Text { text }, guard))) => {
+                Some((InputCommand::Text { text }, guard)) => {
                     devices.release();
                     queue.roundtrip(&mut dispatch)?;
                     let characters: Vec<char> = text.chars().collect();
@@ -1448,18 +1474,10 @@ fn run_input(
                     devices.modifiers();
                     queue.roundtrip(&mut dispatch)?;
                 }
-                Ok(Some((command, _))) => devices.command(command)?,
-                Ok(None) => {}
-                Err(mpsc::error::TryRecvError::Empty) => {
-                    thread::park_timeout(Duration::from_millis(5))
-                }
-                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Some((command, _)) => devices.command(command)?,
+                None => continue,
             }
             connection.flush()?;
-            if last_sync.elapsed() >= Duration::from_millis(250) {
-                queue.roundtrip(&mut dispatch)?;
-                last_sync = Instant::now();
-            }
         }
         Ok(())
     })();

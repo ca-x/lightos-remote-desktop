@@ -81,7 +81,7 @@ impl ClipboardInput {
 pub(super) async fn receive_commands(
     mut reader: impl Stream<Item = Result<Message, axum::Error>> + Unpin,
     input: mpsc::Sender<InputCommand>,
-    controls: mpsc::Sender<String>,
+    controls: mpsc::Sender<axum::extract::ws::Utf8Bytes>,
     pacing: watch::Sender<FrameScheduler>,
     session: Option<(ClipboardInput, input_channel::Receiver)>,
 ) -> bool {
@@ -110,115 +110,8 @@ pub(super) async fn receive_commands(
                 if text.len() > 96 * 1024 {
                     break;
                 }
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                    && value["type"] == "clipboard_paste_text"
-                    && let Some(scope) = &clipboard
-                {
-                    pending_move = None;
-                    if let Some(order) = value["order"].as_u64() {
-                        scope
-                            .gate
-                            .latest
-                            .fetch_max(order, std::sync::atomic::Ordering::AcqRel);
-                    }
-                    if next_selection > Instant::now() {
-                        tokio::select! {
-                            _ = scope.stop.cancelled() => break,
-                            _ = tokio::time::sleep_until(next_selection.into()) => {}
-                        }
-                    }
-                    if let Err(error) = scope.paste_text(&value).await {
-                        let _ = controls
-                            .send(
-                                json!({"type":"input_error","message":error.to_string()})
-                                    .to_string(),
-                            )
-                            .await;
-                    }
-                    if scope.backend.clipboard_text_input() {
-                        next_selection = Instant::now() + Duration::from_millis(100);
-                    }
-                    continue;
-                }
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                    && value["type"] == "clipboard_copy_key"
-                    && let (Some(id), Some(code)) = (value["id"].as_u64(), value["code"].as_u64())
-                    && (1..=9007199254740991).contains(&id)
-                    && matches!(code, 45 | 46)
-                {
-                    pending_move = None;
-                    let _gate = if let Some(scope) = &clipboard {
-                        scope
-                            .gate
-                            .latest
-                            .fetch_max(id, std::sync::atomic::Ordering::AcqRel);
-                        Some(scope.gate.lock.lock().await)
-                    } else {
-                        None
-                    };
-                    let before = if let Some(scope) = &clipboard {
-                        timeout(
-                            Duration::from_millis(500),
-                            scope.backend.clipboard_revision(),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                    } else {
-                        None
-                    };
-                    let command = if value["semantic"] == true {
-                        let Some(scope) = &clipboard else {
-                            continue;
-                        };
-                        let mut codes = scope.backend.text_paste_keycodes(false).await;
-                        if let Some(last) = codes.last_mut() {
-                            *last = code as u32;
-                        }
-                        InputCommand::Chord { codes }
-                    } else if let Some(codes) = value.get("chord") {
-                        match serde_json::from_value::<Vec<u32>>(codes.clone()) {
-                            Ok(codes) => {
-                                let command = InputCommand::Chord { codes };
-                                if command.validate().is_err() {
-                                    continue;
-                                }
-                                command
-                            }
-                            Err(_) => continue,
-                        }
-                    } else {
-                        InputCommand::Key {
-                            code: code as u32,
-                            pressed: true,
-                        }
-                    };
-                    let command = if let Some(scope) = &clipboard {
-                        InputCommand::Guarded {
-                            command: Box::new(command),
-                            guard: crate::backend::InputGuard::new(
-                                scope.stop.clone(),
-                                Instant::now() + Duration::from_secs(1),
-                            ),
-                        }
-                    } else {
-                        command
-                    };
-                    if !matches!(
-                        timeout(Duration::from_millis(500), input.send(command)).await,
-                        Ok(Ok(()))
-                    ) {
-                        break;
-                    }
-                    if let Some(scope) = &clipboard {
-                        let _ = scope.requests.try_send(crate::clipboard::CopyRequest {
-                            id,
-                            before,
-                            epoch: scope.backend.privacy_epoch(),
-                        });
-                    }
-                    continue;
-                }
+                // Keep the strict, typed decoder (including duplicate-field
+                // checks) on the input path. A pointer move never needs a JSON tree.
                 if let Ok(command) = serde_json::from_str::<InputCommand>(&text)
                     && command.validate().is_ok()
                 {
@@ -265,6 +158,115 @@ pub(super) async fn receive_commands(
                     continue;
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if value["type"] == "clipboard_paste_text"
+                        && let Some(scope) = &clipboard
+                    {
+                        pending_move = None;
+                        if let Some(order) = value["order"].as_u64() {
+                            scope
+                                .gate
+                                .latest
+                                .fetch_max(order, std::sync::atomic::Ordering::AcqRel);
+                        }
+                        if next_selection > Instant::now() {
+                            tokio::select! {
+                                _ = scope.stop.cancelled() => break,
+                                _ = tokio::time::sleep_until(next_selection.into()) => {}
+                            }
+                        }
+                        if let Err(error) = scope.paste_text(&value).await {
+                            let _ = controls
+                                .send(
+                                    json!({"type":"input_error","message":error.to_string()})
+                                        .to_string()
+                                        .into(),
+                                )
+                                .await;
+                        }
+                        if scope.backend.clipboard_text_input() {
+                            next_selection = Instant::now() + Duration::from_millis(100);
+                        }
+                        continue;
+                    }
+                    if value["type"] == "clipboard_copy_key"
+                        && let (Some(id), Some(code)) =
+                            (value["id"].as_u64(), value["code"].as_u64())
+                        && (1..=9007199254740991).contains(&id)
+                        && matches!(code, 45 | 46)
+                    {
+                        pending_move = None;
+                        let _gate = if let Some(scope) = &clipboard {
+                            scope
+                                .gate
+                                .latest
+                                .fetch_max(id, std::sync::atomic::Ordering::AcqRel);
+                            Some(scope.gate.lock.lock().await)
+                        } else {
+                            None
+                        };
+                        let before = if let Some(scope) = &clipboard {
+                            timeout(
+                                Duration::from_millis(500),
+                                scope.backend.clipboard_revision(),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                        } else {
+                            None
+                        };
+                        let command = if value["semantic"] == true {
+                            let Some(scope) = &clipboard else {
+                                continue;
+                            };
+                            let mut codes = scope.backend.text_paste_keycodes(false).await;
+                            if let Some(last) = codes.last_mut() {
+                                *last = code as u32;
+                            }
+                            InputCommand::Chord { codes }
+                        } else if let Some(codes) = value.get("chord") {
+                            match serde_json::from_value::<Vec<u32>>(codes.clone()) {
+                                Ok(codes) => {
+                                    let command = InputCommand::Chord { codes };
+                                    if command.validate().is_err() {
+                                        continue;
+                                    }
+                                    command
+                                }
+                                Err(_) => continue,
+                            }
+                        } else {
+                            InputCommand::Key {
+                                code: code as u32,
+                                pressed: true,
+                            }
+                        };
+                        let command = if let Some(scope) = &clipboard {
+                            InputCommand::Guarded {
+                                command: Box::new(command),
+                                guard: crate::backend::InputGuard::new(
+                                    scope.stop.clone(),
+                                    Instant::now() + Duration::from_secs(1),
+                                ),
+                            }
+                        } else {
+                            command
+                        };
+                        if !matches!(
+                            timeout(Duration::from_millis(500), input.send(command)).await,
+                            Ok(Ok(()))
+                        ) {
+                            break;
+                        }
+                        if let Some(scope) = &clipboard {
+                            let _ = scope.requests.try_send(crate::clipboard::CopyRequest {
+                                id,
+                                before,
+                                epoch: scope.backend.privacy_epoch(),
+                            });
+                        }
+                        continue;
+                    }
                     match value.get("type").and_then(|kind| kind.as_str()) {
                         Some("disconnect") => return true,
                         #[cfg(windows)]
@@ -293,7 +295,7 @@ pub(super) async fn receive_commands(
                                 .unwrap_or("denied")
                             };
                             let result = json!({"type":"security_options","status":status});
-                            if controls.send(result.to_string()).await.is_err() {
+                            if controls.send(result.to_string().into()).await.is_err() {
                                 break;
                             }
                             continue;
@@ -348,7 +350,7 @@ pub(super) async fn receive_commands(
                                 ) {
                                     Ok(strategy) => strategy,
                                     Err(_) => {
-                                        let _ = controls.send(text.to_string()).await;
+                                        let _ = controls.send(text).await;
                                         continue;
                                     }
                                 },
@@ -381,8 +383,10 @@ pub(super) async fn receive_commands(
                         _ => {}
                     }
                 }
+                // Keep queued control traffic bounded by the wire limit.
+                // Transfer the text allocation instead of retaining parsed trees.
                 pending_move = None;
-                if controls.try_send(text.to_string()).is_err() {
+                if controls.try_send(text).is_err() {
                     break;
                 }
             }

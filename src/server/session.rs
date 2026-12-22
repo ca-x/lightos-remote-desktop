@@ -273,7 +273,7 @@ struct Stream<'a> {
     connection_id: u64,
     connection_started: Instant,
     video: Media<'a>,
-    controls: mpsc::Receiver<String>,
+    controls: mpsc::Receiver<axum::extract::ws::Utf8Bytes>,
     feedback: mpsc::Receiver<(u64, rtc::Event)>,
     pacing: watch::Receiver<FrameScheduler>,
     menu: tokio::task::JoinHandle<serde_json::Value>,
@@ -290,7 +290,7 @@ impl Stream<'_> {
     async fn command(
         &mut self,
         writer: &mut Writer,
-        command: String,
+        command: axum::extract::ws::Utf8Bytes,
     ) -> Result<Option<Message>, Closed> {
         let value: serde_json::Value = match serde_json::from_str(&command) {
             Ok(value) => value,
