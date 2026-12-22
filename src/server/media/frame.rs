@@ -83,13 +83,14 @@ impl Media<'_> {
     fn dimensions(&mut self, source: (u32, u32), video: bool, budget: Option<u64>) -> (u32, u32) {
         let flow = self.flow.borrow();
         let limit = if flow.sequenced() {
-            self.link_scale.bounds(
+            let requested = self.link_scale.bounds(
                 self.strategy,
                 source,
                 self.bounds.for_frame(source),
                 budget,
                 flow.viewer_hz().min(self.state.config.fps),
-            )
+            );
+            self.encode_load.bounds(source, requested)
         } else {
             None
         };
@@ -222,16 +223,22 @@ impl Media<'_> {
                 false,
             ),
         };
+        let codec_start = Instant::now();
         let (encoded, native) = self
             .pipeline
             .encode(pixels, settings, rate, self.live(), hevc)
             .await?;
         self.metrics
             .encoded(picture, encoded.data.len(), encoded.key, native);
+        if !encoded.key && !encoded.data.is_empty() {
+            self.encode_load
+                .observe(picture, self.flow.borrow().viewer_hz(), codec_start);
+        }
         Ok(encoded)
     }
 
     async fn jpeg(&mut self, pixels: Pixels, picture: &Picture) -> FrameResult<Vec<u8>> {
+        let codec_start = Instant::now();
         let quality = picture
             .policy
             .jpeg_quality(self.state.config.quality, picture.timing.refinement);
@@ -267,6 +274,8 @@ impl Media<'_> {
             }
         };
         self.metrics.encoded(picture, jpeg.len(), true, false);
+        self.encode_load
+            .observe(picture, self.flow.borrow().viewer_hz(), codec_start);
         let mut packet = Vec::with_capacity(jpeg.len() + 1);
         packet.push(1);
         packet.extend_from_slice(&jpeg);

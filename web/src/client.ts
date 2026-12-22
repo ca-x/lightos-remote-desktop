@@ -1675,6 +1675,7 @@ export function createClient(options: ClientOptions = {}) {
             translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS")+
           " · "+translate(m.hardware===true ? "Hardware encoder" : m.hardware===false ? "Software encoder" : "Encoder acceleration unknown")+
           (Number.isInteger(m.fps_limit)?" · "+translate("Limit")+" "+m.fps_limit+" FPS":"")+
+          (Number.isInteger(m.encoder_edge_limit)?" · "+translate("Encoder load limit")+" "+m.encoder_edge_limit+" px":"")+
           (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · "+translate("Estimate")+" "+Math.round(m.budget/1000)+" kbps":"") : "";
       }
       if (rttSamples.length > 30) rttSamples.shift();

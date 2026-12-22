@@ -120,8 +120,13 @@ export class ReceiverStats {
         t("Browser freezes")+" " + show(v.freezeCount,0) + " · " + show(v.totalFreezesDuration,2) + " s",
         ...(frames > 0 && Number.isFinite(skew) ? [t("A/V offset")+" " + show(skew) + " ms"] : []),
       ].join("\n");
-      if (frames>=5 && ms<3000) {
-        void this.inspect(pc,report,v,fps);
+      // A saturated decoder may only produce one or two pictures while
+      // many complete frames arrive. An idle screen or a missing reference
+      // with no decoded pictures is not a reason to resize.
+      const received = Number(v.framesReceived)-Number(prev.framesReceived);
+      const severe = frames>0 && frames<5 && received>=5 && dropped>=4;
+      if ((frames>=5 || severe) && ms<3000) {
+        if (frames>=5) void this.inspect(pc,report,v,fps);
         const pressured = decode*fps>850 || dropped>Math.max(3,frames/5);
         if (Number.isFinite(this.jitterMs)) {
           const rtt = reportedRtt ?? 0;
@@ -142,7 +147,10 @@ export class ReceiverStats {
             try { track.jitterBufferTarget = target; this.targets.set(track,target); } catch { /* browser managed */ }
           }
         }
-        this.overloaded = pressured && dropped>1 && loss<0.01 && this.jitterMs<12 ? this.overloaded+1 : 0;
+        const recovering = Number(v.packetsLost)>Number(prev.packetsLost) ||
+          Number(v.nackCount)>Number(prev.nackCount) || Number(v.pliCount)>Number(prev.pliCount) ||
+          Number(v.firCount)>Number(prev.firCount);
+        this.overloaded = pressured && dropped>1 && !recovering && loss<0.01 && this.jitterMs<12 ? this.overloaded+1 : 0;
         // Don't resize on a single decode spike or while recovering packet loss.
         // Require sustained healthy playback before restoring the full viewport.
         if (this.overloaded >= 4) {
@@ -150,10 +158,10 @@ export class ReceiverStats {
           this.stableSamples = 0;
           overload();
         } else if (this.reducePixels) {
-          this.stableSamples = pressured ? 0 : this.stableSamples + 1;
+          this.stableSamples = pressured || recovering || loss>=0.01 ? 0 : this.stableSamples + 1;
           if (this.stableSamples >= 15) this.reducePixels = false;
         }
-      } else this.overloaded=0;
+      } else this.overloaded = this.stableSamples = 0;
     } catch { this.clearStream(); /* A stats failure must never stop the desktop. */ }
     finally { this.running=false; }
   }

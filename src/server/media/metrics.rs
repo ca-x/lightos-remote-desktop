@@ -132,6 +132,7 @@ impl Media<'_> {
             "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
             "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),
             "source_size":metrics.source_size,"encoded_size":metrics.encoded_size,
+            "encoder_edge_limit":self.encode_load.limit(),
             "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
             "skipped_frames":interval.skipped,"keyframes":interval.keyframes,
             "hardware":(pipe.socket_h264||live)&&pipe.selected.is_some_and(|b|b.is_hardware()),

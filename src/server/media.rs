@@ -7,6 +7,7 @@ use media_codec::{CodecCapability, EncodedFrame};
 
 mod encoder;
 mod frame;
+mod load;
 mod metrics;
 mod transport;
 use encoder::Pipeline;
@@ -46,6 +47,7 @@ pub(super) struct Media<'a> {
     bounds: VideoBounds,
     strategy: SchedulingStrategy,
     link_scale: policy::LinkScale,
+    encode_load: load::EncodeLoad,
     detail: policy::Refinements,
     transport: VideoTransport,
     flow: watch::Sender<FrameScheduler>,
@@ -83,6 +85,7 @@ impl<'a> Media<'a> {
             bounds: VideoBounds::default(),
             strategy: SchedulingStrategy::Auto,
             link_scale: policy::LinkScale::default(),
+            encode_load: Default::default(),
             detail: policy::Refinements::default(),
             rtc: None,
             last_offer: 0,
@@ -128,6 +131,7 @@ impl<'a> Media<'a> {
         self.metrics = Default::default();
         self.bounds.cancel_resize();
         self.link_scale = Default::default();
+        self.encode_load = Default::default();
         self.flow.send_modify(FrameScheduler::reset);
     }
 
@@ -199,6 +203,9 @@ impl<'a> Media<'a> {
             strategy: self.strategy,
         };
         if self.metrics.enter(stream, &self.frames) {
+            // A backend change (including an in-place fallback) invalidates
+            // the previous encoder's load and dimensional ceiling.
+            self.encode_load = Default::default();
             self.detail.activity = Default::default();
         }
         let (writable, deadline, refresh) = match self.live_link() {
