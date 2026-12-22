@@ -11,6 +11,7 @@ pub(super) struct Reports {
     estimate: u64,
     budget: u64,
     checked: Option<u32>,
+    idle: Option<u32>,
     since: Instant,
     bytes: u64,
 }
@@ -23,6 +24,7 @@ impl Reports {
             estimate: INITIAL_BPS,
             budget: INITIAL_BPS,
             checked: None,
+            idle: None,
             since: now,
             bytes: 0,
         }
@@ -47,7 +49,12 @@ impl Reports {
         Some((estimate, allowed))
     }
 
-    pub(super) fn observe(&mut self, now: Instant, stats: Stats, rtp: Option<u32>) -> Option<u32> {
+    pub(super) fn observe(
+        &mut self,
+        now: Instant,
+        stats: Stats,
+        rtp: Option<u32>,
+    ) -> Option<(u32, bool)> {
         let prev = std::mem::replace(&mut self.previous, stats);
         let packets = stats.video_packets.saturating_sub(prev.video_packets);
         let requests = stats.video_nacks.saturating_sub(prev.video_nacks);
@@ -60,11 +67,18 @@ impl Reports {
         {
             self.last_loss = Some(now);
         }
-        // A final incomplete picture may never be followed by another loss
-        // report. Let the viewer compare its own RTP clock once per picture.
-        if requests != 0 && rtp != self.checked {
-            self.checked = rtp;
-            return rtp;
+        let rtp = rtp?;
+        // If the final picture vanishes in its entirety, no later sequence
+        // number reveals the gap. Send one quiet checkpoint even without
+        // a NACK. A matching timestamp never requests another picture.
+        if packets == 0 && self.idle != Some(rtp) {
+            self.idle = Some(rtp);
+            self.checked = Some(rtp);
+            return Some((rtp, true));
+        }
+        if requests != 0 && self.checked != Some(rtp) {
+            self.checked = Some(rtp);
+            return Some((rtp, false));
         }
         None
     }

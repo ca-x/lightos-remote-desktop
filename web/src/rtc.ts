@@ -34,6 +34,7 @@ export class DesktopPeer {
   private lossCheck?: number;
   private missingRtp = 0;
   private repairAt = -Infinity;
+  private repairedFrame = -1;
   private repairDelay = 320;
   private opus = false;
   playing = false;
@@ -210,23 +211,31 @@ export class DesktopPeer {
     const now = performance.now();
     if (!this.closed && this.playing && this.canRefresh && !document.hidden &&
         this.pc.connectionState === "connected" && !this.pending && now - this.repairAt >= 950 &&
-        this.hooks.send({type:"rtc_refresh",id:this.id})) this.repairAt = now;
+        this.hooks.send({type:"rtc_refresh",id:this.id})) {
+      this.repairAt = now;
+      this.repairedFrame = this.lastFrame;
+    }
   }
-  // A NACK can arrive just before the desktop stops changing. One bounded
-  // check lets retransmissions win without waiting for the idle PLI timer.
-  private checkLoss(rtp: unknown) {
+  // A completely missing terminal frame may have no NACK at all. Compare
+  // timestamps after normal retransmissions have had a chance to arrive.
+  private checkProgress(rtp: unknown, idle: boolean) {
     if (!this.playing || !this.canRefresh || document.hidden || typeof rtp !== "number" ||
         !Number.isInteger(rtp) || rtp < 0 || rtp > 0xffffffff) return;
     this.missingRtp = rtp;
     if (this.lossCheck !== undefined) return;
+    const delay = this.repairDelay;
+    // The host already observed a quiet interval. Allow late presentation
+    // but do not make a stalled viewer wait for a whole second interval.
+    const wait = idle ? Math.max(50,delay - (performance.now() - this.lastFrame)) : delay;
     this.lossCheck = window.setTimeout(() => {
       this.lossCheck = undefined;
-      if (this.closed || document.hidden || performance.now() - this.lastFrame < this.repairDelay - 5) return;
+      if (this.closed || document.hidden || performance.now() - this.lastFrame < delay - 5 ||
+          (idle && this.repairedFrame === this.lastFrame)) return;
       const received = this.receivedTimestamp();
       if (received === undefined) return;
       const behind = (this.missingRtp - received) >>> 0;
       if (behind > 0 && behind < 0x80000000) this.requestRepair();
-    }, this.repairDelay);
+    }, wait);
   }
   // Piggyback on the stats cadence without per-frame acknowledgements.
   private reportIdleFrame() {
@@ -257,7 +266,7 @@ export class DesktopPeer {
         this.height = Number(value.source_height);
         this.embedded = value.cursor_embedded === true;
         break;
-      case "rtc_loss": this.checkLoss(value.rtp); break;
+      case "rtc_checkpoint": this.checkProgress(value.rtp,value.idle === true); break;
       case "rtc_stats": {
         this.reportIdleFrame();
         const kbps = Math.round(Number(value.bps) / 1000);

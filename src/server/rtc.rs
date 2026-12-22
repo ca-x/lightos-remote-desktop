@@ -539,8 +539,9 @@ impl Transport {
                         if let Some((estimate, budget)) = reports.update(None, now) {
                             self.event(Event::Rate(estimate, budget)).await?;
                         }
-                        if let Some(rtp) = check {
-                            self.signal(json!({"type":"rtc_loss","rtp":rtp})).await?;
+                        if let Some((rtp, idle)) = check {
+                            self.signal(json!({"type":"rtc_checkpoint","rtp":rtp,"idle":idle}))
+                                .await?;
                         }
                         let Some(bps) = reports.bitrate(now, s.bytes_sent) else {
                             continue;
