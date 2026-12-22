@@ -107,8 +107,8 @@ Portal capture drains queued PipeWire buffers before converting the newest raw
 frame and reuses two conversion slots when no viewer retains them. Arc
 copy-on-write preserves frames held by slow consumers. All dequeued buffers are
 returned, including discarded older captures. Encoded predictive packets retain
-their existing order. See [capture/encode performance](capture-encode-performance.md)
-for measurements and validation limits.
+their existing order. Rotated Wayland captures are normalized before presentation.
+Pointer input remains relative to the selected output.
 
 Official Linux binaries keep the Ubuntu 22.04 glibc and PipeWire library
 baseline. Their Rust SPA bindings compile against a checksum-pinned, private
@@ -145,46 +145,37 @@ main canvas. Unsupported worker configurations retain the main-thread decoder.
 This is not an OffscreenCanvas presentation pipeline. An encoder being compiled does not prove it
 works, and server support alone does not prove browser decoding support.
 
-`stream-scheduler` owns per-connection render ACK accounting, credit windows and
-an independent adaptive rate policy. It has no socket/compositor/codec dependency.
-Clients can negotiate a bounded window of up to 12 frames. Its size follows the
-uncongested render-feedback delay and paced frame rate, rather than increasing
-with a congested queue. Low latency uses no spare credit; the other policies
-reserve one frame. All begin at one credit and reset on codec/dimension changes.
-Clients without this capability retain the previous Auto/Quality first 1–3,
-Low latency 1 and Smooth 3 windows; unsequenced clients retain one credit.
+## Session and transport
 
-For sequenced clients the new QoS controller learns an ACK-delay floor, confirms
-excess delay using spaced fresh samples, cuts encoder budget before ordinary FPS
-cuts, and recovers with cooldowns. A sent-frame stall brakes FPS; an idle screen
-does not. Capture encoding is paced before encoding, including native skips.
-OpenH264 receives a real bitrate/FPS update without a forced encoder restart;
-hardware encoders can apply rate changes in place or restart with an IDR. JPEG
-uses the configured TurboJPEG quality. Quality first preserves the configured
-per-frame budget and reduces FPS, scaling H.264 total bitrate proportionally.
-This is a budget policy, not a lossless or fixed perceptual-quality guarantee.
+[Session management](../src/server/session.rs) owns the controller lifetime.
+The [input reader](../src/server/control.rs) can continue accepting input and
+frame acknowledgements while the writer is busy. [Media delivery](../src/server/media.rs)
+takes the latest raw image when downstream permits another frame. Once encoding
+has established a reference chain, skipped delivery requires a repair frame.
+Privacy and display changes invalidate the old stream.
 
-The toolbar has persistent encoding (Auto/H.265/H.264/JPEG) and scheduling
-(Auto/Low latency/Smooth/Quality first) preferences. Auto is the default.
-A separate H.264 backend preference defaults to Auto. Validated hardware is
-tried before software H.264, and runtime or profile failure excludes that backend
-for the connection. H.264 exhaustion falls back to JPEG while retaining the
-user's preference for reconnect. Reconnect continues with a jittered capped backoff while wanted, waits
-when offline and resumes online; a silent visible connection is replaced after
-30s. Manual disconnect cancels retries; explicit desktop-switch release still
-has its original failure boundary. See the adaptive-streaming spec/plan and
-verification receipt for measured conditions and limitations.
-Mobile gestures, IME controls, high-density sizing and logical-dimension limits
-continue to use the latest mobile baseline.
+WebSocket video uses `stream-scheduler` to pace capture and track render
+acknowledgements. A viewer can negotiate up to 12 outstanding frames. The
+window follows the measured delay floor and target FPS. Data saver reserves no
+extra credit. WebRTC instead uses a writable grant and the peer bandwidth
+estimate. Only a matching ready event can hand ownership to a new peer.
+See [transport and codec compatibility](hardware-encoding.md).
 
-RustDesk was read for responsibility boundaries (display service/platform,
-encoder factory/runtime probing and VideoQoS). No AGPL source was copied.
-Existing Rust libraries supply protocol, codec and browser bindings; project
-code contains session policy and adapters rather than new protocol encodings.
+The [viewer connection](../web/src/desktop-connection.ts) owns socket changes.
+[Reconnection](../web/src/recovery.ts) stops on explicit disconnect. The
+[renderer](../web/src/frame-renderer.ts) presents decoded frames. [Keyboard](../web/src/keyboard-input.ts)
+and [pointer](../web/src/pointer-input.ts) input have separate release paths.
 
-## Performance iteration 0.1.37
+Desktop and mobile viewers share four local strategies. Auto balances motion
+and detail. Quality first preserves source detail within encoder limits.
+Refresh rate first can reduce the [encoded dimensions](encoder-scaling.md)
+to keep new content moving. Data saver limits pixels, bitrate and frame rate.
+The viewer retains the chosen strategy when transport changes.
+See [settings](management-lpk.md#传输策略) and [measurements](benchmarks/phase-3-streaming.md).
 
-The capture and encoder configuration validators accept 1–120 FPS; the default
+## Frame rate and timing
+
+The capture and encoder configuration validators accept 1–120 FPS. The default
 is 120. Higher frame rates also raise the bitrate budget proportionally, keeping
 the existing per-frame budget. This is a ceiling, not a measured frame rate.
 A 120 FPS experiment must also use a changing source and a capable display and

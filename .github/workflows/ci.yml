@@ -108,9 +108,7 @@ jobs:
           mkdir -p "dist/$package/licenses"
           cp target/release/lightos-remoted README.md README.en.md LICENSE "dist/$package/"
           cp docs/licenses/lightos-remote-desktop-mit.txt "dist/$package/licenses/lightos-remote-desktop-mit.txt"
-          # Keep historical experiments and superseded install guides in the repository.
-          tar --exclude='docs/verification.md' --exclude='docs/benchmarks/*.json' \
-            -cf - docs/*.md docs/assets docs/benchmarks docs/licenses docs/windows \
+          tar --exclude='docs/benchmarks/*.json' -cf - docs/*.md docs/assets docs/benchmarks docs/licenses docs/windows \
             | tar -xf - -C "dist/$package"
           registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
           jpeg_license=$(find "$registry" -path '*/turbojpeg-sys-1.2.0/libjpeg-turbo/LICENSE.md' -print -quit)

@@ -1,14 +1,17 @@
 # Desktop video encoding
 
-The viewer defaults to Auto. WebRTC prefers H.265 when the receiver offers
-a compatible Main profile and a hardware encoder passes the host probe. If
-either end cannot use H.265, the session falls back to H.264, then JPEG.
-The WebSocket stream carries H.264 or JPEG while WebRTC connects.
+The viewer saves the video transport and codec separately on the local device.
 
-The video menu also offers H.265, H.264 and JPEG. Choosing H.265 keeps the
-fallback available. Choosing H.264 excludes HEVC from negotiation. The
-current codec and encoder reflect decoded video and can differ from the
-saved preference. A fallback only affects the current connection.
+| Video transport | Codecs | If the media path fails |
+| --- | --- | --- |
+| Auto (default) | WebRTC with H.265 or H.264, WebSocket with H.264 or JPEG | WebSocket can show a preview during negotiation and take over if WebRTC fails. |
+| WebRTC | H.265 or H.264 | Retry or explicitly change the transport. No WebSocket pictures are sent. |
+| WebSocket | H.264 or JPEG | Reconnect over WebSocket without negotiating WebRTC. |
+
+WebRTC can still use a WebSocket for signaling and control. HEVC requires a
+compatible receiver and a verified host encoder. When a transport excludes
+the preferred codec, the viewer selects a compatible codec for that connection
+and keeps the saved preference. See [transport settings](management-lpk.md#画面传输方式).
 
 ## Native hardware encoding
 
