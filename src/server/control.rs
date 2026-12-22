@@ -85,6 +85,7 @@ pub(super) async fn receive_commands(
     pacing: watch::Sender<FrameScheduler>,
     session: Option<(ClipboardInput, input_channel::Receiver)>,
 ) -> bool {
+    use input_channel::Incoming;
     let (clipboard, mut ingress) = session.unzip();
     // Sending Ctrl+V completes before GTK/Qt asynchronously request the
     // Wayland selection. Don't replace it with the following IME commit
@@ -99,63 +100,58 @@ pub(super) async fn receive_commands(
             if let (Some(scope), Some(data)) = (&clipboard, &mut ingress) {
                 data.next(&mut reader, scope).await
             } else {
-                reader.next().await?.ok()
+                reader.next().await?.ok().map(Incoming::socket)
             }
         };
         let Ok(Some(message)) = timeout(Duration::from_secs(60), next).await else {
             break;
         };
         match message {
-            Message::Text(text) => {
-                if text.len() > 96 * 1024 {
-                    break;
-                }
-                // Keep the strict, typed decoder (including duplicate-field
-                // checks) on the input path. A pointer move never needs a JSON tree.
-                if let Ok(command) = serde_json::from_str::<InputCommand>(&text)
-                    && command.validate().is_ok()
-                {
-                    let command = if let InputCommand::Move { x, y } = command {
-                        // One queued position per uninterrupted run of moves.
-                        // The backend takes it closest to actual input injection.
-                        if pending_move
-                            .as_ref()
-                            .is_some_and(|position| position.replace(x, y))
-                        {
-                            continue;
-                        }
-                        let position = PendingPointerMove::new(x, y);
-                        pending_move = Some(position.clone());
-                        InputCommand::PendingMove { position }
-                    } else {
-                        // A discrete input must see the cursor at the position
-                        // that preceded it, even if more movement arrives.
-                        pending_move = None;
-                        command
-                    };
-                    let _gate = if !matches!(
-                        command,
-                        InputCommand::Release
-                            | InputCommand::ReleaseSync { .. }
-                            | InputCommand::PendingMove { .. }
-                            | InputCommand::Scroll { .. }
-                            | InputCommand::Key { pressed: false, .. }
-                    ) {
-                        if let Some(scope) = &clipboard {
-                            Some(scope.gate.lock.lock().await)
-                        } else {
-                            None
-                        }
+            Incoming::Input(command) => {
+                let command = if let InputCommand::Move { x, y } = command {
+                    // One queued position per uninterrupted run of moves.
+                    // The backend takes it closest to actual input injection.
+                    if pending_move
+                        .as_ref()
+                        .is_some_and(|position| position.replace(x, y))
+                    {
+                        continue;
+                    }
+                    let position = PendingPointerMove::new(x, y);
+                    pending_move = Some(position.clone());
+                    InputCommand::PendingMove { position }
+                } else {
+                    // A discrete input must see the cursor at the position
+                    // that preceded it, even if more movement arrives.
+                    pending_move = None;
+                    command
+                };
+                let _gate = if !matches!(
+                    command,
+                    InputCommand::Release
+                        | InputCommand::ReleaseSync { .. }
+                        | InputCommand::PendingMove { .. }
+                        | InputCommand::Scroll { .. }
+                        | InputCommand::Key { pressed: false, .. }
+                ) {
+                    if let Some(scope) = &clipboard {
+                        Some(scope.gate.lock.lock().await)
                     } else {
                         None
-                    };
-                    if !matches!(
-                        timeout(Duration::from_millis(500), input.send(command)).await,
-                        Ok(Ok(()))
-                    ) {
-                        break;
                     }
-                    continue;
+                } else {
+                    None
+                };
+                if !matches!(
+                    timeout(Duration::from_millis(500), input.send(command)).await,
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+            Incoming::Socket(Message::Text(text)) => {
+                if text.len() > 96 * 1024 {
+                    break;
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                     if value["type"] == "clipboard_paste_text"
@@ -390,7 +386,7 @@ pub(super) async fn receive_commands(
                     break;
                 }
             }
-            Message::Ping(_) | Message::Pong(_) => {}
+            Incoming::Socket(Message::Ping(_) | Message::Pong(_)) => {}
             _ => break,
         }
     }

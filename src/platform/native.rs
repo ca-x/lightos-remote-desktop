@@ -1676,12 +1676,16 @@ impl Held {
             InputCommand::Scroll { x, y } => {
                 #[cfg(target_os = "macos")]
                 {
-                    enigo
-                        .smooth_scroll(scroll_steps(&mut self.scroll_y, *y, 1.0), Axis::Vertical)?;
-                    enigo.smooth_scroll(
-                        scroll_steps(&mut self.scroll_x, *x, 1.0),
-                        Axis::Horizontal,
-                    )?;
+                    // CoreGraphics posts an event even for a zero delta.
+                    // Accumulate fractions but skip the inactive axis.
+                    let vertical = scroll_steps(&mut self.scroll_y, *y, 1.0);
+                    let horizontal = scroll_steps(&mut self.scroll_x, *x, 1.0);
+                    if vertical != 0 {
+                        enigo.smooth_scroll(vertical, Axis::Vertical)?;
+                    }
+                    if horizontal != 0 {
+                        enigo.smooth_scroll(horizontal, Axis::Horizontal)?;
+                    }
                 }
                 #[cfg(target_os = "windows")]
                 {

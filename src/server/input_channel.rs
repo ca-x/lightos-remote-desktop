@@ -3,6 +3,26 @@
 use super::*;
 use std::collections::VecDeque;
 
+/// Keep validated input typed through the shared coalescing and clipboard
+/// gates. Only signaling and other socket messages need a JSON tree.
+pub(super) enum Incoming {
+    Input(InputCommand),
+    Socket(Message),
+}
+
+impl Incoming {
+    pub fn socket(message: Message) -> Self {
+        if let Message::Text(text) = &message
+            && text.len() <= 96 * 1024
+            && let Ok(command) = serde_json::from_str::<InputCommand>(text)
+            && command.validate().is_ok()
+        {
+            return Self::Input(command);
+        }
+        Self::Socket(message)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Sender {
     tx: mpsc::Sender<(u64, u16, Vec<u8>)>,
@@ -135,7 +155,7 @@ impl Receiver {
         &mut self,
         reader: &mut (impl Stream<Item = Result<Message, axum::Error>> + Unpin),
         scope: &ClipboardInput,
-    ) -> Option<Message> {
+    ) -> Option<Incoming> {
         loop {
             if scope.stop.is_cancelled() {
                 return None;
@@ -144,8 +164,8 @@ impl Receiver {
                 self.reset(0, 0);
             }
             if let Some(command) = self.ordered.pop_front() {
-                // Feed the legacy validation, clipboard lock and coalescing path.
-                return Some(Message::Text(serde_json::to_string(&command).ok()?.into()));
+                // accept() validated the command and any recovered position.
+                return Some(Incoming::Input(command));
             }
             if std::mem::take(&mut self.acknowledge) {
                 self.ack.send_replace((self.id, self.seq));
@@ -159,9 +179,9 @@ impl Receiver {
                     }
                 }
                 item = reader.next() => {
-                    let message = item?.ok()?;
-                    if let Message::Text(text) = &message && text.len() <= 96 * 1024
-                        && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+                    let message = Incoming::socket(item?.ok()?);
+                    if let Incoming::Socket(Message::Text(text)) = &message && text.len() <= 96 * 1024
+                        && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text)
                     {
                         let id = value["id"].as_u64().unwrap_or(0);
                         match value["type"].as_str() {
@@ -170,7 +190,8 @@ impl Receiver {
                             }
                             Some("rtc_input") => {
                                 if text.len() <= 4608
-                                    && let Ok(packet) = serde_json::from_value(value["packet"].clone()) {
+                                    && let Some(packet) = value.get_mut("packet")
+                                    && let Ok(packet) = serde_json::from_value(packet.take()) {
                                     self.accept(packet,None);
                                 }
                                 continue;

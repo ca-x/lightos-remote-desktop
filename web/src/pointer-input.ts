@@ -4,6 +4,7 @@ interface PointerHooks {
   canvas: HTMLCanvasElement;
   listen<Name extends keyof WindowEventMap>(target: EventTarget, name: Name, handler: (event: WindowEventMap[Name]) => void, config?: AddEventListenerOptions): void;
   ready(): boolean;
+  unorderedMotion(): boolean;
   paused(): boolean;
   adjustingDisplay(): boolean;
   screenTrackpadEnabled(): boolean;
@@ -24,6 +25,7 @@ export function createPointerInput(hooks: PointerHooks) {
   const { canvas, listen, send, release, adjustingDisplay, screenTrackpadEnabled, clearTrackpadMove } = hooks;
   const buttons = new Set<number>();
   let moveFrame: number | null = null;
+  let lastMotion = -Infinity;
   let pendingMove: Pick<PointerEvent, "clientX" | "clientY"> | null = null;
   const capturedPointers = new Set<number>();
 
@@ -35,6 +37,7 @@ export function createPointerInput(hooks: PointerHooks) {
 
   function reset() {
     cancelMove();
+    lastMotion = -Infinity;
     buttons.clear();
     const pointers = [...capturedPointers];
     capturedPointers.clear();
@@ -86,6 +89,16 @@ export function createPointerInput(hooks: PointerHooks) {
     if (!hooks.ready()) return;
     const last = event.getCoalescedEvents?.().at(-1) ?? event;
     pendingMove = { clientX: last.clientX, clientY: last.clientY };
+    // A fresh motion burst can start immediately on the unordered RTC
+    // channel. Coalesce subsequent positions, and keep the ordered socket
+    // at one per paint so that old locations cannot queue ahead of a click.
+    const now = performance.now();
+    const leading = now - lastMotion >= 50;
+    lastMotion = now;
+    if (leading && hooks.unorderedMotion()) {
+      flushMove();
+      return;
+    }
     if (moveFrame === null) moveFrame = requestAnimationFrame(flushMove);
   });
   listen(canvas, "pointerup", (event) => {
@@ -120,7 +133,8 @@ export function createPointerInput(hooks: PointerHooks) {
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
     const bounded = (value: number) => Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value * scale)) : 0;
     const delta = pictureScrollDelta(event.deltaX, event.deltaY, hooks.rotated());
-    send({ type: "scroll", x: bounded(delta.x), y: bounded(delta.y) });
+    const x = bounded(delta.x), y = bounded(delta.y);
+    if (x || y) send({ type: "scroll", x, y });
   }, { passive: false });
 
   return { move, button, cancelMove, reset, held: () => buttons.size > 0 };

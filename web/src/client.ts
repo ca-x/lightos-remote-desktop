@@ -2138,6 +2138,7 @@ export function createClient(options: ClientOptions = {}) {
 
   const pointer = createPointerInput({
     canvas, listen, ready: () => ready, paused: () => desktopPaused,
+    unorderedMotion: () => !!(peer?.playing && peer.input?.active && lockScreenEpoch === null && !connection.switching),
     adjustingDisplay, screenTrackpadEnabled, send, release, clearTrackpadMove,
     flushTrackpadMove: () => { if (pendingTrackpadMove) flushTrackpadMove(); },
     rotated: () => pictureRotated,
