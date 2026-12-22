@@ -23,7 +23,7 @@ pub(super) struct Picture {
     pub source: (u32, u32),
     pub size: (u32, u32),
     pub cursor_embedded: bool,
-    pub timing: rtc::FrameTiming,
+    pub timing: FrameTiming,
     pub policy: policy::Policy,
     pub idle_ms: Option<u32>,
     pub refresh: bool,
@@ -143,7 +143,7 @@ impl Media<'_> {
             source,
             size,
             cursor_embedded: frame.cursor_embedded,
-            timing: rtc::FrameTiming {
+            timing: FrameTiming {
                 captured: frame.captured_at,
                 started,
                 refinement,
@@ -226,9 +226,8 @@ impl Media<'_> {
             .pipeline
             .encode(pixels, settings, rate, self.live(), hevc)
             .await?;
-        if native {
-            self.metrics.native = self.metrics.native.saturating_add(1);
-        }
+        self.metrics
+            .encoded(picture, encoded.data.len(), encoded.key, native);
         Ok(encoded)
     }
 
@@ -267,6 +266,7 @@ impl Media<'_> {
                 return Err(FrameError::Closed);
             }
         };
+        self.metrics.encoded(picture, jpeg.len(), true, false);
         let mut packet = Vec::with_capacity(jpeg.len() + 1);
         packet.push(1);
         packet.extend_from_slice(&jpeg);

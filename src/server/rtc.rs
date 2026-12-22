@@ -1,5 +1,6 @@
 //! Transport owned by one authenticated desktop socket. Capture, encoding,
 //! control and the WebSocket fallback stay in the host.
+use super::media::FrameTiming;
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use lzc_rtc::{
@@ -27,12 +28,6 @@ pub(super) const RECOVERY_MS: u32 = 220;
 /// Reserve room for audio/control and transport headers before admitting video.
 pub(super) fn video_budget(bps: u64) -> u64 {
     bps.saturating_sub(96_000).saturating_mul(9) / 10
-}
-
-pub(super) struct FrameTiming {
-    pub captured: Instant,
-    pub started: Instant,
-    pub refinement: bool,
 }
 
 pub(super) struct Link {
@@ -430,6 +425,7 @@ impl Transport {
                         self.signal(
                             json!({"type":"rtc_stats","rtt_ms":s.rtt.map(|d|d.as_millis()),
                         "loss":s.loss_fraction,"bps":s.send_bps,"packets":s.video_packets,
+                        "nacks":s.video_nacks,"plis":s.video_plis,"firs":s.video_firs,
                         "retransmits":s.video_retransmits,"opus_packets":samples}),
                         )
                         .await?

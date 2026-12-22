@@ -12,6 +12,12 @@ mod transport;
 use encoder::Pipeline;
 use metrics::{Metrics, StreamKey};
 
+pub(super) struct FrameTiming {
+    pub captured: Instant,
+    pub started: Instant,
+    pub refinement: bool,
+}
+
 pub(super) struct Gate {
     pub enabled: bool,
     pub refresh: bool,

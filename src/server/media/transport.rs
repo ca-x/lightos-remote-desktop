@@ -167,7 +167,6 @@ impl Media<'_> {
         picture: Picture,
         encoded: EncodedFrame,
     ) -> FrameResult<()> {
-        self.metrics.completed(&picture.timing);
         let meta = (picture.source.0, picture.source.1, picture.cursor_embedded);
         if let Some(link) = self.rtc.as_mut()
             && link.metadata != Some(meta)
@@ -181,9 +180,6 @@ impl Media<'_> {
         self.guard(picture.epoch)?;
         let link = self.rtc.as_mut().ok_or(FrameError::Discard)?;
         let populated = !encoded.data.is_empty();
-        if populated {
-            self.metrics.encoded = self.metrics.encoded.saturating_add(1);
-        }
         let limit = self
             .strategy
             .fps_limit(picture.policy.fps.min(self.flow.borrow().viewer_hz()));
@@ -204,6 +200,7 @@ impl Media<'_> {
             // dependent pictures after dropping an access unit.
             self.pipeline.encoder.take();
         } else if populated {
+            self.metrics.submitted();
             self.detail
                 .settle(started, &picture.policy, picture.idle_ms, repair);
         }
@@ -220,7 +217,6 @@ impl Media<'_> {
             // OpenH264 skipped raw input to honor its bitrate. Retry the
             // latest capture after pacing even if the desktop is static.
             self.flow.send_modify(FrameScheduler::frame_skipped);
-            self.metrics.encode.record(picture.timing.started.elapsed());
             return Err(FrameError::Discard);
         }
         if let Some(codec) = encoded.codec
@@ -253,7 +249,6 @@ impl Media<'_> {
         if !self.socket_video() {
             return Err(FrameError::Discard);
         }
-        self.metrics.encoded = self.metrics.encoded.saturating_add(1);
         self.frame_id += 1;
         self.flow
             .send_modify(|flow| flow.sent(self.frame_id, Instant::now()));
@@ -268,11 +263,11 @@ impl Media<'_> {
             write(writer, metadata).await?;
         }
         self.guard(picture.epoch)?;
-        self.metrics.completed(&picture.timing);
         #[cfg(windows)]
         self.socket_timer.on_frame(packet.len() >= 8192);
         let started = Instant::now();
         write(writer, Message::Binary(packet.into())).await?;
+        self.metrics.submitted();
         self.metrics.send.record(started.elapsed());
         self.first_sent = true;
         Ok(())

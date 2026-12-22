@@ -13,18 +13,33 @@ pub(super) struct StreamKey {
     pub strategy: SchedulingStrategy,
 }
 
+// One interval per metrics response. Latency percentiles separately retain
+// the last 120 observations for the current stream, even across idle periods.
+#[derive(Default)]
+struct Interval {
+    source: u64,
+    encoded: u64,
+    submitted: u64,
+    native: u64,
+    scaled: u64,
+    skipped: u64,
+    keyframes: u64,
+    bytes: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Metrics {
     key: Option<StreamKey>,
     since: Option<Instant>,
-    source: u32,
-    pub encoded: u32,
-    pub native: u32,
+    interval: Interval,
+    source_size: Option<(u32, u32)>,
+    encoded_size: Option<(u32, u32)>,
+    native: bool,
     previous_capture: u64,
     capture: LatencySamples,
     queue: LatencySamples,
     age: LatencySamples,
-    pub encode: LatencySamples,
+    encode: LatencySamples,
     capture_encode: LatencySamples,
     pub send: LatencySamples,
 }
@@ -46,7 +61,7 @@ impl Metrics {
         true
     }
     pub fn captured(&mut self, frame: &backend::Frame, started: Instant) {
-        self.source = self.source.saturating_add(1);
+        self.interval.source += 1;
         if let Some(elapsed) = frame.capture_duration {
             self.capture.record(elapsed);
         }
@@ -55,11 +70,32 @@ impl Metrics {
         self.age
             .record(started.saturating_duration_since(frame.captured_at));
     }
-    pub fn completed(&mut self, timing: &rtc::FrameTiming) {
-        self.encode.record(timing.started.elapsed());
-        if !timing.refinement {
-            self.capture_encode.record(timing.captured.elapsed());
+    /// Stop this clock before codec metadata, packet framing and socket writes.
+    /// An encoder may skip an input under rate control without producing bytes.
+    pub fn encoded(&mut self, picture: &frame::Picture, bytes: usize, key: bool, native: bool) {
+        self.encode.record(picture.timing.started.elapsed());
+        if bytes == 0 {
+            self.interval.skipped += 1;
+            return;
         }
+        if !picture.timing.refinement && !picture.refresh {
+            self.capture_encode
+                .record(picture.timing.captured.elapsed());
+        }
+        self.source_size = Some(picture.source);
+        self.encoded_size = Some(picture.size);
+        self.native = native;
+        self.interval.encoded += 1;
+        self.interval.native += u64::from(native);
+        self.interval.scaled += u64::from(picture.source != picture.size);
+        self.interval.keyframes += u64::from(key);
+        self.interval.bytes += bytes as u64;
+    }
+
+    /// Acceptance by the bounded RTC queue or a successful WS binary write.
+    /// Neither is an acknowledgement of presentation at the receiver.
+    pub fn submitted(&mut self) {
+        self.interval.submitted += 1;
     }
 }
 
@@ -85,30 +121,28 @@ impl Media<'_> {
             .checked_sub(metrics.previous_capture)
             .unwrap_or(capture);
         metrics.previous_capture = capture;
-        let message = text(json!({"type":"pong","id":id,"video_metrics":{
+        let interval = std::mem::take(&mut metrics.interval);
+        let fps = |count: u64| count as f64 / elapsed;
+        text(json!({"type":"pong","id":id,"video_metrics":{
             "scene":self.detail.activity.scene.label(),
             "fps_limit":flow.strategy().fps_limit(flow.viewer_hz().min(max_fps)),
             "sample_ms":elapsed*1000.,
             "capture_fps":(elapsed>=0.25&&capture>0).then(||captured as f64/elapsed),
             "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),
-            "source_fps":f64::from(metrics.source)/elapsed,"encode_fps":f64::from(metrics.encoded)/elapsed,
-            "native_buffer_fps":f64::from(metrics.native)/elapsed,
+            "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
+            "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),
+            "source_size":metrics.source_size,"encoded_size":metrics.encoded_size,
+            "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
+            "skipped_frames":interval.skipped,"keyframes":interval.keyframes,
             "hardware":(pipe.socket_h264||live)&&pipe.selected.is_some_and(|b|b.is_hardware()),
             "budget":budget,
             "ack":flow.ack_summary(),"encode":metrics.encode.summary(),"send":metrics.send.summary(),
             "capture_age":metrics.age.summary(),"capture_encode":metrics.capture_encode.summary(),
             "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
             "transport":if live {"webrtc"}else if socket_video{"websocket"}else{"pending"},
-            "encoder_pipeline":if pipe.selected.is_some_and(|b|b.is_hardware())
-                ||pipe.encoder.as_ref().is_some_and(|encoder|encoder.accepts_native()){
-                "native"
-            }else{"compatibility"},
+            "encoder_pipeline":if metrics.native{"native"}else{"compatibility"},
             "qos":flow.qos_summary(),"encoder_backend":pipe.selected.map(EncoderBackend::id).unwrap_or("turbojpeg"),
             "fallback_reason":pipe.fallback_reason,"encoder_rate":pipe.applied_rate,"jpeg_quality":pipe.applied_jpeg_quality
-        }}));
-        metrics.source = 0;
-        metrics.native = 0;
-        metrics.encoded = 0;
-        message
+        }}))
     }
 }
