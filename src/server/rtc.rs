@@ -252,7 +252,10 @@ impl Link {
             .min(950. / self.cost_ms.max(1.))
             .max(MIN_PACED_FPS)
             .min(ceiling);
-        if self.cadence == 0. || target < self.cadence * 0.65 {
+        if self.cadence == 0.
+            || target < self.cadence * 0.65
+            || (target == ceiling && ceiling - self.cadence < 0.5)
+        {
             self.cadence = target;
         } else if (self.cadence - target).abs() >= 0.5 {
             self.cadence += (target - self.cadence) * 0.2;
@@ -275,15 +278,7 @@ impl Link {
                 .max(self.cost_ms / 950.);
             period = period.min(Duration::from_secs_f64(seconds));
         }
-        // Keep a stable cadence despite timer rounding. Never accumulate
-        // missed deadlines during idle periods, stalls or encoder pressure.
-        let drift = at.saturating_duration_since(self.deadline);
-        let base = if drift < period / 4 {
-            self.deadline.min(at)
-        } else {
-            at
-        };
-        self.deadline = base + period;
+        self.deadline = stream_scheduler::pacing_anchor(self.deadline, at, period) + period;
         // Skipping a raw frame for rate control preserves the reference chain.
         // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;

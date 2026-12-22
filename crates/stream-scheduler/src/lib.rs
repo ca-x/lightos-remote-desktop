@@ -10,6 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Carry the ideal clock forward across timer rounding. At display rates a
+/// slightly late capture must not move the next deadline a whole refresh out
+/// of phase. Keep at most 1/3 of one interval in credit, never a backlog of
+/// missed slots. Slow and bandwidth-limited streams retain their usual pace.
+pub fn pacing_anchor(due: Instant, now: Instant, period: Duration) -> Instant {
+    let late = now.saturating_duration_since(due);
+    if period <= Duration::from_millis(25) {
+        now - late.min(period / 3).min(Duration::from_millis(5))
+    } else if late < period / 4 {
+        due.min(now)
+    } else {
+        now
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct LatencySamples {
     samples: VecDeque<u32>,
@@ -177,14 +192,10 @@ impl FrameScheduler {
         self.refresh_requested
     }
     pub fn frame_started(&mut self, now: Instant) {
-        // A timer normally wakes a little late. Preserve phase at video
-        // rates so rounding a 16.7 ms wait up does not throttle every frame.
-        // Never catch up on missed frames after a stall or an idle desktop.
         let period = self.period();
         let start = self
             .last_started
-            .map(|at| at + period)
-            .filter(|at| *at <= now && now.duration_since(*at) < period / 4)
+            .map(|at| pacing_anchor(at + period, now, period))
             .unwrap_or(now);
         self.last_started = Some(start);
         self.refresh_requested = false;
