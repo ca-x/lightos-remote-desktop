@@ -178,6 +178,7 @@ fn load_conf(
 }
 
 /// Write only inside an already-created private runtime, refusing symlink targets.
+#[cfg(unix)]
 pub fn write(runtime: &Path, name: &str, source: &str) -> Result<PathBuf> {
     use std::{
         io::Write,
