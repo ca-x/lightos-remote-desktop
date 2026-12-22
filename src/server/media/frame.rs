@@ -113,6 +113,8 @@ impl Media<'_> {
         let video = self.pipeline.socket_h264 || live;
         let budget = self.live_link().map(|link| link.budget);
         let size = self.dimensions(source, video, budget);
+        #[cfg(windows)]
+        let size = self.staged_size(frame, size, changed && !refresh);
         if !live {
             self.flow.send_modify(|flow| flow.begin_frame(size));
         }

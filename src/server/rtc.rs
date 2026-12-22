@@ -14,6 +14,8 @@ pub(super) enum Event {
     Signal(serde_json::Value),
     Ready(EncoderBackend, bool),
     Writable,
+    #[cfg(windows)]
+    ResizeReady,
     Key(Option<u32>),
     Resumed,
     Rate(u64, u64),

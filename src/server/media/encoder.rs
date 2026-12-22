@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) struct Pipeline {
-    hardware: HardwareEncoders,
+    pub(super) hardware: HardwareEncoders,
     pub capabilities: Arc<[CodecCapability]>,
     pub selection: EncoderSelection,
     failures: Vec<(EncoderBackend, String)>,

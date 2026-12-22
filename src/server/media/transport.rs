@@ -112,6 +112,12 @@ impl Media<'_> {
                 tracing::info!(?backend, h265, "RTC media connected");
             }
             rtc::Event::Writable => link.writable = true,
+            #[cfg(windows)]
+            rtc::Event::ResizeReady => {
+                if link.live && self.resize.as_ref().is_some_and(resize::Pending::ready) {
+                    link.refresh = true;
+                }
+            }
             rtc::Event::Resumed => {
                 if link.request_repair(false) {
                     link.deadline = Instant::now();

@@ -32,7 +32,7 @@ pub(super) struct Metrics {
     key: Option<StreamKey>,
     since: Option<Instant>,
     interval: Interval,
-    source_size: Option<(u32, u32)>,
+    pub(super) source_size: Option<(u32, u32)>,
     encoded_size: Option<(u32, u32)>,
     native: bool,
     previous_capture: u64,

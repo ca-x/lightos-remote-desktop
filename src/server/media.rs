@@ -9,6 +9,8 @@ mod encoder;
 mod frame;
 mod load;
 mod metrics;
+#[cfg(windows)]
+mod resize;
 mod transport;
 use encoder::Pipeline;
 use metrics::{Metrics, StreamKey};
@@ -55,6 +57,8 @@ pub(super) struct Media<'a> {
     events: rtc::Events,
     last_offer: u64,
     pipeline: Pipeline,
+    #[cfg(windows)]
+    resize: Option<resize::Pending>,
     metrics: Metrics,
     video_started: Instant,
     frame_id: u64,
@@ -90,6 +94,8 @@ impl<'a> Media<'a> {
             rtc: None,
             last_offer: 0,
             pipeline: Pipeline::new(capabilities),
+            #[cfg(windows)]
+            resize: None,
             metrics: Metrics::default(),
             video_started: Instant::now(),
             frame_id: 0,
@@ -126,6 +132,8 @@ impl<'a> Media<'a> {
     }
 
     fn reset_delivery(&mut self) {
+        #[cfg(windows)]
+        self.resize.take();
         self.pipeline.reset_delivery();
         self.detail = Default::default();
         self.metrics = Default::default();
@@ -172,6 +180,8 @@ impl<'a> Media<'a> {
         let requested = self.flow.borrow().strategy();
         if requested != self.strategy {
             self.strategy = requested;
+            #[cfg(windows)]
+            self.resize.take();
             self.link_scale = Default::default();
             // A strategy refresh on an idle desktop must arm bounded detail
             // passes. Keep reference pixels unless dimensions actually change.
