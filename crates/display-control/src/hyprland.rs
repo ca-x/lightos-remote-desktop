@@ -168,6 +168,16 @@ impl HyprlandDisplay {
                 && monitor.y == selected.y
                 && monitor.transform == selected.transform;
             if same_layout && monitor.resolution() == resolution {
+                // The output mode may already be visible to capture while the
+                // fullscreen window still has its old dimensions. Ask the
+                // optional companion to recompute only this virtual output.
+                if self.owned && selected.resolution() != resolution {
+                    let _ = timeout(
+                        Duration::from_millis(150),
+                        self.request(&format!("dispatch lightosreflow {name}")),
+                    )
+                    .await;
+                }
                 return Ok(resolution);
             }
             refresh &=

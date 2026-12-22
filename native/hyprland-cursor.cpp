@@ -7,6 +7,7 @@
 #include <hyprland/src/protocols/types/Buffer.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/output/MonitorResources.hpp>
@@ -35,6 +36,7 @@ static SP<SHyprCtlCommand> command;
 static CHyprSignalListener changed;
 static CHyprSignalListener pointerPress;
 static CHyprSignalListener renderStage;
+static bool reflowRegistered = false;
 static uint64_t serial = 1;
 static CFunctionHook *cursorHook = nullptr, *captureHook = nullptr, *mirrorHook = nullptr;
 static unsigned captureDepth = 0;
@@ -367,9 +369,22 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE plugin) {
     });
 #endif
     if (!command) throw std::runtime_error("Cannot register LightOS cursor observer");
+    // A nested output can report its new mode before Hyprland recalculates
+    // fullscreen windows. Refresh just the requested output, without changing
+    // focus, toggling fullscreen or rewriting the user's layout.
+    reflowRegistered = HyprlandAPI::addDispatcherV2(handle, "lightosreflow", [](std::string name) -> SDispatchResult {
+        for (const auto& output : State::monitorState()->monitors()) {
+            if (output->m_name != name) continue;
+            g_layoutManager->recalculateMonitor(output);
+            return {};
+        }
+        return {.success = false, .error = "Output is unavailable"};
+    });
     return {"lightos-cursor-v2", "Independent cursor and cursor-free screenshare", "LightOS", "2"};
 }
 APICALL EXPORT void PLUGIN_EXIT() {
+    if (reflowRegistered) HyprlandAPI::removeDispatcher(handle, "lightosreflow");
+    reflowRegistered = false;
 #ifdef LIGHTOS_HYPRLAND_RENDER_CONTEXT
     g_pHyprRenderer->context().m_pass.removeAllOfType("LightOSCursorFreeFrame");
 #else
