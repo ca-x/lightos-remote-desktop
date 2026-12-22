@@ -160,8 +160,11 @@ impl Link {
             }
             Some((backend, idle_ms))
                 if budget >= 250_000
-                    && ((backend == EncoderBackend::Nvenc && cap >= 30)
-                        || (backend == EncoderBackend::VideoToolbox && cap > 60)) =>
+                    && cap >= 30
+                    && matches!(
+                        backend,
+                        EncoderBackend::Nvenc | EncoderBackend::VideoToolbox
+                    ) =>
             {
                 let ceiling = if idle_ms == RECOVERY_MS {
                     base * 2

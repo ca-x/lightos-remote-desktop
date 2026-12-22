@@ -132,9 +132,10 @@ pub(super) struct Policy {
 
 impl Policy {
     fn delay(&self) -> u32 {
-        if (self.backend == Some(EncoderBackend::Nvenc)
-            || (self.backend == Some(EncoderBackend::VideoToolbox) && self.fps > 60))
-            && self.budget.is_some_and(|bps| bps < 3_000_000)
+        if matches!(
+            self.backend,
+            Some(EncoderBackend::Nvenc | EncoderBackend::VideoToolbox)
+        ) && self.budget.is_some_and(|bps| bps < 3_000_000)
         {
             rtc::RECOVERY_MS
         } else {
@@ -148,7 +149,10 @@ impl Policy {
         // The actual ACK window and live rate target are unchanged.
         if refinement
             && self.target.quality_percent < 100
-            && self.backend == Some(EncoderBackend::Nvenc)
+            && matches!(
+                self.backend,
+                Some(EncoderBackend::Nvenc | EncoderBackend::VideoToolbox)
+            )
         {
             let base = media_codec::default_bitrate_for_fps(width, height, self.fps);
             rate.bitrate_bps = (rate.bitrate_bps * 3).min(base * 2);
@@ -212,17 +216,17 @@ impl Refinements {
         self.schedule(at, delay);
     }
 
-    // A short NVENC VBV keeps moving desktops responsive, but the first
+    // Short encoder burst windows keep moving desktops responsive, but the first
     // picture alone can be too coarse for dense text. Refine a still keyframe
     // without retaining pixels. New captures replace this schedule in sample().
     pub fn keyframe(&mut self, at: Instant, policy: &Policy) {
-        if !cfg!(windows) || policy.backend != Some(EncoderBackend::Nvenc) {
-            return;
-        }
-        let passes = match policy.strategy {
-            SchedulingStrategy::QualityFirst => 8,
-            SchedulingStrategy::Auto => 6,
-            SchedulingStrategy::RefreshFirst => 2,
+        let passes = match (policy.backend, policy.strategy) {
+            (Some(EncoderBackend::Nvenc), SchedulingStrategy::QualityFirst) if cfg!(windows) => 8,
+            (Some(EncoderBackend::Nvenc), SchedulingStrategy::Auto) if cfg!(windows) => 6,
+            (Some(EncoderBackend::Nvenc), SchedulingStrategy::RefreshFirst) if cfg!(windows) => 2,
+            (Some(EncoderBackend::VideoToolbox), SchedulingStrategy::QualityFirst) => 4,
+            (Some(EncoderBackend::VideoToolbox), SchedulingStrategy::Auto) => 3,
+            (Some(EncoderBackend::VideoToolbox), SchedulingStrategy::RefreshFirst) => 1,
             _ => return,
         };
         self.after_keyframe = true;

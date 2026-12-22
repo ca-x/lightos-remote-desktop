@@ -12,7 +12,14 @@ typedef struct {
 } EncodedSample;
 typedef void (*Completion)(void *, int32_t, const EncodedSample *);
 typedef struct {Completion done;void *context;CVPixelBufferRef image;} Pending;
-typedef struct {VTCompressionSessionRef codec;VTPixelTransferSessionRef transfer;CVPixelBufferPoolRef pool;int width,height,fps;int64_t sequence;} Encoder;
+typedef struct {
+    VTCompressionSessionRef codec;
+    VTPixelTransferSessionRef transfer;
+    CVPixelBufferPoolRef bgra, nv12;
+    bool skipNV12;
+    int width, height, fps;
+    int64_t sequence;
+} Encoder;
 static void finish(Pending *pending,OSStatus status,const EncodedSample *data) {
     pending->done(pending->context,status,data);
     CVPixelBufferRelease(pending->image);free(pending);
@@ -73,14 +80,32 @@ static OSStatus number(VTSessionRef session,CFStringRef key,int32_t value){
 }
 int32_t lrd_vt_rate(Encoder *e,uint32_t bitrate,uint32_t fps){
     OSStatus s=number(e->codec,kVTCompressionPropertyKey_AverageBitRate,bitrate);
-    if(!s)s=number(e->codec,kVTCompressionPropertyKey_ExpectedFrameRate,fps);
-    if(!s)e->fps=fps;
-    return s;
+    if(!s && e->fps != (int)fps)
+        s=number(e->codec,kVTCompressionPropertyKey_ExpectedFrameRate,fps);
+    if(s)return s;
+    e->fps=fps;
+    // Retain the negotiated profile and periodic IDRs. Request a short
+    // burst window in addition to the average rate. The optional property
+    // is a codec hint here, not a replacement for the transport pacer.
+    @autoreleasepool {
+        double seconds = MAX(0.15, 1.0 / fps);
+        uint32_t bytes = MAX(32768u, (uint32_t)(bitrate * 1.5 * seconds / 8.0));
+        NSArray *limits = @[@(bytes), @(seconds)];
+        if (VTSessionSetProperty(e->codec, kVTCompressionPropertyKey_DataRateLimits,
+                                 (__bridge CFArrayRef)limits) != noErr) {
+            // Do not retain a previously accepted cap after a rate change.
+            (void)VTSessionSetProperty(e->codec, kVTCompressionPropertyKey_DataRateLimits, NULL);
+        }
+    }
+    return noErr;
 }
 void lrd_vt_destroy(Encoder *e){
     if(!e)return;
     if(e->codec){VTCompressionSessionCompleteFrames(e->codec,kCMTimeInvalid);VTCompressionSessionInvalidate(e->codec);CFRelease(e->codec);}
-    if(e->pool)CFRelease(e->pool);if(e->transfer)CFRelease(e->transfer);free(e);
+    if(e->bgra)CFRelease(e->bgra);
+    if(e->nv12)CFRelease(e->nv12);
+    if(e->transfer)CFRelease(e->transfer);
+    free(e);
 }
 Encoder *lrd_vt_create(uint32_t width,uint32_t height,uint32_t fps,uint32_t bitrate,bool hevc,int32_t *error){
     @autoreleasepool {
@@ -107,26 +132,56 @@ Encoder *lrd_vt_create(uint32_t width,uint32_t height,uint32_t fps,uint32_t bitr
             else if(query!=0&&query!=kVTPropertyNotSupportedErr)s=query;
         }
         if(hardware)CFRelease(hardware);
-        if(!s){s=VTPixelTransferSessionCreate(NULL,&e->transfer);if(s)fprintf(stderr,"VT transfer failed: %d\n",s);}
-        NSDictionary *attributes=@{(__bridge NSString *)kCVPixelBufferWidthKey:@(width),(__bridge NSString *)kCVPixelBufferHeightKey:@(height),
-            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}};
-        if(!s){s=CVPixelBufferPoolCreate(NULL,NULL,(__bridge CFDictionaryRef)attributes,&e->pool);if(s)fprintf(stderr,"VT pixel pool failed: %d\n",s);}
         if(s){*error=s;lrd_vt_destroy(e);return NULL;}*error=0;return e;
     }
 }
+
+// Most sessions never resize. Allocate transfer resources only on the first
+// resize and keep ScreenCaptureKit's video-range YUV format when supported.
+static OSStatus scale(Encoder *e, CVPixelBufferRef input, OSType format,
+                      CVPixelBufferPoolRef *pool, CVPixelBufferRef *image) {
+    if (!e->transfer) {
+        OSStatus status = VTPixelTransferSessionCreate(NULL, &e->transfer);
+        if (status) return status;
+    }
+    if (!*pool) {
+        NSDictionary *attributes = @{
+            (__bridge NSString *)kCVPixelBufferWidthKey: @(e->width),
+            (__bridge NSString *)kCVPixelBufferHeightKey: @(e->height),
+            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(format),
+            (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}
+        };
+        CVReturn status = CVPixelBufferPoolCreate(NULL, NULL,
+            (__bridge CFDictionaryRef)attributes, pool);
+        if (status) return status;
+    }
+    CVReturn status = CVPixelBufferPoolCreatePixelBuffer(NULL, *pool, image);
+    if (status) return status;
+    return VTPixelTransferSessionTransferImage(e->transfer, input, *image);
+}
+
 void lrd_vt_submit(Encoder *e,CVPixelBufferRef input,bool key,void *context,Completion done){
     @autoreleasepool {
         CVPixelBufferRef image=NULL;OSStatus status=0;
         if(CVPixelBufferGetWidth(input)==(size_t)e->width&&CVPixelBufferGetHeight(input)==(size_t)e->height)image=CVPixelBufferRetain(input);
         else {
-            status=CVPixelBufferPoolCreatePixelBuffer(NULL,e->pool,&image);
-            if(!status)status=VTPixelTransferSessionTransferImage(e->transfer,input,image);
+            OSType format = CVPixelBufferGetPixelFormatType(input);
+            if (!e->skipNV12 && format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+                status = scale(e, input, format, &e->nv12, &image);
+                if (status) {
+                    if (image) CVPixelBufferRelease(image);
+                    image = NULL;
+                    e->skipNV12 = true;
+                }
+            }
+            if (!image)
+                status = scale(e, input, kCVPixelFormatType_32BGRA, &e->bgra, &image);
         }
         if(status){if(image)CVPixelBufferRelease(image);done(context,status,NULL);return;}
         Pending *pending=calloc(1,sizeof(*pending));if(!pending){CVPixelBufferRelease(image);done(context,-1,NULL);return;}
         pending->image=image;pending->done=done;pending->context=context;
         NSDictionary *options=key?@{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame:@YES}:nil;
-        status=VTCompressionSessionEncodeFrame(e->codec,image,CMTimeMake(e->sequence++,e->fps),kCMTimeInvalid,(__bridge CFDictionaryRef)options,pending,NULL);
+        status=VTCompressionSessionEncodeFrame(e->codec,image,CMTimeMake(e->sequence++,e->fps),CMTimeMake(1,e->fps),(__bridge CFDictionaryRef)options,pending,NULL);
         if(status)finish(pending,status,NULL);
     }
 }
