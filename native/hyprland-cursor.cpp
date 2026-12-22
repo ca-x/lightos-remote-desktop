@@ -11,6 +11,8 @@
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/output/MonitorResources.hpp>
 #include <hyprland/src/managers/screenshare/ScreenshareManager.hpp>
+#include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/helpers/math/Math.hpp>
 #if __has_include(<hyprland/src/render/Context.hpp>)
@@ -31,6 +33,7 @@ static SP<IPC::Socket1::SCommand> command;
 static SP<SHyprCtlCommand> command;
 #endif
 static CHyprSignalListener changed;
+static CHyprSignalListener pointerPress;
 static CHyprSignalListener renderStage;
 static uint64_t serial = 1;
 static CFunctionHook *cursorHook = nullptr, *captureHook = nullptr, *mirrorHook = nullptr;
@@ -337,6 +340,18 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE plugin) {
             g_pHyprRenderer->addPassElement(makeUnique<CleanFrameElement>(monitor));
 #endif
     });
+    // A newly mapped window can have keyboard focus but no wl_pointer.enter.
+    // Hyprland coalesces absolute motion at the previous pixel. Re-evaluate
+    // the surface at that pixel before dispatching the original press, without
+    // warping, replaying a button, or replacing an existing focus/grab.
+    pointerPress = Event::bus()->m_events.input.mouse.button.listen([](IPointer::SButtonEvent event, Event::SCallbackInfo& info) {
+        if (info.cancelled || event.mouse || event.state != WL_POINTER_BUTTON_STATE_PRESSED ||
+            !g_pSeatManager || !g_pInputManager || g_pSeatManager->m_seatGrab ||
+            g_pSeatManager->m_state.pointerFocus || g_pSeatManager->m_state.dndPointerFocus)
+            return;
+        if (const auto pointer = g_pSeatManager->m_mouse.lock(); pointer && pointer->isVirtual())
+            g_pInputManager->simulateMouseMovement();
+    });
     changed = Pointer::mgr()->m_events.cursorChanged.listen([] { if (++serial == 0) serial = 1; });
     // Old observers registered "lightoscursor" as a prefix command. Use a
     // distinct name so an already loaded v1 cannot intercept the capability probe.
@@ -362,6 +377,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
 #endif
     renderStage.reset();
     changed.reset();
+    pointerPress.reset();
     if (command) HyprlandAPI::unregisterHyprCtlCommand(handle, command);
     command.reset();
     for (auto* hook : {cursorHook, captureHook, mirrorHook})
