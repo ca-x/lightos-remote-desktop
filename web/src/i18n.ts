@@ -231,6 +231,7 @@ const clientPairs: [string, string][] = [
   ["Fullscreen", "全屏"], ["Exit fullscreen", "退出全屏"], ["Open desktop tools", "打开桌面工具栏"], ["Close desktop tools", "收起桌面工具栏"],
   ["Resize virtual desktop", "调整虚拟桌面分辨率"], ["Physical monitor resolution cannot be changed here", "物理桌面不支持更改显示器分辨率"],
   ["Desktop locked or temporarily unavailable.", "桌面已锁定或暂时不可用。"],
+  ["Finish the prompt on the Windows PC, then reconnect.", "请先在被控电脑上处理 Windows 提示，再重新连接。"],
   ["Windows switched to a protected screen. If there is an administrator prompt, respond on the controlled PC.", "Windows 已切换到受保护的界面。如有管理员权限提示，请在被控电脑上处理。"],
   ["Enter your password on the system lock screen to unlock.", "在系统锁屏界面输入密码以解锁。"],
   ["Monitor disconnected. Select an available display.", "显示器已断开，请选择可用的显示器。"],

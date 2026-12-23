@@ -1183,7 +1183,7 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop: ready && protectedDesktop, wanted: connection.wanted, waitingForFrame,
+    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
@@ -1265,6 +1265,8 @@ export function createClient(options: ClientOptions = {}) {
         desktopPaused || authorizationPending || document.hidden || navigator.onLine === false) {
       discardPicture();
     }
+    desktopPaused = false;
+    protectedDesktop = false;
     cancelOpeningVideo();
     waitingForFrame = true;
     canvas.inert = retainedFrame;
@@ -1611,6 +1613,17 @@ export function createClient(options: ClientOptions = {}) {
       updateControls(); publishSessionView();
       if (!peer && !desktopPaused) offerPeer(videoPreference === "h264");
     } else if (value.type === "desktop_state" && typeof value.available === "boolean") {
+      if (!ready) {
+        if (value.available === false && value.reason === "windows_protected_desktop" && connection.socket) {
+          desktopPaused = protectedDesktop = true;
+          discardPicture();
+          // The host waits up to three minutes without prompting or opening
+          // capture; leave time for the first frame after Windows returns.
+          connection.armReadinessTimeout(connection.socket, 195000);
+          updateControls();
+        }
+        return;
+      }
       const wasPaused = desktopPaused;
       desktopPaused = !value.available;
       protectedDesktop = desktopPaused && value.reason === "windows_protected_desktop";

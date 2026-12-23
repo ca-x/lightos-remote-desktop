@@ -86,7 +86,7 @@ enum VideoTransport {
     WebSocket,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 struct DesktopRequest {
     #[serde(default)]
     video_transport: VideoTransport,
@@ -938,7 +938,29 @@ async fn upgrade(
             let cancelled = Arc::new(AtomicBool::new(false));
             let initialize_cancelled = cancelled.clone();
             let (authorization, mut authorization_notice) = tokio::sync::oneshot::channel();
+            let (_protected_notice_tx, mut protected_notice) = tokio::sync::oneshot::channel::<()>();
             let mut initialize = tokio::task::spawn_blocking(move || {
+                #[cfg(windows)]
+                let selected = {
+                    use crate::platform::windows::{viewer_session_key, wait_for_viewer_desktop};
+                    let key = viewer_session_key()?;
+                    let mut notice = Some(_protected_notice_tx);
+                    let mut waiting = || {
+                        if let Some(sender) = notice.take() {
+                            let _ = sender.send(());
+                        }
+                    };
+                    let waited = wait_for_viewer_desktop(&key, &initialize_cancelled, &mut waiting)?;
+                    match state.clone().select_desktop(request.clone(), initialize_cancelled.clone(), connection_id, authorization) {
+                        // Windows can switch after the initial check. Only a
+                        // positively identified protected desktop permits retry.
+                        Err(_) if !waited && wait_for_viewer_desktop(&key, &initialize_cancelled, waiting)? => {
+                            state.select_desktop(request, initialize_cancelled, connection_id, tokio::sync::oneshot::channel().0)?
+                        }
+                        result => result?,
+                    }
+                };
+                #[cfg(not(windows))]
                 let selected = state.select_desktop(request, initialize_cancelled, connection_id, authorization)?;
                 *selected_target.lock().unwrap_or_else(|error| error.into_inner()) = DesktopSelection {
                     desktop: selected.desktop,
@@ -948,6 +970,7 @@ async fn upgrade(
                 Ok::<_, anyhow::Error>(selected)
             });
             let mut awaiting_authorization = true;
+            let mut awaiting_protected = cfg!(windows);
             let result = loop {
                 tokio::select! {
                     biased;
@@ -955,7 +978,15 @@ async fn upgrade(
                         let _ = timeout(Duration::from_secs(1), socket.send(Message::Text(json!({"type":"controller_replaced"}).to_string().into()))).await;
                         break None;
                     },
-                    result = &mut initialize => break Some(result),
+                    notice = &mut protected_notice, if awaiting_protected => {
+                        awaiting_protected = false;
+                        if notice.is_ok() {
+                            let message = Message::Text(json!({"type":"desktop_state", "available":false, "reason":"windows_protected_desktop"}).to_string().into());
+                            if !matches!(timeout(Duration::from_secs(1), socket.send(message)).await, Ok(Ok(()))) {
+                                break None;
+                            }
+                        }
+                    },
                     notice = &mut authorization_notice, if awaiting_authorization => {
                         awaiting_authorization = false;
                         if let Ok(requires_consent) = notice {
@@ -966,6 +997,7 @@ async fn upgrade(
                         }
                     },
                     _ = startup_disconnect(&mut socket) => break None,
+                    result = &mut initialize => break Some(result),
                 }
             };
             let Some(result) = result else {
@@ -1008,12 +1040,21 @@ async fn upgrade(
                     return;
                 }
                 result => {
+                    #[cfg(windows)]
+                    let waiting_expired = matches!(&result, Ok(Err(error)) if error.is::<crate::platform::windows::ProtectedDesktopTimeout>());
+                    #[cfg(not(windows))]
+                    let waiting_expired = false;
                     let error = match result {
                         Ok(Err(error)) => format!("{error:#}"),
                         _ => "桌面连接失败".to_owned(),
                     };
                     tracing::warn!(connection_id, %error, elapsed_ms = started.elapsed().as_millis() as u64, "desktop initialization failed");
-                    let failure = Message::Text(json!({"type":"error", "message":error, "retryable":false}).to_string().into());
+                    let message = if waiting_expired {
+                        "Finish the prompt on the Windows PC, then reconnect.".to_owned()
+                    } else {
+                        error
+                    };
+                    let failure = Message::Text(json!({"type":"error", "message":message, "retryable":false}).to_string().into());
                     let _ = timeout(Duration::from_secs(3), socket.send(failure)).await;
                     let _ = timeout(Duration::from_secs(1), socket.close()).await;
                 }

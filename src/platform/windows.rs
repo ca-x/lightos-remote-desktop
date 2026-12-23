@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -1314,6 +1314,46 @@ fn input_desktop_access() -> Result<InputDesktopAccess> {
     unsafe { CloseDesktop(desktop)? };
     result
 }
+
+/// An admitted viewer waits here before opening capture or input. Only an
+/// explicitly protected desktop is waitable; a lock screen, a different
+/// logon, or an unavailable desktop still goes through the normal checks.
+pub(crate) fn wait_for_viewer_desktop(
+    key: &str,
+    cancelled: &std::sync::atomic::AtomicBool,
+    waiting: impl FnOnce(),
+) -> Result<bool> {
+    use std::sync::atomic::Ordering;
+    if WindowsPlatform.capture_access(key)? != NativeAccess::Protected {
+        return Ok(false);
+    }
+    waiting();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        ensure!(!cancelled.load(Ordering::Acquire), "desktop startup cancelled");
+        if WindowsPlatform.capture_access(key)? != NativeAccess::Protected {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Err(ProtectedDesktopTimeout.into());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+pub(crate) fn viewer_session_key() -> Result<String> {
+    WindowsPlatform.session_key()
+}
+
+#[derive(Debug)]
+pub(crate) struct ProtectedDesktopTimeout;
+
+impl std::fmt::Display for ProtectedDesktopTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Windows protected desktop did not close")
+    }
+}
+impl std::error::Error for ProtectedDesktopTimeout {}
 
 fn session_active() -> Result<bool> {
     let id = current_session_id()?;
