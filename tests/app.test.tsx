@@ -18,7 +18,7 @@ beforeEach(async () => {
   vi.mocked(createClient).mockImplementation(() => {
     expect(document.getElementById("tools-toggle")).not.toBeNull();
     expect(document.getElementById("tool-panel")).not.toBeNull();
-    return { destroy, refreshLanguage, layoutTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput() {}, setMacCursor() {}, setScreenControl() {}, toggleLandscape() {}, switchLightBookPanel() {}, showSystemKeyboard() {}, layoutMobile() {} };
+    return { destroy, disconnect: vi.fn(), refreshLanguage, layoutTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput() {}, setMacCursor() {}, setScreenControl() {}, toggleLandscape() {}, switchLightBookPanel() {}, showSystemKeyboard() {}, layoutMobile() {} };
   });
 });
 

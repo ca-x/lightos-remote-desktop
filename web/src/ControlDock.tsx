@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type ReactNode } from "react";
+import { memo, type CSSProperties, type MouseEventHandler, type ReactNode } from "react";
 import { House, Keyboard, KeyboardMusic, PanelsTopLeft, Settings2, Touchpad } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LightBook } from "./LightBook";
@@ -37,10 +37,11 @@ interface DockProps {
   landscapeShortcuts: boolean;
   homeHref: string;
   homeLabel: string;
+  leaveForHome: MouseEventHandler<HTMLAnchorElement>;
   children: ReactNode;
 }
 
-export function ControlDock({ active, ready, panel, systemKeyboard, windowsTrackpad, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, children }: DockProps) {
+export function ControlDock({ active, ready, panel, systemKeyboard, windowsTrackpad, shortcuts, keys, setKeys, editor, select, haptics, landscapeShortcuts, homeHref, homeLabel, leaveForHome, children }: DockProps) {
   const { t } = useTranslation();
   const expanded = active ? keys : landscapeShortcuts;
   const index = panels.findIndex(item => item.name === panel);
@@ -76,7 +77,7 @@ export function ControlDock({ active, ready, panel, systemKeyboard, windowsTrack
           {shortcuts.map(item => <Shortcut key={item.label} item={item} ready={ready}/>)}
         </div>
       </div>
-      <a className="dock-edge" href={homeHref} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>
+      <a className="dock-edge" href={homeHref} onClick={leaveForHome} aria-label={homeLabel} title={homeLabel}><House aria-hidden="true"/></a>
     </div>
     <div className="dock-content" hidden={!active}>
       <div className="dock-panel" id="panel-trackpad" role="tabpanel" aria-labelledby="tab-trackpad" data-win={windowsTrackpad} inert={panel!=="trackpad"}>

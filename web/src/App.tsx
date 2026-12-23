@@ -1,5 +1,5 @@
 import { PerformanceMeter } from "./PerformanceMeter";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
 import { Activity, Check, ChevronRight, Clipboard, Command, Expand, Home, Info, Keyboard, List, Monitor, Palette, Settings2, Shrink, SlidersHorizontal, Volume2, VolumeX, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
@@ -81,7 +81,7 @@ function ToolbarChevron({ edge, direction, expanded }: { edge: ToolbarEdge; dire
   return <span className="tool-chevron" style={{ transform: `rotate(${angle}deg)` }}><ChevronRight size={20} strokeWidth={2} aria-hidden="true" /></span>;
 }
 
-function ReconnectPanel({ deadline, home, retry }: { deadline:number; home:string; retry:()=>void }) {
+function ReconnectPanel({ deadline, home, leave, retry }: { deadline:number; home:string; leave:MouseEventHandler<HTMLAnchorElement>; retry:()=>void }) {
   const { t } = useTranslation();
   const [now,setNow] = useState(Date.now);
   useEffect(() => {
@@ -96,7 +96,7 @@ function ReconnectPanel({ deadline, home, retry }: { deadline:number; home:strin
       <h1 id="reconnect-title">{t("connectionLost")}</h1>
       <p>{t("connectionLostHint")}</p>
       <div role="status" aria-live="off">{seconds ? t("nextRetry",{seconds}) : t("retrying")}</div>
-      <nav><a href={home}>{t("returnHome")}</a><button type="button" disabled={!seconds} onClick={retry}>{t("retryNow")}</button></nav>
+      <nav><a href={home} onClick={leave}>{t("returnHome")}</a><button type="button" disabled={!seconds} onClick={retry}>{t("retryNow")}</button></nav>
     </section>
   </div>;
 }
@@ -375,6 +375,14 @@ function Workspace({opening}: AppProps) {
   const homeHref = viaLightOS ? "/return/lightos" : "/";
   const homeLabel = t(viaLightOS || entry.pathname.startsWith("/remote-desktop/")
     ? "mobileLightOSHome" : managerEntry ? "mobileRemoteHome" : "mobileHome");
+  const leaveForHome: MouseEventHandler<HTMLAnchorElement> = event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const destination = event.currentTarget.href;
+    event.preventDefault();
+    // Start the same shutdown as an explicit disconnect, even if navigation stalls.
+    lifecycle.current?.disconnect();
+    window.location.assign(destination);
+  };
   const applyPreset = (size: string) => {
     const [width, height] = size.split("×");
     (document.getElementById("width") as HTMLInputElement).value = width;
@@ -403,7 +411,7 @@ function Workspace({opening}: AppProps) {
     {(controls.wanted && controls.protectedDesktop) && <div className="desktop-recovery desktop-authorization" role="status" aria-live="polite">
       <strong>{t("protectedDesktopPaused")}</strong><p>{t("protectedDesktopHint")}</p>
     </div>}
-    {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} retry={recovery.retry}/>}
+    {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} leave={leaveForHome} retry={recovery.retry}/>}
     <div id="desktop-recovery" className="desktop-recovery" hidden={controls.ready || controls.wanted}>
       <div role="status">
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
@@ -436,7 +444,7 @@ function Workspace({opening}: AppProps) {
     <ControlDock active={showDeck} ready={controls.ready} panel={panel} select={selectPanel}
       shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
       setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
-      haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel}>
+      haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel} leaveForHome={leaveForHome}>
       {showDeck && <DockSettings meterVisible={settingsVisible} controls={controls} view={view} status={status} mode={modePicker}
         inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
@@ -538,7 +546,7 @@ function Workspace({opening}: AppProps) {
           <div className="toolbar-end">
             <button type="button" id="settings-toggle" className="icon-button toolbar-action" title={t("settings")} aria-label={t("settings")} onClick={() => showSettings()}><Settings2 size={19} aria-hidden="true" /></button>
             <button type="button" id="fullscreen" hidden={landscape && view.fullscreen} className="icon-button toolbar-action" title={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} aria-pressed={view.fullscreen}>{view.fullscreen ? <Shrink size={19} aria-hidden="true" /> : <Expand size={19} aria-hidden="true" />}</button>
-            {landscape && <a className="icon-button toolbar-action" href={homeHref} title={homeLabel} aria-label={homeLabel}><Home size={19} aria-hidden="true"/></a>}
+            {landscape && <a className="icon-button toolbar-action" href={homeHref} onClick={leaveForHome} title={homeLabel} aria-label={homeLabel}><Home size={19} aria-hidden="true"/></a>}
             {landscape && <button type="button" className="icon-button toolbar-action" title={t("restorePortrait")} aria-label={t("restorePortrait")} onClick={() => changeMode(true)}><Smartphone size={19} aria-hidden="true"/></button>}
           </div>
         </div>

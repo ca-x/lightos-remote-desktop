@@ -3030,7 +3030,7 @@ export function createClient(options: ClientOptions = {}) {
   else if (loading) void loading.then(startDesktop);
   else startDesktop();
   return {
-    destroy, setLightBook, toggleLandscape, refreshDesktops,
+    destroy, disconnect, setLightBook, toggleLandscape, refreshDesktops,
     setMacCursor(mode: typeof macCursor) {
       if (!remoteMac || mode === macCursor) return;
       savePreference(macCursorKey, mode);
