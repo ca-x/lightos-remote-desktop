@@ -219,22 +219,33 @@ static BOOL changeOutputs(const CGDirectDisplayID *ids, unsigned count,
     CGCancelDisplayConfiguration(config);
     return NO;
   }
-  // On some Macs WindowServer blocks this transaction until it can
-  // process a display wake. Submit the virtual-only layout first, then
-  // request remote activity only if the transaction is still pending.
-  if (!enabled && restoreStandby && monitorsAsleep()) {
+  // WindowServer can block both disabling and re-enabling outputs while
+  // the console is asleep. Let the transaction try first; wake only if
+  // it stalls. Re-enabling may need to wake a sleeping virtual primary
+  // even when the physical monitor was awake before standby.
+  if (enabled || (restoreStandby && monitorsAsleep())) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_group_t group = dispatch_group_create();
+    __block IOPMAssertionID recoveryActivity = kIOPMNullAssertionID;
     dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC)) &&
-          monitorsAsleep()) {
-        IOPMAssertionDeclareUserActivity(CFSTR("Lazycat Remote"), kIOPMUserActiveRemote,
-                                        &layoutActivity);
+          (enabled || monitorsAsleep())) {
+        if (enabled)
+          IOPMAssertionDeclareUserActivity(CFSTR("Lazycat Remote Restore"),
+                                          kIOPMUserActiveLocal, &recoveryActivity);
+        else
+          IOPMAssertionDeclareUserActivity(CFSTR("Lazycat Remote"),
+                                          kIOPMUserActiveRemote, &layoutActivity);
       }
     });
-    CGError error = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+    // A re-enable must survive the virtual display and its app-only
+    // layout going away. Do not change the user's saved display settings.
+    CGError error = CGCompleteDisplayConfiguration(
+        config, enabled ? kCGConfigureForSession : kCGConfigureForAppOnly);
     dispatch_semaphore_signal(done);
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    if (recoveryActivity != kIOPMNullAssertionID)
+      IOPMAssertionRelease(recoveryActivity);
     return error == kCGErrorSuccess;
   }
   return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
@@ -264,19 +275,33 @@ static BOOL useVirtualOnly(CGDirectDisplayID source) {
   return YES;
 }
 
+static BOOL outputsRestored(const CGDirectDisplayID *ids, unsigned count) {
+  for (unsigned i = 0; i < count; ++i)
+    if (!physicalOutput(ids[i]))
+      return NO;
+  return YES;
+}
+
 static BOOL restoreOutputs(void) {
   unsigned n = atomic_load(&detachedCount);
   if (!n)
     return YES;
-  unsigned failed = 0;
-  if (!changeOutputs(detached, n, YES, physical)) {
+  if (!outputsRestored(detached, n) && !changeOutputs(detached, n, YES, physical)) {
     // A detached cable must not prevent the remaining outputs recovering.
     for (unsigned i = 0; i < n; ++i)
-      if (!changeOutputs(&detached[i], 1, YES, 0))
-        detached[failed++] = detached[i];
+      if (!physicalOutput(detached[i]))
+        changeOutputs(&detached[i], 1, YES, 0);
   }
-  atomic_store(&detachedCount, failed);
-  return failed == 0;
+  // A successful commit can precede HDMI link recovery. Keep the IDs of
+  // missing outputs so teardown can retry after removing the virtual primary.
+  for (unsigned i = 0; i < 10 && !outputsRestored(detached, n); ++i)
+    [NSThread sleepForTimeInterval:.05];
+  unsigned missing = 0;
+  for (unsigned i = 0; i < n; ++i)
+    if (!physicalOutput(detached[i]))
+      detached[missing++] = detached[i];
+  atomic_store(&detachedCount, missing);
+  return missing == 0;
 }
 
 static BOOL mirror(CGDirectDisplayID display, CGDirectDisplayID source) {
@@ -491,10 +516,6 @@ int lrd_virtual_stop(void) {
     IOPMAssertionRelease(layoutActivity);
     layoutActivity = kIOPMNullAssertionID;
   }
-  if (idleSleepAssertion != kIOPMNullAssertionID) {
-    IOPMAssertionRelease(idleSleepAssertion);
-    idleSleepAssertion = kIOPMNullAssertionID;
-  }
   BOOL restored = restoreOutputs();
   exclusivePrimary = NO;
   virtualPrimary = NO;
@@ -502,8 +523,12 @@ int lrd_virtual_stop(void) {
   BOOL released = lrd_viewport_reset() == 0;
   if (!restored)
     restored = restoreOutputs();
-  if (sleepAgain && restored && released && !sleepRestoredMonitors())
-    return -1;
+  if (sleepAgain && restored && released)
+    restored = sleepRestoredMonitors();
+  if (idleSleepAssertion != kIOPMNullAssertionID) {
+    IOPMAssertionRelease(idleSleepAssertion);
+    idleSleepAssertion = kIOPMNullAssertionID;
+  }
   return released && restored ? 0 : -1;
 }
 
