@@ -60,6 +60,7 @@ export function createClient(options: ClientOptions = {}) {
   const appleClipboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
   let ready = false;
   let desktopPaused = false;
+  let protectedDesktop = false;
   let lockScreenEpoch: number | null = null;
   let cursorSession: string | null = null;
   let cursorEmbedded = true;
@@ -1182,11 +1183,13 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, wanted: connection.wanted, waitingForFrame,
+    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop: ready && protectedDesktop, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
-      sendCommandSpace: lockScreenEpoch === null && appleClipboard && !mobile?.isTouch() ? sendCommandSpace : undefined,
+      sendCommandSpace: lockScreenEpoch === null && appleClipboard && !remoteWindows && !mobile?.isTouch() ? sendCommandSpace : undefined,
+      sendInputSourceShortcut: lockScreenEpoch === null && (remoteWindows || remoteMac) ? sendInputSourceShortcut : undefined,
+      inputSourceShortcut: remoteWindows ? "windows" : remoteMac ? "macos" : undefined,
       switchAppShortcut: remoteMac && mobile?.isTouch()
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
@@ -1478,6 +1481,7 @@ export function createClient(options: ClientOptions = {}) {
       connection.initializing = false;
       authorizationPending = false;
       desktopPaused = false;
+      protectedDesktop = false;
       lockScreenEpoch = lockEpoch(value.lock_screen_epoch);
       keyChords = value.key_chords === true;
       imageClipboard = value.image_clipboard === true;
@@ -1609,6 +1613,7 @@ export function createClient(options: ClientOptions = {}) {
     } else if (value.type === "desktop_state" && typeof value.available === "boolean") {
       const wasPaused = desktopPaused;
       desktopPaused = !value.available;
+      protectedDesktop = desktopPaused && value.reason === "windows_protected_desktop";
       const nextLockScreen = value.available ? lockEpoch(value.lock_screen_epoch) : null;
       const lockChanged = lockScreenEpoch !== nextLockScreen;
       lockScreenEpoch = nextLockScreen;
@@ -1650,7 +1655,9 @@ export function createClient(options: ClientOptions = {}) {
         keyboard.reset();
         pointer.reset();
       }
-      if (desktopPaused) desktopStatus("Desktop locked or temporarily unavailable.");
+      if (desktopPaused) desktopStatus(protectedDesktop
+        ? "Windows switched to a protected screen. If there is an administrator prompt, respond on the controlled PC."
+        : "Desktop locked or temporarily unavailable.");
       else {
         if (openingVideo && (wasPaused || lockChanged)) beginVideo();
         else if (!peer) offerPeer(videoPreference === "h264");
@@ -2731,9 +2738,16 @@ export function createClient(options: ClientOptions = {}) {
     }
     options.onSecurityNotice?.(translate("Ctrl+Alt+Del needs an active, unlocked desktop."));
   }
-  function sendCommandSpace() {
+  function sendSystemSpace(modifier: number) {
     if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || connection.switching || adjustingDisplay()) return;
-    sendChord([KEY_CODES.MetaLeft, KEY_CODES.Space]);
+    sendChord([modifier, KEY_CODES.Space]);
+  }
+  function sendCommandSpace() {
+    sendSystemSpace(KEY_CODES.MetaLeft);
+  }
+  function sendInputSourceShortcut() {
+    if (remoteWindows) sendSystemSpace(KEY_CODES.MetaLeft);
+    else if (remoteMac) sendSystemSpace(KEY_CODES.ControlLeft);
   }
   function switchApp(reverse = false) {
     if (!ready || destroyed || desktopPaused || lockScreenEpoch !== null || connection.switching) return;

@@ -26,7 +26,7 @@ use wasapi::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HLOCAL, LocalFree},
         Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
         Security::Authorization::ConvertSidToStringSidW,
         Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
@@ -75,8 +75,8 @@ use windows_capture::{
 };
 
 use super::{
-    NativeCapture, NativePlatform, NativeSurface, PermissionProvider, PermissionState, Permissions,
-    capture::CaptureEvents,
+    NativeAccess, NativeCapture, NativePlatform, NativeSurface, PermissionProvider,
+    PermissionState, Permissions, capture::CaptureEvents,
 };
 use crate::{
     audio::{AudioCapture, AudioCaptureFactory, AudioFormat, AudioStream, PcmWriter},
@@ -255,10 +255,15 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         }
     }
     let _apartment = Apartment(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
-    let authorized = lock_screen::authorized();
-    let blank_password = !authorized && lock_screen::current_console_has_blank_password();
-    let update = authorized && lock_screen::update_available();
-    let setup_result = if request && (update || !authorized && !blank_password) {
+    use lock_screen::LockState;
+    let initial = lock_screen::state();
+    let blank_password =
+        initial == LockState::NotApproved && lock_screen::current_console_has_blank_password();
+    let update = initial == LockState::Running && lock_screen::update_available();
+    let needs_action = update
+        || initial == LockState::Stopped
+        || (initial == LockState::NotApproved && !blank_password);
+    let setup_result = if request && needs_action {
         if session_active().unwrap_or(false) {
             Some(lock_screen::request_setup().unwrap_or_else(|error| {
                 tracing::warn!(%error, "Windows lock-screen setup was not completed");
@@ -271,20 +276,24 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         None
     };
     let mut report = desktop_permission_report(request)?;
+    let status = if request {
+        lock_screen::state()
+    } else {
+        initial
+    };
     report.lock_screen_request_result = setup_result;
-    report.lock_screen_authorized = if request {
-        lock_screen::authorized()
-    } else {
-        authorized
-    };
-    report.lock_screen_setup_required = !report.lock_screen_authorized && !blank_password;
-    report.lock_screen_update_available = if request {
-        report.lock_screen_authorized && lock_screen::update_available()
-    } else {
-        update
-    };
+    report.lock_screen_authorized = status.approved();
+    report.lock_screen_status = status.code();
+    report.lock_screen_setup_required = status == LockState::NotApproved && !blank_password;
+    report.lock_screen_update_available = status == LockState::Running
+        && if request {
+            lock_screen::update_available()
+        } else {
+            update
+        };
     report.lock_screen_console_required = (report.lock_screen_setup_required
-        || report.lock_screen_update_available)
+        || report.lock_screen_update_available
+        || status == LockState::Stopped)
         && !lock_screen::setup_session_available();
     Ok(report)
 }
@@ -540,6 +549,10 @@ impl NativePlatform for WindowsPlatform {
     }
 
     fn session_surface(&self, key: &str) -> Result<Option<NativeSurface>> {
+        Ok(self.capture_access(key)?.surface())
+    }
+
+    fn capture_access(&self, key: &str) -> Result<NativeAccess> {
         // One fresh WTS snapshot per check. Re-querying it independently for
         // identity, lock state and permissions can mix different sessions and
         // adds several round trips for every pointer event. Never cache it
@@ -548,17 +561,24 @@ impl NativePlatform for WindowsPlatform {
         let session = session_details(id)?;
         ensure!(session.key(id)? == key, "interactive user session changed");
         if session.locked_console(id) && lock_screen::authorized() {
-            return Ok(Some(NativeSurface::LockScreen));
+            return Ok(NativeAccess::Surface(NativeSurface::LockScreen));
         }
         if id == 0 || !session.active || !session.unlocked {
-            return Ok(None);
+            return Ok(NativeAccess::Unavailable);
         }
         process_dpi_ready()?;
         // windows-capture checks GraphicsCaptureSession::IsSupported as
         // part of this probe. Avoid a second WinRT call on each input event.
         let supported = GraphicsCaptureApi::is_cursor_settings_supported()
             .context("query Windows desktop capture support")?;
-        Ok((supported && input_desktop_is_default()?).then_some(NativeSurface::Desktop))
+        if !supported {
+            return Ok(NativeAccess::Unavailable);
+        }
+        match input_desktop_access()? {
+            InputDesktopAccess::Default => Ok(NativeAccess::Surface(NativeSurface::Desktop)),
+            InputDesktopAccess::Protected => Ok(NativeAccess::Protected),
+            InputDesktopAccess::Unavailable => Ok(NativeAccess::Unavailable),
+        }
     }
 
     fn lock_screen_input(&self, command: &crate::backend::InputCommand) -> Option<Result<()>> {
@@ -1196,10 +1216,17 @@ pub(crate) fn console_session_ready(id: u32) -> Result<bool> {
     Ok(details.active && details.unlocked)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputDesktopAccess {
+    Default,
+    Protected,
+    Unavailable,
+}
+
 // A host policy may place UAC on the ordinary desktop. Never rely on
 // UI privilege isolation alone, including when the host itself is elevated.
 // Recheck the foreground identity at each desktop boundary, without caching.
-fn foreground_allows_control() -> bool {
+fn foreground_access() -> InputDesktopAccess {
     use windows::Win32::{
         System::Threading::{
             OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1209,15 +1236,15 @@ fn foreground_allows_control() -> bool {
     };
     let window = unsafe { GetForegroundWindow() };
     if window.is_invalid() {
-        return true;
+        return InputDesktopAccess::Default;
     }
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
-        return false;
+        return InputDesktopAccess::Unavailable;
     }
-    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-    else {
-        return false;
+    let process = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(process) => process,
+        Err(error) => return InputDesktopAccess::inaccessible(error),
     };
     let mut path = [0u16; 1024];
     let mut len = path.len() as u32;
@@ -1230,18 +1257,41 @@ fn foreground_allows_control() -> bool {
         )
     };
     let _ = unsafe { CloseHandle(process) };
-    read.is_ok()
-        && !String::from_utf16_lossy(&path[..len as usize])
-            .rsplit('\\')
-            .next()
-            .is_none_or(|name| name.eq_ignore_ascii_case("consent.exe"))
+    if let Err(error) = read {
+        InputDesktopAccess::inaccessible(error)
+    } else if String::from_utf16_lossy(&path[..len as usize])
+        .rsplit('\\')
+        .next()
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("consent.exe")
+                || name.eq_ignore_ascii_case("CredentialUIBroker.exe")
+        })
+    {
+        InputDesktopAccess::Protected
+    } else {
+        InputDesktopAccess::Default
+    }
+}
+
+impl InputDesktopAccess {
+    fn inaccessible(error: windows::core::Error) -> Self {
+        if error.code() == windows::core::HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {
+            Self::Protected
+        } else {
+            Self::Unavailable
+        }
+    }
 }
 
 fn input_desktop_is_default() -> Result<bool> {
+    Ok(input_desktop_access()? == InputDesktopAccess::Default)
+}
+
+fn input_desktop_access() -> Result<InputDesktopAccess> {
     let desktop = match unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) }
     {
         Ok(desktop) => desktop,
-        Err(_) => return Ok(false),
+        Err(error) => return Ok(InputDesktopAccess::inaccessible(error)),
     };
     let result = (|| {
         let mut name = [0u16; 64];
@@ -1256,10 +1306,10 @@ fn input_desktop_is_default() -> Result<bool> {
             )?;
         }
         let len = name.iter().position(|ch| *ch == 0).unwrap_or(name.len());
-        Ok(
-            String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
-                && foreground_allows_control(),
-        )
+        if !String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default") {
+            return Ok(InputDesktopAccess::Protected);
+        }
+        Ok(foreground_access())
     })();
     unsafe { CloseDesktop(desktop)? };
     result

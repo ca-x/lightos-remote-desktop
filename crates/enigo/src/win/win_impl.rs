@@ -310,20 +310,23 @@ impl Keyboard for Enigo {
 
         let vk = VIRTUAL_KEY(Enigo::translate_key(scan, MAPVK_VSC_TO_VK_EX)?); // translate scan code to virtual key
 
+        // Win32 takes the E0 bit separately from the scan byte. In
+        // particular, 0x5B/0x5C without it does not send Left/Right Win.
+        let extended_scan = scan & 0xff00 == 0xe000;
+        let scan_byte = if extended_scan { scan & 0xff } else { scan };
         let mut keyflags = KEYEVENTF_SCANCODE;
-        // TODO: Check if the first bytes need to be truncated if it is an extended key
-        if Enigo::is_extended_key(vk) {
+        if extended_scan || Enigo::is_extended_key(vk) {
             keyflags |= KEYEVENTF_EXTENDEDKEY;
         }
 
         if direction == Direction::Click || direction == Direction::Press {
-            input.push(keybd_event(keyflags, vk, scan, self.dw_extra_info));
+            input.push(keybd_event(keyflags, vk, scan_byte, self.dw_extra_info));
         }
         if direction == Direction::Click || direction == Direction::Release {
             input.push(keybd_event(
                 keyflags | KEYEVENTF_KEYUP,
                 vk,
-                scan,
+                scan_byte,
                 self.dw_extra_info,
             ));
         }

@@ -155,7 +155,7 @@ function Workspace({opening}: AppProps) {
   },[showAfter]);
   const recovery = elapsed === showAfter ? controls.recovery : undefined;
   const connecting = (controls.waitingForFrame ?? !controls.ready) && controls.wanted && !controls.retainedFrame
-    && !recovery && !controls.authorizationPending && !ownership;
+    && !recovery && !controls.authorizationPending && !controls.protectedDesktop && !ownership;
   useEffect(()=>{
     if (connecting && loader.current) return animateConnection(loader.current);
   },[connecting]);
@@ -400,6 +400,9 @@ function Workspace({opening}: AppProps) {
     {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
       <canvas ref={loader} width={84} height={84} aria-hidden="true"/>
     </div>}
+    {(controls.wanted && controls.protectedDesktop) && <div className="desktop-recovery desktop-authorization" role="status" aria-live="polite">
+      <strong>{t("protectedDesktopPaused")}</strong><p>{t("protectedDesktopHint")}</p>
+    </div>}
     {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} retry={recovery.retry}/>}
     <div id="desktop-recovery" className="desktop-recovery" hidden={controls.ready || controls.wanted}>
       <div role="status">
@@ -503,6 +506,8 @@ function Workspace({opening}: AppProps) {
                 onSelect={() => controls.switchApp?.()}>{t("switchApp")}{controls.switchAppShortcut && <span className="menu-trailing">{controls.switchAppShortcut}</span>}</Menubar.Item>}
               {!mobile && controls.sendCommandSpace && <Menubar.Item className="session-menu-item" disabled={!controls.ready || controls.switchingDesktop}
                 onSelect={() => controls.sendCommandSpace?.()}>{t("sendCommandSpace")}</Menubar.Item>}
+              {controls.sendInputSourceShortcut && <Menubar.Item className="session-menu-item" disabled={!controls.ready || controls.switchingDesktop}
+                onSelect={() => controls.sendInputSourceShortcut?.()}>{t(controls.inputSourceShortcut === "windows" ? "sendWindowsSpace" : "sendControlSpace")}</Menubar.Item>}
               {controls.requestSecurityOptions && <Menubar.Item className="session-menu-item" disabled={!controls.ready}
                 onSelect={() => controls.requestSecurityOptions?.()}>Ctrl+Alt+Del</Menubar.Item>}
               <Menubar.Item className="session-menu-item" disabled={!controls.ready} onSelect={() => showUtility("keyboard")}>{t("sendChord")}<span className="menu-trailing">…</span></Menubar.Item>

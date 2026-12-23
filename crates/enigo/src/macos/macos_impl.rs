@@ -495,6 +495,19 @@ impl Keyboard for Enigo {
 }
 
 impl Enigo {
+    /// Change the Caps modifier only for subsequent events from this injector.
+    /// This does not post a physical CapsLock event or change the system LED.
+    pub fn set_virtual_caps_lock(&mut self, enabled: bool) {
+        self.event_flags.set(CGEventFlags::CGEventFlagAlphaShift, enabled);
+        self.event_flags.set(CGEventFlags::from_bits_retain(0x80), enabled);
+    }
+
+    /// Whether events from this injector currently carry the Caps modifier.
+    #[must_use]
+    pub fn virtual_caps_lock(&self) -> bool {
+        self.event_flags.contains(CGEventFlags::CGEventFlagAlphaShift)
+    }
+
     /// Read the global Quartz point used by both input and cursor capture.
     /// A cached primary display can be offline after a mirror change. Never
     /// invert AppKit coordinates using its pixel height.

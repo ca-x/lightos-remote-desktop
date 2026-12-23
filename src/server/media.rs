@@ -46,6 +46,7 @@ pub(super) struct Media<'a> {
     observed_epoch: u64,
     lock_screen_epoch: Option<u64>,
     capture_paused: bool,
+    protected_desktop: bool,
     bounds: VideoBounds,
     strategy: SchedulingStrategy,
     link_scale: policy::LinkScale,
@@ -86,6 +87,7 @@ impl<'a> Media<'a> {
             lock_screen_epoch,
             observed_epoch: state.backend.privacy_epoch(),
             capture_paused: false,
+            protected_desktop: false,
             bounds: VideoBounds::default(),
             strategy: SchedulingStrategy::Auto,
             link_scale: policy::LinkScale::default(),
@@ -159,13 +161,14 @@ impl<'a> Media<'a> {
         }
     }
 
-    async fn pause(&mut self, writer: &mut Writer) -> Result<(), Closed> {
+    async fn pause(&mut self, writer: &mut Writer, protected_desktop: bool) -> Result<(), Closed> {
         self.capture_paused = true;
-        write(
-            writer,
-            text(json!({"type":"desktop_state","available":false})),
-        )
-        .await
+        self.protected_desktop = protected_desktop;
+        let mut status = json!({"type":"desktop_state","available":false});
+        if protected_desktop {
+            status["reason"] = json!("windows_protected_desktop");
+        }
+        write(writer, text(status)).await
     }
 
     pub fn tick(&self) {

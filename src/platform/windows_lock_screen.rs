@@ -84,7 +84,7 @@ pub(crate) fn request_security_options(current: impl Fn() -> bool) -> &'static s
     if !service_sas_allowed() {
         return "policy";
     }
-    if !authorized() || update_available() {
+    if !authorized() || !installed_protocol_is_compatible_with_sas() {
         return "service";
     }
     let Ok(service) = service_manager(ServiceManagerAccess::CONNECT)
@@ -255,70 +255,146 @@ pub(in crate::platform) fn current_console_has_blank_password() -> bool {
     check().unwrap_or(false)
 }
 
-pub(in crate::platform) fn authorized() -> bool {
-    static CHECK: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::platform) enum LockState {
+    NotApproved,
+    Running,
+    Starting,
+    Stopped,
+    Disabled,
+    Unavailable,
+    Unknown,
+}
+
+impl LockState {
+    pub(in crate::platform) fn approved(self) -> bool {
+        !matches!(self, Self::NotApproved | Self::Unknown)
+    }
+
+    pub(in crate::platform) fn code(self) -> &'static str {
+        match self {
+            Self::NotApproved => "not_approved",
+            Self::Running => "running",
+            Self::Starting => "starting",
+            Self::Stopped => "stopped",
+            Self::Disabled => "disabled",
+            Self::Unavailable | Self::Unknown => "unavailable",
+        }
+    }
+}
+
+pub(in crate::platform) fn state() -> LockState {
+    static CHECK: OnceLock<Mutex<Option<(Instant, LockState)>>> = OnceLock::new();
     let mut cached = CHECK
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if let Some((checked, allowed)) = *cached
+    if let Some((checked, status)) = *cached
         && checked.elapsed() < Duration::from_millis(500)
     {
-        return allowed;
+        return status;
     }
-    let valid = || -> Result<bool> {
-        let manager = service_manager(ServiceManagerAccess::CONNECT)?;
-        let service = manager.open_service(NAME, ServiceAccess::QUERY_STATUS)?;
-        if service.query_status()?.current_state != ServiceState::Running {
-            return Ok(false);
-        }
-        existing_service_owner(&executable_dir()?, &current_user_sid()?)
+    let approved =
+        executable_dir().and_then(|dir| existing_service_owner(&dir, &current_user_sid()?));
+    let status = match approved {
+        Ok(false) => LockState::NotApproved,
+        Err(_) => LockState::Unknown,
+        Ok(true) => service_state().unwrap_or(LockState::Unavailable),
     };
-    let allowed = valid().unwrap_or(false);
-    *cached = Some((Instant::now(), allowed));
-    allowed
+    *cached = Some((Instant::now(), status));
+    status
 }
 
-// Installation receipt for the permissions UI only. Authorization and login
-// access must never depend on the receipt. Keep it stable across desktop-only
-// updates, and invalidate it if the installed helper is replaced or rolled back.
-const RECEIPT: &str = "lock-screen.protocol";
+fn service_state() -> Result<LockState> {
+    let manager = service_manager(ServiceManagerAccess::CONNECT)?;
+    let service = match manager.open_service(NAME, ServiceAccess::QUERY_STATUS) {
+        Ok(service) => service,
+        Err(windows_service::Error::Winapi(error))
+            if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) =>
+        {
+            return Ok(LockState::Stopped);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(match service.query_status()?.current_state {
+        ServiceState::Running => LockState::Running,
+        ServiceState::StartPending | ServiceState::ContinuePending | ServiceState::StopPending => {
+            LockState::Starting
+        }
+        ServiceState::Stopped => {
+            let config = manager
+                .open_service(NAME, ServiceAccess::QUERY_CONFIG)?
+                .query_config()?;
+            if config.start_type == ServiceStartType::Disabled {
+                LockState::Disabled
+            } else {
+                LockState::Stopped
+            }
+        }
+        _ => LockState::Unavailable,
+    })
+}
 
-fn receipt(dir: &Path, sid: &str) -> Result<String> {
+pub(in crate::platform) fn authorized() -> bool {
+    state() == LockState::Running
+}
+
+// Installation receipt for maintenance and optional security options only.
+// Lock authorization must not depend on it. Keep it stable across
+// desktop-only updates and invalidate it if the helper binary changes.
+const RECEIPT: &str = "lock-screen.protocol";
+const INSTALL_PROTOCOL: u8 = 4;
+
+fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
     validate_managed_path(&exe, false, sid)?;
     let meta = fs::metadata(exe)?;
-    Ok(format!("3 {} {}", meta.file_size(), meta.last_write_time()))
+    Ok(format!(
+        "{protocol} {} {}",
+        meta.file_size(),
+        meta.last_write_time()
+    ))
+}
+
+fn installed_protocol(dir: &Path, sid: &str) -> Result<Option<u8>> {
+    let path = dir.join(RECEIPT);
+    if !managed_exists(&path)? {
+        return Ok(None);
+    }
+    validate_managed_path(&path, false, sid)?;
+    let mut installed = String::new();
+    fs::File::open(path)?
+        .take(128)
+        .read_to_string(&mut installed)?;
+    let Some(protocol) = installed
+        .split_once(' ')
+        .and_then(|(version, _)| version.parse::<u8>().ok())
+    else {
+        return Ok(None);
+    };
+    Ok((installed == receipt(dir, sid, protocol)?).then_some(protocol))
+}
+
+fn installed_protocol_is_compatible_with_sas() -> bool {
+    // Recovery support was added in v4; the old v3 SAS helper still works.
+    matches!(
+        executable_dir().and_then(|dir| installed_protocol(&dir, &current_user_sid()?)),
+        Ok(Some(3 | INSTALL_PROTOCOL))
+    )
 }
 
 pub(in crate::platform) fn update_available() -> bool {
     let check = || -> Result<bool> {
         let dir = executable_dir()?;
         let sid = current_user_sid()?;
-        let path = dir.join(RECEIPT);
-        if !existing_service_owner(&dir, &sid)? {
-            return Ok(false);
-        }
-        if !managed_exists(&path)? {
-            return Ok(true);
-        }
-        validate_managed_path(&path, false, &sid)?;
-        let mut installed = String::new();
-        fs::File::open(path)?
-            .take(128)
-            .read_to_string(&mut installed)?;
-        let expected = receipt(&dir, &sid)?;
-        // Existing v2 helpers still handle login. Suggest an upgrade for
-        // security options only on devices whose policy makes them usable.
-        let compatible =
-            !service_sas_allowed() && installed.strip_prefix("2 ") == expected.strip_prefix("3 ");
-        Ok(installed != expected && !compatible)
+        Ok(existing_service_owner(&dir, &sid)?
+            && installed_protocol(&dir, &sid)? != Some(INSTALL_PROTOCOL))
     };
     check().unwrap_or(false)
 }
 
 fn record_install(dir: &Path, sid: &str) -> Result<()> {
-    let data = receipt(dir, sid)?;
+    let data = receipt(dir, sid, INSTALL_PROTOCOL)?;
     let staged = dir.join(format!("protocol-{:032x}.tmp", rand::random::<u128>()));
     write_secure_staging_file(&staged, &settings_sddl(sid, false), sid, |file| {
         file.write_all(data.as_bytes())?;
@@ -377,9 +453,15 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
         IDNO, IDTIMEOUT, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST,
         MB_YESNO, MESSAGEBOX_RESULT, MessageBoxW,
     };
-    let updating = authorized();
-    if updating && !update_available() {
-        return Ok("authorized");
+    let state = state();
+    let updating = state == LockState::Running && update_available();
+    let repairing = state == LockState::Stopped;
+    if !(updating || repairing || state == LockState::NotApproved) {
+        return Ok(if state == LockState::Running {
+            "authorized"
+        } else {
+            "service_not_ready"
+        });
     }
     let session = current_session_id()?;
     let owner = current_user_sid()?;
@@ -387,7 +469,9 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
         return Ok("console_required");
     };
     let title = windows::core::w!("懒猫远程 · 锁屏访问");
-    let message = if updating {
+    let message = if repairing {
+        windows::core::w!("Windows 锁屏服务没有运行。是否修复服务并保留此账户的锁屏访问授权？")
+    } else if updating {
         windows::core::w!("是否更新懒猫远程锁屏服务？更新期间锁屏访问会短暂中断，原有授权将保留。")
     } else {
         windows::core::w!(
@@ -487,6 +571,16 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
 }
 
 pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
+    let result = install_for_session(owner_sid, session, logon);
+    if let Err(error) = &result
+        && unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool()
+    {
+        startup_warning("Install lock screen service", error);
+    }
+    result
+}
+
+fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
     ensure!(
         setup_logon(session, owner_sid)? == logon,
         "Windows login changed during administrator approval"
@@ -502,6 +596,7 @@ pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
         | ServiceAccess::QUERY_STATUS
         | ServiceAccess::START
         | ServiceAccess::STOP
+        | ServiceAccess::CHANGE_CONFIG
         | ServiceAccess::DELETE;
     match manager.open_service(NAME, access) {
         Ok(service) => {
@@ -533,6 +628,11 @@ pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
                 "unexpected existing Windows lock-screen service"
             );
             validate_managed_path(&executable, false, &sid)?;
+            ensure!(
+                info.start_type != ServiceStartType::Disabled,
+                "Windows lock-screen service is disabled"
+            );
+            configure_recovery(&service)?;
             refresh_existing_service(&service, &binaries, &executable, &owner, &sid)?;
             return record_install(&binaries, &sid);
         }
@@ -575,9 +675,12 @@ pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
             account_password: None,
         };
         let service = manager.create_service(&info, access)?;
-        if let Err(error) = service.start(&[] as &[&OsStr]) {
+        if let Err(error) =
+            configure_recovery(&service).and_then(|()| start_lock_screen_service(&service))
+        {
+            let _ = stop_lock_screen_service(&service);
             let _ = service.delete();
-            return Err(error.into());
+            return Err(error);
         }
         record_install(&binaries, &sid)
     })();
@@ -585,6 +688,31 @@ pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
         let _ = fs::remove_file(path);
     }
     result
+}
+
+fn configure_recovery(service: &Service) -> Result<()> {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+    let restart = |delay| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: Duration::from_secs(delay),
+    };
+    service.update_failure_actions(ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(600)),
+        reboot_msg: Some(OsString::new()),
+        command: Some(OsString::new()),
+        actions: Some(vec![
+            restart(2),
+            restart(10),
+            ServiceAction {
+                action_type: ServiceActionType::None,
+                delay: Duration::ZERO,
+            },
+        ]),
+    })?;
+    service.set_failure_actions_on_non_crash_failures(true)?;
+    Ok(())
 }
 
 fn refresh_existing_service(
@@ -755,6 +883,7 @@ define_windows_service!(lock_screen_main, service_main);
 
 fn service_main(_: Vec<OsString>) {
     if let Err(error) = supervise() {
+        startup_warning("Run lock screen service", &error);
         tracing::error!(%error, "Windows lock-screen service stopped");
     }
 }
@@ -772,6 +901,10 @@ fn startup_warning(step: &'static str, error: &anyhow::Error) {
             error
                 .downcast_ref::<io::Error>()
                 .and_then(io::Error::raw_os_error)
+        })
+        .or_else(|| match error.downcast_ref::<windows_service::Error>() {
+            Some(windows_service::Error::Winapi(error)) => error.raw_os_error(),
+            _ => None,
         });
     let message = wide(OsStr::new(&format!(
         "{step} ({:#x})",

@@ -28,7 +28,11 @@ import { enableCardOrder } from "./card-order.js";
     permissions: "请求设备权限", requesting: "等待设备确认", lockSetup: "启用锁屏访问", instanceManagedFallback: "版本和状态由 LightOS 管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
     lockHelperUnavailable: "已授权，但 Windows 锁屏服务暂时不可用。请稍后重试，或在这台电脑上解锁。",
-    lockUpdate: "更新锁屏服务",
+    lockUpdate: "更新锁屏服务", lockRepair: "修复锁屏服务",
+    lockRepairHelp: "锁屏访问已授权，但服务未运行。请在解锁后的被控电脑上确认修复。",
+    lockStarting: "锁屏服务正在启动，原有授权仍然有效。",
+    lockDisabled: "Windows 已停用锁屏服务。请由这台电脑的管理员检查服务设置。",
+    lockStatusUnknown: "暂时无法检查 Windows 锁屏服务，不会重新申请授权。",
     lockUpdateHelp: "更新会保留原有授权。请在对应的 Windows 登录桌面确认更新。",
     lockUpdateLocked: "锁屏服务有可用更新。请在 Windows 电脑解锁后，从这里发起更新。",
     lockAccessHelp: "如需锁屏访问，请在对应的 Windows 登录桌面确认安装锁屏服务。",
@@ -82,7 +86,11 @@ import { enableCardOrder } from "./card-order.js";
     permissions: "Request access", requesting: "Waiting for approval", lockSetup: "Enable lock screen access", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
     lockHelperUnavailable: "Access is approved, but the Windows lock screen is unavailable. Retry shortly or unlock the PC locally.",
-    lockUpdate: "Update lock screen service",
+    lockUpdate: "Update lock screen service", lockRepair: "Repair lock screen service",
+    lockRepairHelp: "Lock screen access is approved, but the service isn't running. Confirm the repair on the unlocked PC.",
+    lockStarting: "The lock screen service is starting. Existing approval is still valid.",
+    lockDisabled: "Windows has disabled the lock screen service. Ask the administrator of this PC to check the service settings.",
+    lockStatusUnknown: "Cannot check the Windows lock screen service right now. No new approval will be requested.",
     lockUpdateHelp: "Confirm the update on the signed-in Windows desktop. Existing access will be preserved.",
     lockUpdateLocked: "A lock screen service update is available. Unlock the Windows computer before requesting the update here.",
     lockAccessHelp: "To enable access while locked, confirm installation on the signed-in Windows desktop.",
@@ -549,7 +557,8 @@ import { enableCardOrder } from "./card-order.js";
     const lockAuthorizationMissing = windowsWithoutHelper && permissions.lock_screen_setup_required !== false;
     const lockUpdate = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
       permissions.lock_screen_update_available === true;
-    const needsSetup = lockAuthorizationMissing || lockUpdate;
+    const lockRepair = icon === "windows" && item.installed && permissions.lock_screen_authorized === true && permissions.lock_screen_status === "stopped";
+    const needsSetup = lockAuthorizationMissing || lockUpdate || lockRepair;
     const locked = needsSetup && (item.status === "locked" || ["session_locked", "lock_screen_ready"].includes(permissions.reason_code));
     const consoleRequired = needsSetup && permissions.lock_screen_console_required === true;
     const lockHelperUnavailable = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
@@ -559,11 +568,15 @@ import { enableCardOrder } from "./card-order.js";
     card.needsLockSetup = needsSetup;
     if (!needsSetup || locked || consoleRequired || item.update_available || active) card.lockRequest = undefined;
     const lockStatus = needsSetup ? lockRequestStatus(card, item) : {};
-    const windowsPermissionMessage = locked ? (lockUpdate ? copy.lockUpdateLocked : copy.lockRequestResults.unlock_required)
+    const lockServiceState = icon === "windows" && item.installed ? permissions.lock_screen_status : undefined;
+    const windowsPermissionMessage = locked ? (lockUpdate ? copy.lockUpdateLocked : lockRepair ? copy.lockRepairHelp : copy.lockRequestResults.unlock_required)
       : consoleRequired ? copy.lockRequestResults.console_required
+      : lockServiceState === "starting" ? copy.lockStarting
+      : lockServiceState === "disabled" ? copy.lockDisabled
+      : lockServiceState === "unavailable" ? copy.lockStatusUnknown
       : waitForUnlock ? (lockHelperUnavailable ? copy.lockHelperUnavailable : copy.physicalLocked)
       : !needsSetup ? "" : lockStatus.message || (item.runtime_error === "permission_check_failed" ? copy.lockNoResult
-        : lockUpdate ? copy.lockUpdateHelp : copy.lockAccessHelp);
+        : lockUpdate ? copy.lockUpdateHelp : lockRepair ? copy.lockRepairHelp : copy.lockAccessHelp);
     const runtimeAction = item.kind === "device" && item.managed &&
       (!item.installed || item.update_available || active || deployment.stage === "failed");
     const canRequest = item.kind === "device" && item.managed && item.installed && !runtimeAction;
@@ -629,7 +642,7 @@ import { enableCardOrder } from "./card-order.js";
     p.request.hidden = !canRequest || waitForUnlock || locked || consoleRequired || (permissionApproved && !needsSetup)
       || (linux && !linuxRequest && !linuxDetails);
     p.request.textContent = card.lockRequest?.sending ? copy.lockSending : waiting ? copy.requesting : lockUpdate ? copy.lockUpdate
-      : lockAuthorizationMissing && permissionApproved ? copy.lockSetup : linuxDetails ? copy.details : copy.permissions;
+      : lockRepair ? copy.lockRepair : lockAuthorizationMissing && permissionApproved ? copy.lockSetup : linuxDetails ? copy.details : copy.permissions;
     p.request.disabled = item.online === false || waiting || processing || stopping || stopPending;
     p.request.title = linux ? permissionHelp(item) : windowsPermissionMessage;
     p.connect.hidden = !canConnect;

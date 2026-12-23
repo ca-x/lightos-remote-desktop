@@ -178,6 +178,7 @@ async fn main() -> Result<()> {
             #[cfg(target_os = "windows")]
             if dispatch_failed
                 && (report["lock_screen_update_available"] == true
+                    || report["lock_screen_status"] == "stopped"
                     || report["lock_screen_setup_required"] == true)
             {
                 report["lock_screen_request_result"] = serde_json::json!("dispatch_failed");

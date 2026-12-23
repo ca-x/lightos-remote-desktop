@@ -27,7 +27,8 @@ impl Media<'_> {
             && !self.capture_paused
             && !frame_privacy_current(self.state.backend.as_ref(), self.observed_epoch)
         {
-            self.pause(writer).await?;
+            self.pause(writer, self.state.backend.windows_protected_desktop())
+                .await?;
             self.frames.mark_changed();
         }
         write(writer, text(json!({"type":"rtc_stopped","id":id}))).await

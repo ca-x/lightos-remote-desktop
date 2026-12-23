@@ -22,7 +22,7 @@ static LRESULT CALLBACK keyboard(int code,WPARAM kind,LPARAM data){
     if(code!=HC_ACTION)return CallNextHookEx(hook,code,kind,data);
     auto *k=reinterpret_cast<KBDLLHOOKSTRUCT*>(data);
     if((k->flags&LLKHF_INJECTED)||!focused())return CallNextHookEx(hook,code,kind,data);
-    unsigned key=k->vkCode==VK_PAUSE?119:keycode(k->scanCode,k->flags&LLKHF_EXTENDED);
+    unsigned key=k->vkCode==VK_PAUSE?119:k->vkCode==VK_LWIN?125:k->vkCode==VK_RWIN?126:keycode(k->scanCode,k->flags&LLKHF_EXTENDED);
     if(!key||key>=256)return 1;bool down=kind==WM_KEYDOWN||kind==WM_SYSKEYDOWN;held[key]=down;
     if(down&&key==1&&(held[29]||held[97])&&(held[56]||held[100])&&(held[42]||held[54])){puts("{\"type\":\"released\",\"reason\":\"escape\"}");PostQuitMessage(0);return 1;}
     printf("{\"type\":\"key\",\"code\":%u,\"pressed\":%s}\n",key,down?"true":"false");return 1;

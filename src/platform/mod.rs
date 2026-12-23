@@ -153,6 +153,38 @@ pub enum NativeSurface {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NativeAccess {
+    Surface(NativeSurface),
+    Unavailable,
+    // No capture or input provider exists for this state. In particular it
+    // must never be routed through the Windows lock-screen worker.
+    #[cfg(windows)]
+    Protected,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl NativeAccess {
+    pub fn surface(self) -> Option<NativeSurface> {
+        match self {
+            Self::Surface(surface) => Some(surface),
+            _ => None,
+        }
+    }
+
+    pub fn is_protected(self) -> bool {
+        #[cfg(windows)]
+        {
+            self == Self::Protected
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub trait NativePlatform: PermissionProvider {
     fn supports_cursor(&self) -> bool {
         false
@@ -185,6 +217,11 @@ pub trait NativePlatform: PermissionProvider {
             (self.session_active()? && self.permissions()?.require_granted().is_ok())
                 .then_some(NativeSurface::Desktop),
         )
+    }
+    fn capture_access(&self, key: &str) -> Result<NativeAccess> {
+        Ok(self
+            .session_surface(key)?
+            .map_or(NativeAccess::Unavailable, NativeAccess::Surface))
     }
     fn displays(&self) -> Result<Vec<DisplayOutput>>;
     fn refresh_display(&self, previous: &DisplayOutput) -> Result<DisplayOutput> {

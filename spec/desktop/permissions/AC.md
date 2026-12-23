@@ -56,12 +56,23 @@ When 系统策略不允许或缺少服务权限时再次请求
 Then 观看者看到无法请求的原因，仍能继续操作原桌面，系统策略保持不变
 And 旧控制者的请求在交接后不会执行
 
-# 场景 6：Windows 提权由本机用户确认
+# 场景 6：未授权的远端无法查看或操作 Windows 提权窗口
 ID: SC-WINDOWS-LOCAL-CONSENT
 Profile: draft
 Gate: required
-Given Windows 用户已允许远程控制且系统要求确认提权
+Given Windows 用户已允许远程控制，但被控端管理员未开启 UAC 远控，包括只开启了锁屏访问的设备
 When Windows 显示 UAC 确认窗口
-Then 远程控制不能代替本机用户确认或取消提权
+Then 远端不能看到该窗口，也不能确认或取消提权
 When 本机用户完成决定并返回原桌面
 Then 当前授权仍有效时恢复远程控制，不重放确认期间的输入
+
+# 场景 7：授权控制者可操作 Windows 原生提权窗口
+ID: SC-WINDOWS-AUTHORIZED-REMOTE-ELEVATION-CONSENT
+Profile: draft
+Gate: required
+Given 被控端管理员已在本机单独开启 UAC 远控，且远端用户持有当前连接的控制权
+When Windows 在被控端显示 UAC 窗口
+Then 控制者可在同一连接中看到并选择同意或取消
+And Windows 要求管理员凭据时，由控制者在原生提示中手动输入，远程桌面不记录凭据、不保存弹窗为设备预览
+When 控制权失效或窗口关闭
+Then 旧控制者不能再操作该弹窗，未执行的输入不会重放到任何桌面；窗口关闭且当前授权仍有效时，同一连接恢复原桌面

@@ -299,6 +299,7 @@ impl NativeHost {
 struct Shared {
     stopped: AtomicBool,
     paused: AtomicBool,
+    protected_desktop: AtomicBool,
     epoch: AtomicU64,
     lock_screen: AtomicBool,
     frames: watch::Sender<Option<Arc<Frame>>>,
@@ -313,12 +314,19 @@ struct Shared {
 }
 impl Shared {
     fn pause(&self) {
+        self.pause_capture(false);
+    }
+    fn pause_capture(&self, protected: bool) {
         let _gate = self.publish_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.paused.swap(true, Ordering::AcqRel) {
+        let changed = self.protected_desktop.swap(protected, Ordering::AcqRel) != protected;
+        let was_paused = self.paused.swap(true, Ordering::AcqRel);
+        if !was_paused {
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
-        self.frames.send_replace(None);
-        self.cursors.send_replace(None);
+        if !was_paused || changed {
+            self.frames.send_replace(None);
+            self.cursors.send_replace(None);
+        }
     }
     fn stop(&self) {
         let _gate = self.publish_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -335,6 +343,7 @@ impl Shared {
         }
         self.lock_screen
             .store(surface == NativeSurface::LockScreen, Ordering::Release);
+        self.protected_desktop.store(false, Ordering::Release);
         self.paused.store(false, Ordering::Release);
         self.frames.send_if_modified(|latest| {
             let changed = latest.as_ref().is_none_or(|previous| {
@@ -389,6 +398,7 @@ impl NativeBackend {
         let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             paused: AtomicBool::new(true),
+            protected_desktop: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             lock_screen: AtomicBool::new(false),
             frames,
@@ -608,6 +618,9 @@ impl DesktopBackend for NativeBackend {
     }
     fn paused(&self) -> bool {
         self.shared.paused.load(Ordering::Acquire)
+    }
+    fn windows_protected_desktop(&self) -> bool {
+        self.paused() && self.shared.protected_desktop.load(Ordering::Acquire)
     }
     fn capture_healthy(&self, max_age: Duration) -> bool {
         // Only a health probe may use display liveness. Admission and lock
@@ -1002,7 +1015,8 @@ fn run_capture(
     let mut last_frame = Instant::now();
     let mut waiting_for_first = true;
     while keep_running(shared, cancelled) {
-        let current_surface = platform.session_surface(key)?;
+        let access = platform.capture_access(key)?;
+        let current_surface = access.surface();
         if lease.standby && Instant::now() >= check_standby {
             ensure!(
                 viewport::virtual_only(),
@@ -1036,7 +1050,7 @@ fn run_capture(
         if let Some(change) = request {
             let reset = matches!(&change, Request::Restore);
             if !reset || lease.active() {
-                shared.pause();
+                shared.pause_capture(access.is_protected());
                 capture.take();
                 pending.take();
                 target = selected.clone();
@@ -1071,7 +1085,7 @@ fn run_capture(
             sign_in_until = Some(Instant::now() + Duration::from_secs(5));
         }
         let Some(surface) = current_surface else {
-            shared.pause();
+            shared.pause_capture(access.is_protected());
             capture.take();
             capture_surface = None;
             last_check = None;
@@ -1203,8 +1217,9 @@ fn run_capture(
         if !keep_running(shared, cancelled) {
             break;
         }
-        if platform.session_surface(key)? != Some(surface) {
-            shared.pause();
+        let access = platform.capture_access(key)?;
+        if access.surface() != Some(surface) {
+            shared.pause_capture(access.is_protected());
             capture.take();
             continue;
         }
@@ -1363,9 +1378,10 @@ fn run_input(
     let mut input_epoch = None;
     let result = (|| -> Result<()> {
         while keep_running(shared, cancelled) {
-            let surface = platform.session_surface(key)?;
+            let access = platform.capture_access(key)?;
+            let surface = access.surface();
             if surface != shared.displayed_surface() {
-                shared.pause();
+                shared.pause_capture(access.is_protected());
             }
             let epoch = shared.epoch.load(Ordering::Acquire);
             let active = surface.is_some() && surface == shared.displayed_surface();
@@ -1497,9 +1513,12 @@ fn run_input(
             };
             let still_active = active();
             result?;
-            if !still_active && platform.session_surface(key)? != surface {
-                shared.pause();
-                held.release(&mut enigo)?;
+            if !still_active {
+                let access = platform.capture_access(key)?;
+                if access.surface() != surface {
+                    shared.pause_capture(access.is_protected());
+                    held.release(&mut enigo)?;
+                }
             }
         }
         Ok(())
@@ -1515,7 +1534,9 @@ fn run_input(
 pub(super) struct Held {
     keys: BTreeSet<u16>,
     #[cfg(target_os = "macos")]
-    source_key_down: bool,
+    caps_press: Option<(Instant, bool)>,
+    #[cfg(target_os = "macos")]
+    caps_input_source: Option<super::macos::CapsInputSource>,
     buttons: BTreeSet<u32>,
     scroll_x: f64,
     scroll_y: f64,
@@ -1556,11 +1577,32 @@ fn button(code: u32) -> Result<Button> {
     }
 }
 impl Held {
+    #[cfg(target_os = "macos")]
+    fn complete_caps_press(&mut self, enigo: &mut Enigo, held_for: Duration, plain: bool) {
+        // macOS uses a tap for its configured input-source switch, and a
+        // hold for capitalization. A tap while capitalized first exits it.
+        // Wait for key-up; repeats never reclassify or repeat the gesture.
+        if enigo.virtual_caps_lock() {
+            enigo.set_virtual_caps_lock(false);
+            self.caps_input_source.take();
+        } else if held_for >= Duration::from_millis(400)
+            || !plain
+            || !super::macos::switch_input_source()
+        {
+            // A non-ASCII IME (e.g. Pinyin) can ignore synthetic alpha-shift.
+            // Temporarily use the system's ASCII layout, then restore it.
+            self.caps_input_source = super::macos::CapsInputSource::begin();
+            enigo.set_virtual_caps_lock(true);
+        }
+    }
+
     pub(super) fn release(&mut self, enigo: &mut Enigo) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
             enigo.reset_pointer_target();
-            self.source_key_down = false;
+            enigo.set_virtual_caps_lock(false);
+            self.caps_input_source.take();
+            self.caps_press = None;
         }
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
@@ -1601,23 +1643,20 @@ impl Held {
                 platform.move_pointer(enigo, x, y)?;
             }
             #[cfg(target_os = "macos")]
-            InputCommand::Key { code: 58, pressed } if self.source_key_down => {
-                // Consume repeats and the matching key-up without toggling
-                // Enigo's persistent alpha-shift flag.
-                self.source_key_down = *pressed;
+            InputCommand::Key { code: 58, pressed } => {
+                if *pressed {
+                    self.caps_press
+                        .get_or_insert_with(|| (Instant::now(), self.keys.is_empty()));
+                } else if let Some((started, plain)) = self.caps_press.take() {
+                    self.complete_caps_press(enigo, started.elapsed(), plain);
+                }
             }
             #[cfg(target_os = "macos")]
-            InputCommand::Key {
-                code: 58,
-                pressed: true,
-            } if self.keys.is_empty() && super::macos::switch_input_source() => {
-                self.source_key_down = true;
+            InputCommand::Chord { codes } if codes.as_slice() == [58] => {
+                if self.caps_press.is_none() {
+                    self.complete_caps_press(enigo, Duration::ZERO, self.keys.is_empty());
+                }
             }
-            #[cfg(target_os = "macos")]
-            InputCommand::Chord { codes }
-                if codes.as_slice() == [58]
-                    && self.keys.is_empty()
-                    && super::macos::switch_input_source() => {}
             InputCommand::Key { code, pressed } => {
                 let raw = keycode(*code)?;
                 enigo.raw(
@@ -1879,6 +1918,7 @@ mod tests {
         let shared = Arc::new(Shared {
             stopped: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            protected_desktop: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             lock_screen: AtomicBool::new(false),
             frames,

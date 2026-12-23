@@ -74,12 +74,12 @@ static bool selectOtherScript(void) {
   id current = CFBridgingRelease(TISCopyCurrentKeyboardInputSource());
   if (!current) return false;
   TISInputSourceRef active = (__bridge TISInputSourceRef)current;
+  if (switchPair(active)) return true;
   if (![property(active, kTISPropertyInputSourceIsASCIICapable) boolValue]) {
     id latin = CFBridgingRelease(TISCopyCurrentASCIICapableKeyboardInputSource());
     return latin && TISSelectInputSource((__bridge TISInputSourceRef)latin) == noErr;
   }
 
-  if (switchPair(active)) return true;
   NSDictionary *filter = @{
     (__bridge NSString *)kTISPropertyInputSourceCategory: (__bridge NSString *)kTISCategoryKeyboardInputSource,
     (__bridge NSString *)kTISPropertyInputSourceIsSelectCapable: @YES,
@@ -103,17 +103,27 @@ static bool selectOtherScript(void) {
   return TISSelectInputSource((__bridge TISInputSourceRef)sources.firstObject) == noErr;
 }
 
+static id selectASCIISourceForCaps(void) {
+  id previous = CFBridgingRelease(TISCopyCurrentKeyboardInputSource());
+  if (!previous || [property((__bridge TISInputSourceRef)previous, kTISPropertyInputSourceIsASCIICapable) boolValue])
+    return nil;
+  id latin = CFBridgingRelease(TISCopyCurrentASCIICapableKeyboardInputSource());
+  if (!latin || TISSelectInputSource((__bridge TISInputSourceRef)latin) != noErr) return nil;
+  // Keep the actual source objects, not display names or mutable preferences.
+  return @[previous, latin];
+}
+
 // The capture service runs AppKit. HIToolbox requires TIS calls on the
 // main thread, even if an input worker serializes all incoming key events.
-bool lrd_switch_input_source(void) {
+static id onInputSourceMain(id (^operation)(void)) {
   @autoreleasepool {
-    if (NSThread.isMainThread) return selectOtherScript();
+    if (NSThread.isMainThread) return operation();
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block bool cancelled = false;
-    __block bool selected = false;
+    __block id result = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
       @synchronized (done) {
-        if (!cancelled) selected = selectOtherScript();
+        if (!cancelled) result = operation();
       }
       dispatch_semaphore_signal(done);
     });
@@ -122,6 +132,26 @@ bool lrd_switch_input_source(void) {
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC))) {
       @synchronized (done) { cancelled = true; }
     }
-    return selected;
+    return result;
   }
+}
+
+bool lrd_switch_input_source(void) {
+  return [onInputSourceMain(^id { return @(selectOtherScript()); }) boolValue];
+}
+
+void *lrd_begin_caps_input_source(void) {
+  return (__bridge_retained void *)onInputSourceMain(^id { return selectASCIISourceForCaps(); });
+}
+
+void lrd_end_caps_input_source(void *token) {
+  NSArray *sources = (__bridge_transfer NSArray *)token;
+  onInputSourceMain(^id {
+    id current = CFBridgingRelease(TISCopyCurrentKeyboardInputSource());
+    TISInputSourceRef latin = (__bridge TISInputSourceRef)sources[1];
+    // If the user picked another input source during Caps Lock, keep it.
+    if (current && CFEqual((__bridge CFTypeRef)current, latin))
+      TISSelectInputSource((__bridge TISInputSourceRef)sources[0]);
+    return nil;
+  });
 }

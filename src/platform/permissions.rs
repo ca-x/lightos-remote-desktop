@@ -21,6 +21,8 @@ pub struct PermissionReport {
     #[cfg(target_os = "windows")]
     pub lock_screen_authorized: bool,
     #[cfg(target_os = "windows")]
+    pub lock_screen_status: &'static str,
+    #[cfg(target_os = "windows")]
     pub lock_screen_setup_required: bool,
     #[cfg(target_os = "windows")]
     pub lock_screen_update_available: bool,
@@ -50,7 +52,9 @@ impl PermissionReport {
             #[cfg(target_os = "windows")]
             lock_screen_authorized: false,
             #[cfg(target_os = "windows")]
-            lock_screen_setup_required: true,
+            lock_screen_status: "unavailable",
+            #[cfg(target_os = "windows")]
+            lock_screen_setup_required: false,
             #[cfg(target_os = "windows")]
             lock_screen_update_available: false,
             #[cfg(target_os = "windows")]

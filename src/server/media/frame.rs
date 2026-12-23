@@ -56,10 +56,13 @@ impl Media<'_> {
             if self.state.backend.is_stopped() {
                 return Err(FrameError::Closed);
             }
+            let protected = self.state.backend.windows_protected_desktop();
             if !self.capture_paused {
-                self.pause(writer).await?;
+                self.pause(writer, protected).await?;
                 self.stop_rtc(writer).await?;
                 self.invalidate();
+            } else if protected != self.protected_desktop {
+                self.pause(writer, protected).await?;
             }
             return Err(FrameError::Discard);
         };

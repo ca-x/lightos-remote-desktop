@@ -111,6 +111,26 @@ pub(super) fn switch_input_source() -> bool {
     unsafe { lrd_switch_input_source() }
 }
 
+pub(super) struct CapsInputSource(std::ptr::NonNull<std::ffi::c_void>);
+
+impl CapsInputSource {
+    pub(super) fn begin() -> Option<Self> {
+        unsafe extern "C" {
+            fn lrd_begin_caps_input_source() -> *mut std::ffi::c_void;
+        }
+        std::ptr::NonNull::new(unsafe { lrd_begin_caps_input_source() }).map(Self)
+    }
+}
+
+impl Drop for CapsInputSource {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn lrd_end_caps_input_source(token: *mut std::ffi::c_void);
+        }
+        unsafe { lrd_end_caps_input_source(self.0.as_ptr()) };
+    }
+}
+
 pub(super) fn open_input(settings: &enigo::Settings) -> Result<enigo::Enigo> {
     Ok(match input_permission() {
         InputPermission::PostEvent => enigo::Enigo::new_with_post_event_permission(settings)?,

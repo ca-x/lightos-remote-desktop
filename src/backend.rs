@@ -136,6 +136,11 @@ pub trait DesktopBackend: Send + Sync {
     fn paused(&self) -> bool {
         false
     }
+    /// Distinguishes an inaccessible Windows protected desktop from a lock
+    /// screen or a temporary capture failure. This grants no access.
+    fn windows_protected_desktop(&self) -> bool {
+        false
+    }
     /// Identifies the current system lock screen, when it accepts remote input.
     fn lock_screen_epoch(&self) -> Option<u64> {
         None

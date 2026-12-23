@@ -173,7 +173,7 @@ func needsWindowsLockAuthorization(state map[string]any) bool {
 
 func needsWindowsLockSetup(permissions map[string]any) bool {
 	if permissions["lock_screen_authorized"] == true {
-		return permissions["lock_screen_update_available"] == true
+		return permissions["lock_screen_update_available"] == true || permissions["lock_screen_status"] == "stopped"
 	}
 	return permissions["lock_screen_authorized"] == false && permissions["lock_screen_setup_required"] != false
 }

@@ -19,7 +19,7 @@ if a.target.startswith('linux'):
     flags=subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','x11'],text=True).split()
     run(['cc','-O2','-Wall','-Wextra','-Wno-unused-parameter','-Wno-misleading-indentation','-I'+str(build),str(source/'linux.c'),str(source/'wayland.c'),*files,*flags,'-o',str(output)])
 elif a.target.startswith('darwin'):
-    run(['clang','-O2','-arch','arm64' if a.target.endswith('arm64') else 'x86_64','-mmacosx-version-min=13.0','-fobjc-arc',str(source/'macos.m'),'-framework','AppKit','-framework','ApplicationServices','-o',str(output)])
+    run(['clang','-O2','-arch','arm64' if a.target.endswith('arm64') else 'x86_64','-mmacosx-version-min=13.0','-fobjc-arc',str(source/'macos.m'),'-framework','AppKit','-framework','ApplicationServices','-framework','IOKit','-o',str(output)])
     run(['codesign','--force','--sign',a.identity,'--identifier','org.lightos.remote-desktop.input-capture','--options','runtime','--timestamp=none',str(output)])
 elif a.target=='win32-x64':
     if sys.platform=='win32':run(['cl','/nologo','/O2','/MT','/EHsc',str(source/'windows.cpp'),'/Fe:'+str(output),'/Fo:'+str(output.with_suffix('.obj')),'/link','user32.lib'])

@@ -24,9 +24,12 @@ export interface ControlState {
   standby?: boolean;
   toggleStandby?: () => void;
   authorizationPending?: boolean;
+  protectedDesktop?: boolean;
   requestSecurityOptions?: () => void;
   switchApp?: () => void;
   sendCommandSpace?: () => void;
+  sendInputSourceShortcut?: () => void;
+  inputSourceShortcut?: "windows" | "macos";
   switchAppShortcut?: string;
   waitingForFrame?: boolean;
   retainedFrame?: boolean;
