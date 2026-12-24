@@ -61,6 +61,7 @@ export function createClient(options: ClientOptions = {}) {
   let ready = false;
   let desktopPaused = false;
   let protectedDesktop = false;
+  let windowsInputRestricted = false;
   let windowsConsent = false;
   let strictDesktopEpoch = false;
   let desktopEpoch: number | null = null;
@@ -1187,7 +1188,7 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop, wanted: connection.wanted, waitingForFrame,
+    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
@@ -1276,6 +1277,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     desktopPaused = false;
     protectedDesktop = false;
+    windowsInputRestricted = false;
     windowsConsent = false;
     strictDesktopEpoch = false;
     desktopEpoch = null;
@@ -1647,6 +1649,7 @@ export function createClient(options: ClientOptions = {}) {
       const nextLockScreen = value.available ? lockEpoch(value.lock_screen_epoch) : null;
       const wasConsent = windowsConsent;
       windowsConsent = value.windows_consent === true && nextLockScreen !== null;
+      if (desktopPaused || nextLockScreen !== null) windowsInputRestricted = false;
       const lockChanged = lockScreenEpoch !== nextLockScreen;
       lockScreenEpoch = nextLockScreen;
       const nextDesktop = value.available ? lockEpoch(value.desktop_epoch) : null;
@@ -1727,6 +1730,11 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (rttSamples.length > 30) rttSamples.shift();
       pendingPing = null;
+      const restricted = !desktopPaused && lockScreenEpoch === null && value.windows_input_restricted === true;
+      if (windowsInputRestricted !== restricted) {
+        windowsInputRestricted = restricted;
+        updateControls();
+      }
     } else if (value.type === "frame_id" && Number.isSafeInteger(value.id) && value.id > 0) {
       pendingFrameId = value.id;
       if (typeof value.cursor_embedded === "boolean") frameCursorModes.set(value.id, value.cursor_embedded);

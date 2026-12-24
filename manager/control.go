@@ -52,7 +52,7 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		h.powerControl(w, r, id, record, strings.TrimPrefix(action, "power-"))
 		return
 	}
-	if (action == "uninstall" || action == "update" || action == "update-confirmed" || action == "permissions") && h.powerJobs[id] != nil {
+	if job := h.powerJobs[id]; job != nil && (action == "update" || action == "update-confirmed" || action == "permissions" || action == "uninstall" && job.action != "read") {
 		h.mu.Unlock()
 		writeFailure(w, 409, "power_busy")
 		return

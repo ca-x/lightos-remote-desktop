@@ -142,6 +142,34 @@ pub(super) async fn receive_commands(
                 } else {
                     None
                 };
+                #[cfg(windows)]
+                let command = if let Some(scope) = &clipboard
+                    && !matches!(
+                        command,
+                        InputCommand::Release | InputCommand::ReleaseSync { .. }
+                    ) {
+                    // Ordinary Windows control also needs a live controller
+                    // lease before it can recover by opening the standard shell.
+                    // Allow queued key/button releases to finish the gesture.
+                    let ttl = if matches!(
+                        command,
+                        InputCommand::Key { pressed: false, .. }
+                            | InputCommand::Button { pressed: false, .. }
+                    ) {
+                        Duration::from_secs(3)
+                    } else {
+                        Duration::from_millis(600)
+                    };
+                    InputCommand::Guarded {
+                        command: Box::new(command),
+                        guard: crate::backend::InputGuard::new(
+                            scope.stop.clone(),
+                            Instant::now() + ttl,
+                        ),
+                    }
+                } else {
+                    command
+                };
                 if !matches!(
                     timeout(Duration::from_millis(500), input.send(command)).await,
                     Ok(Ok(()))

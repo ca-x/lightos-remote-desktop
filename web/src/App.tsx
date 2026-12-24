@@ -123,6 +123,8 @@ function Workspace({opening}: AppProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState(0);
   const [controls, setControls] = useState(initialControls);
+  const [leaving, setLeaving] = useState(false);
+  const [showProtectedNotice, setShowProtectedNotice] = useState(false);
   const [ownership, setOwnership] = useState<"busy" | "replaced" | "unavailable" | null>(null);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [language, setLanguage] = useState<LanguagePreference>(() => readPreference(languageKey, languages, "system"));
@@ -153,8 +155,24 @@ function Workspace({opening}: AppProps) {
     const id = setTimeout(()=>setElapsed(showAfter), Math.max(0,showAfter-Date.now()));
     return ()=>clearTimeout(id);
   },[showAfter]);
-  const recovery = elapsed === showAfter ? controls.recovery : undefined;
-  const connecting = (controls.waitingForFrame ?? !controls.ready) && controls.wanted && !controls.retainedFrame
+  const recovery = !leaving && elapsed === showAfter ? controls.recovery : undefined;
+  const protectedScreen = !leaving && controls.wanted && controls.protectedDesktop === true;
+  useEffect(() => {
+    if (!protectedScreen) {
+      setShowProtectedNotice(false);
+      return;
+    }
+    // Windows can temporarily report a protected desktop on the way to the
+    // lock screen. Delay only the explanatory overlay, never pixel or input privacy.
+    const id = window.setTimeout(() => setShowProtectedNotice(true), 400);
+    return () => window.clearTimeout(id);
+  }, [protectedScreen]);
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) setLeaving(false); };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
+  const connecting = !leaving && (controls.waitingForFrame ?? !controls.ready) && controls.wanted && !controls.retainedFrame
     && !recovery && !controls.authorizationPending && !controls.protectedDesktop && !ownership;
   useEffect(()=>{
     if (connecting && loader.current) return animateConnection(loader.current);
@@ -379,7 +397,9 @@ function Workspace({opening}: AppProps) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const destination = event.currentTarget.href;
     event.preventDefault();
-    // Start the same shutdown as an explicit disconnect, even if navigation stalls.
+    // A deliberate exit is not a lost desktop, even if loading the home
+    // page takes time. Suppress recovery UI before releasing the connection.
+    setLeaving(true);
     lifecycle.current?.disconnect();
     window.location.assign(destination);
   };
@@ -398,7 +418,9 @@ function Workspace({opening}: AppProps) {
       }
     }}
     onKeyDownCapture={(event) => { event.currentTarget.dataset.input = "keyboard"; document.documentElement.dataset.input = "keyboard"; }}>
-    {securityNotice && <span className="security-notice" role="status">{securityNotice.text}</span>}
+    {!leaving && controls.ready && controls.windowsInputRestricted
+      ? <span className="security-notice" role="status">{t("windowsElevatedInputHint")}</span>
+      : !leaving && securityNotice && <span className="security-notice" role="status">{securityNotice.text}</span>}
     <div id="upload-stack" className="upload-stack" />
     <div id="upload-drop" className="upload-drop" hidden>{t("dropUpload")}</div>
     <input type="file" id="upload-files" multiple hidden /><input type="file" id="upload-directory" multiple hidden />
@@ -408,11 +430,11 @@ function Workspace({opening}: AppProps) {
     {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
       <canvas ref={loader} width={84} height={84} aria-hidden="true"/>
     </div>}
-    {(controls.wanted && controls.protectedDesktop) && <div className="desktop-recovery desktop-authorization" role="status" aria-live="polite">
+    {protectedScreen && showProtectedNotice && <div className="desktop-recovery desktop-authorization" role="status" aria-live="polite">
       <strong>{t("protectedDesktopPaused")}</strong><p>{t("protectedDesktopHint")}</p>
     </div>}
     {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} leave={leaveForHome} retry={recovery.retry}/>}
-    <div id="desktop-recovery" className="desktop-recovery" hidden={controls.ready || controls.wanted}>
+    <div id="desktop-recovery" className="desktop-recovery" hidden={leaving || controls.ready || controls.wanted}>
       <div role="status">
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
         {(ownership || status.message) && <p className="desktop-recovery-message">
@@ -430,7 +452,7 @@ function Workspace({opening}: AppProps) {
         {canUseVirtual && <button type="button" className="recovery-primary" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "virtual")}>{t("useVirtualDesktop")}</button>}
       </div>
     </div>
-    <div id="desktop-authorization" className="desktop-recovery desktop-authorization" role="status" aria-live="polite" hidden={!controls.authorizationPending || controls.ready || !controls.wanted}>
+    <div id="desktop-authorization" className="desktop-recovery desktop-authorization" role="status" aria-live="polite" hidden={leaving || !controls.authorizationPending || controls.ready || !controls.wanted}>
       <strong>{t("authorizationWaiting")}</strong><p>{t("authorizationWaitingHint")}</p>
     </div>
     <div className="mobile-chrome">

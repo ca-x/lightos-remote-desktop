@@ -4,6 +4,10 @@
 pub(super) mod consent_capture;
 #[path = "windows_cursor.rs"]
 mod windows_cursor;
+#[path = "windows_input_recovery.rs"]
+mod windows_input_recovery;
+pub(super) use windows_input_recovery::FocusTicket;
+pub use windows_input_recovery::recover_input_focus;
 #[path = "windows_service.rs"]
 mod windows_service;
 #[cfg(feature = "experimental-windows-consent")]
@@ -605,11 +609,12 @@ impl NativePlatform for WindowsPlatform {
                 },
             },
         };
-        ensure!(
-            unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1,
-            "Windows virtual-desktop pointer injection failed: {}",
-            std::io::Error::last_os_error()
-        );
+        if unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } != 1 {
+            return Err(anyhow::Error::new(enigo::InputError::Simulate(
+                "Windows virtual-desktop pointer injection failed",
+            ))
+            .context(std::io::Error::last_os_error()));
+        }
         Ok(())
     }
 
@@ -1396,6 +1401,226 @@ fn foreground_access() -> InputDesktopAccess {
     } else {
         InputDesktopAccess::Default
     }
+}
+
+/// Windows prevents ordinary remote input into higher-integrity programs
+/// even when their pixels are visible on the normal desktop. This probe is
+/// advisory only; it never requests elevation or changes the injection path.
+pub(super) fn foreground_input_restricted() -> bool {
+    use windows::Win32::{
+        Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, TOKEN_MANDATORY_LABEL,
+            TokenIntegrityLevel, TokenUIAccess,
+        },
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    fn integrity(process: HANDLE, check_ui_access: bool) -> Result<Option<u32>> {
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token)? };
+        let result = (|| -> Result<Option<u32>> {
+            let mut needed = 0;
+            if check_ui_access {
+                let mut ui_access = 0u32;
+                unsafe {
+                    GetTokenInformation(
+                        token,
+                        TokenUIAccess,
+                        Some((&raw mut ui_access).cast()),
+                        size_of::<u32>() as u32,
+                        &mut needed,
+                    )?
+                };
+                if ui_access != 0 {
+                    return Ok(None);
+                }
+            }
+            let _ =
+                unsafe { GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed) };
+            ensure!(
+                (size_of::<TOKEN_MANDATORY_LABEL>()..=65536).contains(&(needed as usize)),
+                "invalid Windows integrity label"
+            );
+            let mut storage = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+            unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenIntegrityLevel,
+                    Some(storage.as_mut_ptr().cast()),
+                    needed,
+                    &mut needed,
+                )?;
+                let sid = (*storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>())
+                    .Label
+                    .Sid;
+                let count = *GetSidSubAuthorityCount(sid);
+                Ok((count != 0).then(|| *GetSidSubAuthority(sid, u32::from(count - 1))))
+            }
+        })();
+        let _ = unsafe { CloseHandle(token) };
+        result
+    }
+    static HOST: OnceLock<Option<u32>> = OnceLock::new();
+    let Some(level) = *HOST.get_or_init(|| {
+        integrity(unsafe { GetCurrentProcess() }, true)
+            .ok()
+            .flatten()
+    }) else {
+        return false;
+    };
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0 {
+        return false;
+    }
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let foreground = integrity(process, false).ok().flatten();
+    let _ = unsafe { CloseHandle(process) };
+    foreground.is_some_and(|foreground| foreground > level)
+        && unsafe { GetForegroundWindow() } == hwnd
+}
+
+/// Resolve the system Explorer rather than an executable from PATH or a
+/// window with a merely Explorer-like caption.
+fn explorer_executable() -> Result<std::path::PathBuf> {
+    use std::{os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let mut path = [0u16; 260];
+    let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut path)) } as usize;
+    ensure!(
+        (1..path.len()).contains(&length),
+        "Windows directory unavailable"
+    );
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&path[..length])).join("explorer.exe"))
+}
+
+/// Ask Windows to activate an existing normal Explorer window. Windows may
+/// decline the request; no input is sent to the higher-integrity window.
+pub(super) fn focus_standard_desktop(active: impl Fn() -> bool) -> Result<Option<bool>> {
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM},
+            Security::{TOKEN_ELEVATION, TokenElevation},
+            System::Threading::{
+                OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+                SetForegroundWindow,
+            },
+        },
+        core::BOOL,
+    };
+    struct Search<'a> {
+        expected_image: &'a str,
+        candidate: HWND,
+        pid: u32,
+    }
+    unsafe extern "system" fn find_explorer(hwnd: HWND, context: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows invokes the callback synchronously with the
+        // Search allocated below; it is not retained after enumeration.
+        let search = unsafe { &mut *(context.0 as *mut Search<'_>) };
+        let mut class = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) };
+        if len <= 0
+            || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+            || unsafe { IsIconic(hwnd) }.as_bool()
+            || String::from_utf16_lossy(&class[..len as usize]) != "CabinetWClass"
+        {
+            return BOOL(1);
+        }
+        let mut pid = 0;
+        if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0 {
+            return BOOL(1);
+        }
+        let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            return BOOL(1);
+        };
+        let mut image = [0u16; 512];
+        let mut len = image.len() as u32;
+        let read = unsafe {
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(image.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        let mut token = HANDLE::default();
+        let ordinary = if read.is_ok()
+            && unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.is_ok()
+        {
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut written = 0;
+            let queried = unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenElevation,
+                    Some((&raw mut elevation).cast()),
+                    size_of::<TOKEN_ELEVATION>() as u32,
+                    &mut written,
+                )
+            };
+            let _ = unsafe { CloseHandle(token) };
+            queried.is_ok() && elevation.TokenIsElevated == 0
+        } else {
+            false
+        };
+        let _ = unsafe { CloseHandle(process) };
+        if ordinary
+            && String::from_utf16_lossy(&image[..len as usize])
+                .eq_ignore_ascii_case(search.expected_image)
+        {
+            search.candidate = hwnd;
+            search.pid = pid;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let executable = explorer_executable()?;
+    let mut search = Search {
+        expected_image: &executable.to_string_lossy(),
+        candidate: HWND::default(),
+        pid: 0,
+    };
+    // EnumWindows also returns failure when our callback stops at a match.
+    let _ = unsafe { EnumWindows(Some(find_explorer), LPARAM((&raw mut search) as isize)) };
+    if search.candidate.is_invalid() {
+        return Ok(None);
+    }
+    let mut current_pid = 0;
+    if !active()
+        || !foreground_input_restricted()
+        || unsafe { GetWindowThreadProcessId(search.candidate, Some(&mut current_pid)) } == 0
+        || current_pid != search.pid
+    {
+        return Ok(Some(false));
+    }
+    Ok(Some(
+        unsafe { SetForegroundWindow(search.candidate) }.as_bool(),
+    ))
+}
+
+/// Open one ordinary shell window if none was available for recovery.
+pub(super) fn open_standard_desktop(active: impl Fn() -> bool) -> Result<bool> {
+    let explorer = explorer_executable()?;
+    if !foreground_input_restricted() || !active() {
+        return Ok(false);
+    }
+    std::process::Command::new(explorer)
+        .arg("/n,/e,::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+        .spawn()
+        .context("open ordinary Windows desktop")?;
+    Ok(true)
 }
 
 impl InputDesktopAccess {

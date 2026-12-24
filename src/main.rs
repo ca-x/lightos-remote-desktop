@@ -44,6 +44,12 @@ enum Action {
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     ServiceRun,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsInputRecovery {
+        session: u32,
+        ticket: String,
+    },
     #[cfg(all(windows, feature = "experimental-windows-consent"))]
     #[command(hide = true)]
     WindowsConsent {
@@ -222,6 +228,10 @@ async fn main() -> Result<()> {
         Action::WindowsConsent { disable, managed } => {
             lightos_remote_desktop::platform::windows::configure_consent_host(disable, managed)
                 .await
+        }
+        #[cfg(windows)]
+        Action::WindowsInputRecovery { session, ticket } => {
+            lightos_remote_desktop::platform::windows::recover_input_focus(session, ticket)
         }
         #[cfg(all(windows, feature = "experimental-windows-consent"))]
         Action::WindowsConsentSettings => {

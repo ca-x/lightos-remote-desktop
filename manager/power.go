@@ -15,6 +15,7 @@ import (
 type powerJob struct {
 	action, nonce, verifier, controlService string
 	claimed                                 bool
+	cancel                                  context.CancelFunc
 	done                                    chan struct{}
 	response                                *bool
 }
@@ -40,6 +41,16 @@ func (h *hostRegistry) allowPermissionPrompt(id string) {
 	h.permissionPrompts[id] = time.Now().Add(18 * time.Second)
 }
 
+// Discard an opportunistic read before taking the package gate. Never cancel
+// a user-requested power change that may already be applying in the OS.
+// The registry lock is held by the caller.
+func (h *hostRegistry) cancelPowerRead(id string) {
+	if job := h.powerJobs[id]; job != nil && job.action == "read" {
+		delete(h.powerJobs, id)
+		job.cancel()
+	}
+}
+
 func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id string, record hostRecord, action string) {
 	// Takes ownership of the caller's registry lock.
 	verifier := powerVerifier(record)
@@ -60,13 +71,6 @@ func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id s
 		writeFailure(w, 500, "power_unavailable")
 		return
 	}
-	job := &powerJob{action: action, nonce: hex.EncodeToString(nonce[:]), verifier: verifier, controlService: record.registration.ControlService, done: make(chan struct{})}
-	if h.powerJobs == nil {
-		h.powerJobs = make(map[string]*powerJob)
-	}
-	h.powerJobs[id] = job
-	h.mu.Unlock()
-	defer func() { h.mu.Lock(); delete(h.powerJobs, id); h.mu.Unlock() }()
 	// The PC may already have a read-only permissions probe in flight, in
 	// which case it acknowledges a wake without starting another process.
 	timeout := 105 * time.Second
@@ -81,6 +85,19 @@ func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id s
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	job := &powerJob{action: action, nonce: hex.EncodeToString(nonce[:]), verifier: verifier, controlService: record.registration.ControlService, cancel: cancel, done: make(chan struct{})}
+	if h.powerJobs == nil {
+		h.powerJobs = make(map[string]*powerJob)
+	}
+	h.powerJobs[id] = job
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		if h.powerJobs[id] == job {
+			delete(h.powerJobs, id)
+		}
+		h.mu.Unlock()
+	}()
 	deliveryDeadline := time.Now().Add(10 * time.Second)
 	wakeAccepted := false
 	for {

@@ -329,6 +329,8 @@ struct Shared {
     lock_screen: AtomicBool,
     #[cfg(windows)]
     consent: AtomicU64,
+    #[cfg(windows)]
+    input_restricted: AtomicBool,
     frames: watch::Sender<Option<Arc<Frame>>>,
     cursors: watch::Sender<Option<Arc<crate::backend::CursorFrame>>>,
     output: Mutex<DisplayOutput>,
@@ -443,6 +445,8 @@ impl NativeBackend {
             lock_screen: AtomicBool::new(false),
             #[cfg(windows)]
             consent: AtomicU64::new(0),
+            #[cfg(windows)]
+            input_restricted: AtomicBool::new(false),
             frames,
             cursors,
             output: Mutex::new(output),
@@ -679,6 +683,12 @@ impl DesktopBackend for NativeBackend {
             self.shared.displayed_surface(),
             Some(NativeSurface::WindowsConsent(_))
         )
+    }
+    #[cfg(windows)]
+    fn windows_input_restricted(&self) -> bool {
+        !self.is_stopped()
+            && self.shared.displayed_surface() == Some(NativeSurface::Desktop)
+            && self.shared.input_restricted.load(Ordering::Acquire)
     }
     fn capture_healthy(&self, max_age: Duration) -> bool {
         // Only a health probe may use display liveness. Admission and lock
@@ -1426,6 +1436,161 @@ impl std::task::Wake for InputWake {
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsInputRecovery {
+    next_attempt: Option<Instant>,
+    settling: Option<Instant>,
+    launched_explorer: bool,
+    tried_focus_task: bool,
+    focus_task: Option<super::windows::FocusTicket>,
+    retry_focus: Option<(tokio_util::sync::CancellationToken, Instant, Instant)>,
+    suspended: bool,
+    ignored_keys: BTreeSet<u32>,
+    ignored_buttons: BTreeSet<u32>,
+}
+
+#[cfg(windows)]
+impl WindowsInputRecovery {
+    fn track(&mut self, command: &InputCommand, discard: bool) -> bool {
+        let (ignored, code, pressed) = match *command {
+            InputCommand::Key { code, pressed } => (&mut self.ignored_keys, code, pressed),
+            InputCommand::Button { button, pressed } => {
+                (&mut self.ignored_buttons, button, pressed)
+            }
+            _ => return discard,
+        };
+        if pressed {
+            if discard {
+                ignored.insert(code);
+            }
+            discard || ignored.contains(&code)
+        } else {
+            ignored.remove(&code) || discard
+        }
+    }
+
+    fn poll_focus(&mut self, active: impl Fn() -> bool) {
+        if self.focus_task.as_ref().is_some_and(|task| {
+            !task.poll(|| active() && super::windows::foreground_input_restricted())
+        }) {
+            self.focus_task = None;
+        }
+        let Some((controller, next, expires)) = self.retry_focus.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if controller.is_cancelled() || now >= *expires {
+            self.retry_focus = None;
+            return;
+        }
+        if now < *next {
+            return;
+        }
+        if !super::windows::foreground_input_restricted() {
+            self.retry_focus = None;
+            return;
+        }
+        *next = now + Duration::from_millis(250);
+        if super::windows::focus_standard_desktop(|| !controller.is_cancelled() && active())
+            .is_ok_and(|result| result == Some(true))
+        {
+            self.retry_focus = None;
+        }
+    }
+
+    fn intercept(
+        &mut self,
+        command: &InputCommand,
+        guard: &crate::backend::InputGuard,
+        shared: &Shared,
+        held: &mut Held,
+        enigo: &mut Enigo,
+        active: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let now = Instant::now();
+        let moving = matches!(command, InputCommand::Move { .. });
+        if self.settling.is_some_and(|until| now < until) {
+            return Ok(self.track(command, true));
+        }
+        if moving {
+            if shared.input_restricted.load(Ordering::Acquire) {
+                return Ok(true);
+            }
+            if !self.suspended {
+                return Ok(false);
+            }
+        }
+        if !active() {
+            return Ok(true);
+        }
+        if !super::windows::foreground_input_restricted() {
+            self.settling = None;
+            self.next_attempt = None;
+            self.launched_explorer = false;
+            self.tried_focus_task = false;
+            self.focus_task = None;
+            self.retry_focus = None;
+            if std::mem::take(&mut self.suspended) {
+                // Release inputs previously delivered to Windows, not any of
+                // the gestures suppressed during the focus change.
+                held.release(enigo)?;
+                shared.input_restricted.store(false, Ordering::Release);
+            }
+            return Ok(self.track(command, false));
+        }
+        if moving {
+            return Ok(true);
+        }
+        self.suspended = true;
+        shared.input_restricted.store(true, Ordering::Release);
+        let tries_to_interact = !matches!(
+            command,
+            InputCommand::Key { pressed: false, .. } | InputCommand::Button { pressed: false, .. }
+        ) || !held.keys.is_empty()
+            || !held.buttons.is_empty();
+        if tries_to_interact && self.next_attempt.is_none_or(|after| now >= after) {
+            self.next_attempt = Some(now + Duration::from_secs(2));
+            // An Explorer process starting doesn't mean it received focus.
+            // Prefer activating an existing ordinary window and keep the same
+            // controller lease while waiting briefly for Windows to respond.
+            let result = (|| -> Result<bool> {
+                let existing = super::windows::focus_standard_desktop(&active)?;
+                if existing == Some(true) {
+                    return Ok(true);
+                }
+                if existing.is_none() && !self.launched_explorer {
+                    self.launched_explorer = super::windows::open_standard_desktop(&active)?;
+                }
+                if !self.tried_focus_task && active() {
+                    self.tried_focus_task = true;
+                    self.focus_task =
+                        Some(super::windows::FocusTicket::start(&guard.cancellation)?);
+                }
+                Ok(self.launched_explorer || self.focus_task.is_some())
+            })();
+            match result {
+                Ok(transition) => {
+                    if transition {
+                        self.settling = Some(Instant::now() + Duration::from_millis(750));
+                    }
+                    self.retry_focus = Some((
+                        guard.cancellation.clone(),
+                        now + Duration::from_millis(250),
+                        now + Duration::from_millis(1500),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Windows input recovery could not activate Explorer")
+                }
+            }
+        }
+        // Never deliver the action intended for the administrator window to
+        // whatever Windows puts in the foreground after recovery.
+        Ok(self.track(command, true))
+    }
+}
+
 fn run_input(
     platform: &dyn NativePlatform,
     key: &str,
@@ -1442,10 +1607,24 @@ fn run_input(
     let wake = std::task::Waker::from(Arc::new(InputWake(std::thread::current())));
     let mut context = std::task::Context::from_waker(&wake);
     let mut input_epoch = None;
+    #[cfg(windows)]
+    let (mut next_integrity_check, mut recovery) =
+        (Instant::now(), WindowsInputRecovery::default());
     let result = (|| -> Result<()> {
         while keep_running(shared, cancelled) {
             let access = platform.capture_access(key)?;
             let surface = access.surface();
+            #[cfg(windows)]
+            if surface != Some(NativeSurface::Desktop) || super::windows::consent_host_enabled() {
+                shared.input_restricted.store(false, Ordering::Release);
+                next_integrity_check = Instant::now();
+            } else if Instant::now() >= next_integrity_check {
+                shared.input_restricted.store(
+                    super::windows::foreground_input_restricted(),
+                    Ordering::Release,
+                );
+                next_integrity_check = Instant::now() + Duration::from_millis(250);
+            }
             if surface != shared.displayed_surface() {
                 shared.pause_capture(access.is_protected());
             }
@@ -1453,6 +1632,10 @@ fn run_input(
             let active = surface.is_some() && surface == shared.displayed_surface();
             if !active || input_epoch != Some(epoch) {
                 held.release(&mut enigo)?;
+                #[cfg(windows)]
+                {
+                    recovery = WindowsInputRecovery::default();
+                }
                 // Drop input from the previous surface before accepting keys again.
                 while let Ok(command) = input.try_recv() {
                     discard_input(command);
@@ -1470,6 +1653,18 @@ fn run_input(
             }
             input_epoch = active.then_some(epoch);
             let final_release = shared.final_release.get();
+            #[cfg(windows)]
+            if active && final_release.is_none() && surface == Some(NativeSurface::Desktop) {
+                recovery.poll_focus(|| {
+                    keep_running(shared, cancelled)
+                        && shared.final_release.get().is_none()
+                        && shared.epoch.load(Ordering::Acquire) == epoch
+                        && shared.displayed_surface() == surface
+                        && platform
+                            .session_surface(key)
+                            .is_ok_and(|current| current == surface)
+                });
+            }
             if !active && final_release.is_none() {
                 std::thread::park_timeout(Duration::from_millis(10));
                 continue;
@@ -1513,6 +1708,11 @@ fn run_input(
             }
             if matches!(command, InputCommand::Release) {
                 held.release(&mut enigo)?;
+                #[cfg(windows)]
+                {
+                    recovery.ignored_keys.clear();
+                    recovery.ignored_buttons.clear();
+                }
                 if locked {
                     let _ = platform.lock_screen_input(&InputCommand::Release);
                 }
@@ -1556,6 +1756,14 @@ fn run_input(
                         .session_surface(key)
                         .is_ok_and(|current| current == surface)
             };
+            #[cfg(windows)]
+            if surface == Some(NativeSurface::Desktop)
+                && !super::windows::consent_host_enabled()
+                && let Some(guard) = &guard
+                && recovery.intercept(&command, guard, shared, &mut held, &mut enigo, active)?
+            {
+                continue;
+            }
             // Held::apply revalidates the OS surface immediately before
             // desktop injection. Lock-screen paths can bypass Held::apply,
             // so keep the extra surface check for those commands.
@@ -1635,6 +1843,23 @@ fn run_input(
                 held.apply(platform, &mut enigo, &command, &output, active)
             };
             let still_active = active();
+            #[cfg(windows)]
+            if result.as_ref().is_err_and(|error| {
+                matches!(
+                    error.downcast_ref::<enigo::InputError>(),
+                    Some(enigo::InputError::Simulate(_))
+                )
+            }) && surface == Some(NativeSurface::Desktop)
+                && still_active
+                && held.keys.is_empty()
+                && held.buttons.is_empty()
+                && super::windows::foreground_input_restricted()
+            {
+                // No keys or buttons were left held. Keep showing the desktop;
+                // this one input was refused by Windows and is never replayed.
+                shared.input_restricted.store(true, Ordering::Release);
+                continue;
+            }
             result?;
             if !still_active {
                 let access = platform.capture_access(key)?;
@@ -2046,6 +2271,8 @@ mod tests {
             lock_screen: AtomicBool::new(false),
             #[cfg(windows)]
             consent: AtomicU64::new(0),
+            #[cfg(windows)]
+            input_restricted: AtomicBool::new(false),
             frames,
             cursors: watch::channel(None).0,
             output: Mutex::new(output),

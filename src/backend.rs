@@ -144,6 +144,9 @@ pub trait DesktopBackend: Send + Sync {
     fn windows_consent(&self) -> bool {
         false
     }
+    fn windows_input_restricted(&self) -> bool {
+        false
+    }
     /// Identifies the current system lock screen, when it accepts remote input.
     fn lock_screen_epoch(&self) -> Option<u64> {
         None

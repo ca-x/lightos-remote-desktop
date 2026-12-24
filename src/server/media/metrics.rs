@@ -124,27 +124,29 @@ impl Media<'_> {
         metrics.previous_capture = capture;
         let interval = std::mem::take(&mut metrics.interval);
         let fps = |count: u64| count as f64 / elapsed;
-        text(json!({"type":"pong","id":id,"video_metrics":{
-            "scene":self.detail.activity.scene.label(),
-            "fps_limit":flow.strategy().fps_limit(flow.viewer_hz().min(max_fps)),
-            "sample_ms":elapsed*1000.,
-            "capture_fps":(elapsed>=0.25&&capture>0).then(||captured as f64/elapsed),
-            "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),
-            "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
-            "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),
-            "source_size":metrics.source_size,"encoded_size":metrics.encoded_size,
-            "encoder_edge_limit":self.encode_load.limit(),
-            "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
-            "skipped_frames":interval.skipped,"keyframes":interval.keyframes,
-            "hardware":(pipe.socket_h264||live)&&pipe.selected.is_some_and(|b|b.is_hardware()),
-            "budget":budget,"link_estimate":estimate,
-            "ack":flow.ack_summary(),"encode":metrics.encode.summary(),"send":metrics.send.summary(),
-            "capture_age":metrics.age.summary(),"capture_encode":metrics.capture_encode.summary(),
-            "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
-            "transport":if live {"webrtc"}else if socket_video{"websocket"}else{"pending"},
-            "encoder_pipeline":if metrics.native{"native"}else{"compatibility"},
-            "qos":flow.qos_summary(),"encoder_backend":pipe.selected.map(EncoderBackend::id).unwrap_or("turbojpeg"),
-            "fallback_reason":pipe.fallback_reason,"encoder_rate":pipe.applied_rate,"jpeg_quality":pipe.applied_jpeg_quality
-        }}))
+        text(
+            json!({"type":"pong","id":id,"windows_input_restricted": self.state.backend.windows_input_restricted(),"video_metrics":{
+                "scene":self.detail.activity.scene.label(),
+                "fps_limit":flow.strategy().fps_limit(flow.viewer_hz().min(max_fps)),
+                "sample_ms":elapsed*1000.,
+                "capture_fps":(elapsed>=0.25&&capture>0).then(||captured as f64/elapsed),
+                "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),
+                "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
+                "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),
+                "source_size":metrics.source_size,"encoded_size":metrics.encoded_size,
+                "encoder_edge_limit":self.encode_load.limit(),
+                "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
+                "skipped_frames":interval.skipped,"keyframes":interval.keyframes,
+                "hardware":(pipe.socket_h264||live)&&pipe.selected.is_some_and(|b|b.is_hardware()),
+                "budget":budget,"link_estimate":estimate,
+                "ack":flow.ack_summary(),"encode":metrics.encode.summary(),"send":metrics.send.summary(),
+                "capture_age":metrics.age.summary(),"capture_encode":metrics.capture_encode.summary(),
+                "in_flight":flow.in_flight(),"window":flow.window(),"strategy":flow.strategy(),
+                "transport":if live {"webrtc"}else if socket_video{"websocket"}else{"pending"},
+                "encoder_pipeline":if metrics.native{"native"}else{"compatibility"},
+                "qos":flow.qos_summary(),"encoder_backend":pipe.selected.map(EncoderBackend::id).unwrap_or("turbojpeg"),
+                "fallback_reason":pipe.fallback_reason,"encoder_rate":pipe.applied_rate,"jpeg_quality":pipe.applied_jpeg_quality
+            }}),
+        )
     }
 }

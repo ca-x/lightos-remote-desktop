@@ -43,9 +43,15 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		writeFailure(w, 409, "desktop_control_busy")
 		return
 	}
+	removing := action == "uninstall"
 	updated := record
 	updated.packageCommand = true
 	h.hosts[id] = updated
+	if removing {
+		// Opening the menu speculatively reads power status. Do not make
+		// uninstall compete with that read or wait for its browser abort.
+		h.cancelPowerRead(id)
+	}
 	h.consent[id].closeStreams()
 	h.mu.Unlock()
 	defer func() {
@@ -58,7 +64,6 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 			h.observeWindowsLock(id, current)
 		}
 	}()
-	removing := action == "uninstall"
 	if removing {
 		reply, failure := forwardHostControl(r.Context(), record, "stop")
 		state, _ := reply["state"].(map[string]any)
