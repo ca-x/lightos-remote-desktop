@@ -85,6 +85,27 @@ pub async fn dispatch() -> Result<bool> {
         return Ok(true);
     }
     let work: Work = response.error_for_status()?.json().await?;
+    #[cfg(windows)]
+    if matches!(
+        work.action.as_str(),
+        "windows-lock-configure" | "windows-lock-recover"
+    ) {
+        ensure!(
+            work.nonce.len() == 64 && work.nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Windows desktop setup request"
+        );
+        let configure = work.action == "windows-lock-configure";
+        let result = tokio::task::spawn_blocking(move || {
+            crate::platform::windows::managed_lock_access(configure)
+        })
+        .await?;
+        post("windows-lock-result")
+            .json(&json!({"nonce":work.nonce,"result":result}))
+            .send()
+            .await?
+            .error_for_status()?;
+        return Ok(false);
+    }
     use crate::power::Operation;
     let op = match work.action.as_str() {
         "permissions" => return Ok(true),

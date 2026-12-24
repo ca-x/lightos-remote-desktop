@@ -60,6 +60,12 @@ configuration file.
 验证并删除本程序的原生服务。安装器从现有
 `LIGHTOS_REMOTE_DESKTOP_*` 环境变量生成私密配置，服务进程命令行只携带配置路径。
 
+### Windows 管理员确认（仅隔离环境实验）
+
+Windows 设备卡片只从“安装远程桌面”或常规版本更新进入安装流程。运行时就绪后自动准备锁屏访问；只有 Windows 要求管理员批准时，才在被控电脑上显示原生系统确认。已经批准的访问用 Windows 服务恢复机制和受限的启动权限恢复，不创建新的批准或修改 Windows 策略。关闭最后一个远程窗口仍结束画面和输入，但不会中断正在等待 Windows 确认的安装操作。
+
+`experimental-windows-consent` 默认不打包。隔离验证可用 `REMOTE_DESKTOP_RUNTIME_BUILD_OPTIONS=--experimental-windows-consent` 构建 LPK。Windows 管理员在被控机的开始菜单打开「懒猫远程 - Windows 管理员确认」并单独确认；无需安装第二项服务，也不会更改锁屏授权或系统提权策略。开启后，同一服务在绑定的控制台会话中运行受限被控端，通过独立授权和已验证的 HTTPS 连接到获准的微服。不向普通 PC 客户端交付该授权，不开本地 TCP 端口。当前浏览器连接持有控制权时才能看或操作 Windows 提示，不提供剪贴板、文件上传或设备预览。失去受保护通道时，普通远程桌面仍可连接，并维持等待本机处理 UAC 的行为。实验功能未完成真机验收前不用于发行。
+
 ## macOS
 
 Use the executable inside the supplied application bundle. Foreground and

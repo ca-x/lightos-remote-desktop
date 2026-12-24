@@ -10,6 +10,13 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// NewStream adapts a binary-message WebSocket to an ordered byte stream.
+// The caller owns authentication and bounds on handshake and lifetime.
+func NewStream(ws *websocket.Conn) net.Conn {
+	ws.SetReadLimit(64 << 10)
+	return &streamConn{ws: ws}
+}
+
 type streamConn struct {
 	ws     *websocket.Conn
 	reader io.Reader

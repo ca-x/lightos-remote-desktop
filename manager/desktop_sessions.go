@@ -89,7 +89,7 @@ func (h *hostRegistry) stopWhenIdle(id string, sessions *desktopSessions, delay 
 		if current.sessions != sessions || sessions.generation != generation {
 			return
 		}
-		if current.packageCommand || current.switchingRuntime() {
+		if current.packageCommand || current.switchingRuntime() || h.windowsLockPending(id, current) {
 			h.stopWhenIdle(id, sessions, 5*time.Second)
 			return
 		}

@@ -125,10 +125,22 @@ impl HostPlatform for NativeHost {
         self.platform.session_key()
     }
     fn primary_displays(&self) -> Option<PrimaryDisplays> {
-        Some(viewport::status())
+        let status = viewport::status();
+        #[cfg(windows)]
+        let status = if super::windows::consent_host_enabled() {
+            PrimaryDisplays {
+                virtual_supported: false,
+                unavailable_reason: "The service-backed host controls the Windows console only",
+                ..status
+            }
+        } else {
+            status
+        };
+        Some(status)
     }
     fn supports_virtual(&self, _: &Config) -> bool {
-        viewport::status().virtual_supported
+        self.primary_displays()
+            .is_some_and(|status| status.virtual_supported)
     }
     fn virtual_unavailable_reason(&self, _: &Config) -> String {
         viewport::status().unavailable_reason.to_owned()
@@ -158,8 +170,21 @@ impl HostPlatform for NativeHost {
             !cancelled.load(Ordering::Acquire),
             "desktop startup cancelled"
         );
-        self.platform.permissions()?.require_granted()?;
+        // A deferred transport may listen on the same live Windows session
+        // while UAC owns the input desktop. Viewer admission still checks the
+        // actual surface and never opens capture or input in this state.
         let key = self.platform.session_key()?;
+        #[cfg(windows)]
+        let verify = !super::windows::consent_host_enabled()
+            && !matches!(
+                self.platform.capture_access(&key),
+                Ok(NativeAccess::Protected)
+            );
+        #[cfg(not(windows))]
+        let verify = true;
+        if verify {
+            self.platform.permissions()?.require_granted()?;
+        }
         Ok(HostSession {
             backend: Arc::new(crate::backend::DeferredBackend::for_kind(
                 self.platform.kind(),
@@ -302,6 +327,8 @@ struct Shared {
     protected_desktop: AtomicBool,
     epoch: AtomicU64,
     lock_screen: AtomicBool,
+    #[cfg(windows)]
+    consent: AtomicU64,
     frames: watch::Sender<Option<Arc<Frame>>>,
     cursors: watch::Sender<Option<Arc<crate::backend::CursorFrame>>>,
     output: Mutex<DisplayOutput>,
@@ -343,6 +370,15 @@ impl Shared {
         }
         self.lock_screen
             .store(surface == NativeSurface::LockScreen, Ordering::Release);
+        #[cfg(windows)]
+        self.consent.store(
+            if let NativeSurface::WindowsConsent(id) = surface {
+                id
+            } else {
+                0
+            },
+            Ordering::Release,
+        );
         self.protected_desktop.store(false, Ordering::Release);
         self.paused.store(false, Ordering::Release);
         self.frames.send_if_modified(|latest| {
@@ -366,6 +402,10 @@ impl Shared {
     fn displayed_surface(&self) -> Option<NativeSurface> {
         if self.paused.load(Ordering::Acquire) {
             return None;
+        }
+        #[cfg(windows)]
+        if let id @ 1.. = self.consent.load(Ordering::Acquire) {
+            return Some(NativeSurface::WindowsConsent(id));
         }
         Some(if self.lock_screen.load(Ordering::Acquire) {
             NativeSurface::LockScreen
@@ -401,6 +441,8 @@ impl NativeBackend {
             protected_desktop: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             lock_screen: AtomicBool::new(false),
+            #[cfg(windows)]
+            consent: AtomicU64::new(0),
             frames,
             cursors,
             output: Mutex::new(output),
@@ -493,6 +535,8 @@ impl NativeBackend {
                 );
                 if let Err(error) = result {
                     let _ = capture_ready.try_send(Err(anyhow::anyhow!("{error:#}")));
+                    #[cfg(windows)]
+                    super::windows::consent_host_warning("Windows capture worker stopped", &error);
                     tracing::warn!(%error, "native capture stopped");
                 }
                 capture_state.stop();
@@ -514,6 +558,8 @@ impl NativeBackend {
                     .store(result.is_ok(), Ordering::Release);
                 if let Err(error) = result {
                     let _ = ready.try_send(Err(anyhow::anyhow!("{error:#}")));
+                    #[cfg(windows)]
+                    super::windows::consent_host_warning("Windows input worker stopped", &error);
                     tracing::warn!(%error, "native input stopped");
                 }
                 shared.stop();
@@ -528,6 +574,11 @@ impl NativeBackend {
         Ok(backend)
     }
     fn clipboard_ready(&self) -> Result<()> {
+        #[cfg(windows)]
+        ensure!(
+            !super::windows::consent_host_enabled(),
+            "clipboard is unavailable on the service-backed host"
+        );
         ensure!(
             !self.is_stopped() && !self.paused() && self.platform.session_active()?,
             "desktop locked or unavailable"
@@ -622,6 +673,13 @@ impl DesktopBackend for NativeBackend {
     fn windows_protected_desktop(&self) -> bool {
         self.paused() && self.shared.protected_desktop.load(Ordering::Acquire)
     }
+    #[cfg(windows)]
+    fn windows_consent(&self) -> bool {
+        matches!(
+            self.shared.displayed_surface(),
+            Some(NativeSurface::WindowsConsent(_))
+        )
+    }
     fn capture_healthy(&self, max_age: Duration) -> bool {
         // Only a health probe may use display liveness. Admission and lock
         // input must continue to require actual pixels of the current epoch.
@@ -638,7 +696,10 @@ impl DesktopBackend for NativeBackend {
     }
     fn lock_screen_epoch(&self) -> Option<u64> {
         let epoch = self.privacy_epoch();
-        (self.shared.displayed_surface() == Some(NativeSurface::LockScreen)
+        (self
+            .shared
+            .displayed_surface()
+            .is_some_and(NativeSurface::sensitive)
             && self.privacy_epoch() == epoch)
             .then_some(epoch)
     }
@@ -893,6 +954,11 @@ fn probe_native(
                 let surface = platform
                     .session_surface(&key)?
                     .context("desktop locked or unavailable")?;
+                #[cfg(windows)]
+                ensure!(
+                    !matches!(surface, NativeSurface::WindowsConsent(_)),
+                    "Windows has an administrator prompt open"
+                );
                 let output = platform
                     .displays()?
                     .into_iter()
@@ -1123,7 +1189,7 @@ fn run_capture(
             std::thread::park_timeout(Duration::from_millis(100));
             continue;
         }
-        let may_retry = surface == NativeSurface::LockScreen
+        let may_retry = surface.sensitive()
             || pending.is_some()
             || surface_started.elapsed() < Duration::from_secs(4);
         if last_check.is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(500)) {
@@ -1326,7 +1392,7 @@ fn run_capture(
                 }
                 pending.take();
             }
-            if surface == NativeSurface::LockScreen
+            if surface.sensitive()
                 && shared
                     .frames
                     .borrow()
@@ -1391,6 +1457,16 @@ fn run_input(
                 while let Ok(command) = input.try_recv() {
                     discard_input(command);
                 }
+                #[cfg(windows)]
+                if active
+                    && surface != Some(NativeSurface::LockScreen)
+                    && super::windows::consent_host_enabled()
+                    && super::windows::consent_capture::attach_input_desktop().is_err()
+                {
+                    input_epoch = None;
+                    std::thread::park_timeout(Duration::from_millis(25));
+                    continue;
+                }
             }
             input_epoch = active.then_some(epoch);
             let final_release = shared.final_release.get();
@@ -1445,6 +1521,14 @@ fn run_input(
             let Some((command, guard)) = command.into_active() else {
                 continue;
             };
+            #[cfg(windows)]
+            if super::windows::consent_host_enabled()
+                && !guard
+                    .as_ref()
+                    .is_some_and(|g| g.desktop_epoch == Some(epoch))
+            {
+                continue;
+            }
             if let Err(error) = validate_command(&command) {
                 tracing::debug!(%error, "unsupported native input ignored");
                 continue;
@@ -1462,7 +1546,7 @@ fn run_input(
                     && guard.as_ref().is_none_or(|g| {
                         g.active()
                             && g.lock_screen_epoch.is_none_or(|lock_epoch| {
-                                lock_epoch == epoch && surface == Some(NativeSurface::LockScreen)
+                                lock_epoch == epoch && surface.is_some_and(NativeSurface::sensitive)
                             })
                     })
             };
@@ -1475,6 +1559,45 @@ fn run_input(
             // Held::apply revalidates the OS surface immediately before
             // desktop injection. Lock-screen paths can bypass Held::apply,
             // so keep the extra surface check for those commands.
+            #[cfg(windows)]
+            if let Some(NativeSurface::WindowsConsent(id)) = surface {
+                use super::windows::consent_capture;
+                let still_consent = || authorized() && consent_capture::accepts_input(id, &command);
+                if guard
+                    .as_ref()
+                    .is_some_and(|g| g.lock_screen_epoch == Some(epoch))
+                    && still_consent()
+                {
+                    let result = match &command {
+                        InputCommand::Move { x, y } => {
+                            consent_capture::move_pointer(&output, *x, *y)
+                        }
+                        InputCommand::Text { text } => {
+                            held.release(&mut enigo)?;
+                            text.chars()
+                                .take_while(|_| still_consent())
+                                .try_for_each(|ch| {
+                                    enigo
+                                        .text(ch.encode_utf8(&mut [0; 4]))
+                                        .map_err(anyhow::Error::from)
+                                })
+                        }
+                        _ => held.apply(platform, &mut enigo, &command, &output, still_consent),
+                    };
+                    if let Err(error) = result {
+                        // Do not replay a failed event, and do not tear down a
+                        // live prompt just because Windows refused one input.
+                        if still_consent() {
+                            super::windows::consent_host_warning(
+                                "Windows consent input rejected",
+                                &error,
+                            );
+                        }
+                        held.release(&mut enigo)?;
+                    }
+                }
+                continue;
+            }
             let result = if !authorized()
                 || (locked
                     && (!active()
@@ -1921,6 +2044,8 @@ mod tests {
             protected_desktop: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             lock_screen: AtomicBool::new(false),
+            #[cfg(windows)]
+            consent: AtomicU64::new(0),
             frames,
             cursors: watch::channel(None).0,
             output: Mutex::new(output),

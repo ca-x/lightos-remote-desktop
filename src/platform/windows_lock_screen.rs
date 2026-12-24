@@ -1,4 +1,10 @@
 //! Administrator-approved access to the current user's Windows lock screen.
+#[path = "windows_lock_recovery.rs"]
+mod recovery;
+
+pub(in crate::platform) use recovery::recover;
+pub(super) use recovery::verified_service_config;
+
 use super::*;
 use crate::backend::{Frame, InputCommand};
 use crate::platform::native::Held;
@@ -46,7 +52,7 @@ use windows_capture::{
     monitor::Monitor,
 };
 
-const NAME: &str = "LightOSRemoteDesktopLockScreen";
+pub(super) const NAME: &str = "LightOSRemoteDesktopLockScreen";
 const SERVICE_COMMAND: &str = "lock-screen-service";
 const MAX_INPUT: usize = 96 * 1024;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -139,7 +145,7 @@ fn security_options_for_owner() -> Result<()> {
     Ok(())
 }
 
-fn executable_dir() -> Result<PathBuf> {
+pub(super) fn executable_dir() -> Result<PathBuf> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("LightOS Remote Desktop Lock Screen"))
 }
 
@@ -164,7 +170,7 @@ fn existing_service_owner(binaries: &Path, sid: &str) -> Result<bool> {
     installed_owner(&legacy, sid)
 }
 
-fn session_account_sid(session: u32) -> Result<String> {
+pub(super) fn session_account_sid(session: u32) -> Result<String> {
     use windows::Win32::{
         Security::{LookupAccountNameW, SID_NAME_USE},
         System::RemoteDesktop::{
@@ -294,15 +300,19 @@ pub(in crate::platform) fn state() -> LockState {
     {
         return status;
     }
+    let status = probe_state();
+    *cached = Some((Instant::now(), status));
+    status
+}
+
+pub(in crate::platform) fn probe_state() -> LockState {
     let approved =
         executable_dir().and_then(|dir| existing_service_owner(&dir, &current_user_sid()?));
-    let status = match approved {
+    match approved {
         Ok(false) => LockState::NotApproved,
         Err(_) => LockState::Unknown,
         Ok(true) => service_state().unwrap_or(LockState::Unavailable),
-    };
-    *cached = Some((Instant::now(), status));
-    status
+    }
 }
 
 fn service_state() -> Result<LockState> {
@@ -336,6 +346,12 @@ fn service_state() -> Result<LockState> {
 }
 
 pub(in crate::platform) fn authorized() -> bool {
+    if consent_mode::enabled() {
+        // The same SCM service launched this pinned SYSTEM host. Its
+        // separately authorized lock worker still checks session and logon.
+        return consent_mode::current_console()
+            && service_state().is_ok_and(|s| s == LockState::Running);
+    }
     state() == LockState::Running
 }
 
@@ -343,7 +359,10 @@ pub(in crate::platform) fn authorized() -> bool {
 // Lock authorization must not depend on it. Keep it stable across
 // desktop-only updates and invalidate it if the helper binary changes.
 const RECEIPT: &str = "lock-screen.protocol";
-const INSTALL_PROTOCOL: u8 = 4;
+#[cfg(not(feature = "experimental-windows-consent"))]
+const INSTALL_PROTOCOL: u8 = 7;
+#[cfg(feature = "experimental-windows-consent")]
+const INSTALL_PROTOCOL: u8 = 10;
 
 fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
@@ -375,11 +394,19 @@ fn installed_protocol(dir: &Path, sid: &str) -> Result<Option<u8>> {
     Ok((installed == receipt(dir, sid, protocol)?).then_some(protocol))
 }
 
+#[cfg(feature = "experimental-windows-consent")]
+pub(in crate::platform) fn supports_consent_settings() -> bool {
+    matches!(
+        executable_dir().and_then(|dir| installed_protocol(&dir, &current_user_sid()?)),
+        Ok(Some(8..=INSTALL_PROTOCOL))
+    )
+}
+
 fn installed_protocol_is_compatible_with_sas() -> bool {
     // Recovery support was added in v4; the old v3 SAS helper still works.
     matches!(
         executable_dir().and_then(|dir| installed_protocol(&dir, &current_user_sid()?)),
-        Ok(Some(3 | INSTALL_PROTOCOL))
+        Ok(Some(3..=INSTALL_PROTOCOL))
     )
 }
 
@@ -447,40 +474,17 @@ pub(in crate::platform) fn setup_session_available() -> bool {
         .is_ok()
 }
 
-pub(in crate::platform) fn request_setup() -> Result<&'static str> {
+fn legacy_setup_result(session: u32, logon: i64, owner: &str) -> Option<&'static str> {
     use windows::Win32::System::RemoteDesktop::WTSSendMessageW;
     use windows::Win32::UI::WindowsAndMessaging::{
         IDNO, IDTIMEOUT, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST,
         MB_YESNO, MESSAGEBOX_RESULT, MessageBoxW,
     };
-    let state = state();
-    let updating = state == LockState::Running && update_available();
-    let repairing = state == LockState::Stopped;
-    if !(updating || repairing || state == LockState::NotApproved) {
-        return Ok(if state == LockState::Running {
-            "authorized"
-        } else {
-            "service_not_ready"
-        });
-    }
-    let session = current_session_id()?;
-    let owner = current_user_sid()?;
-    let Ok(logon) = setup_logon(session, &owner) else {
-        return Ok("console_required");
-    };
-    let title = windows::core::w!("懒猫远程 · 锁屏访问");
-    let message = if repairing {
-        windows::core::w!("Windows 锁屏服务没有运行。是否修复服务并保留此账户的锁屏访问授权？")
-    } else if updating {
-        windows::core::w!("是否更新懒猫远程锁屏服务？更新期间锁屏访问会短暂中断，原有授权将保留。")
-    } else {
-        windows::core::w!(
-            "是否允许懒猫远程在这台电脑锁屏时继续访问桌面？选择“是”将申请安装锁屏辅助服务。"
-        )
-    };
+    let title = windows::core::w!("懒猫远程");
+    let message = windows::core::w!(
+        "是否允许这台 Windows 电脑在锁屏时继续接受远程连接？Windows 可能要求管理员确认。"
+    );
     let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2;
-    // Address only this process's session. If Windows cannot deliver the
-    // session dialog, use an ordinary dialog on this same desktop, once.
     let mut choice = MESSAGEBOX_RESULT::default();
     let sent = unsafe {
         WTSSendMessageW(
@@ -497,19 +501,43 @@ pub(in crate::platform) fn request_setup() -> Result<&'static str> {
         )
     };
     if sent.is_err() {
-        if setup_logon(session, &owner).ok() != Some(logon)
+        if setup_logon(session, owner).ok() != Some(logon)
             || !super::super::session_active().unwrap_or(false)
         {
-            return Ok("session_changed");
+            return Some("session_changed");
         }
         choice =
             unsafe { MessageBoxW(None, message, title, style | MB_SETFOREGROUND | MB_TOPMOST) };
     }
     match choice {
-        IDYES => {}
-        IDNO => return Ok("declined"),
-        IDTIMEOUT => return Ok("timed_out"),
-        _ => return Ok("prompt_failed"),
+        IDYES => None,
+        IDNO => Some("declined"),
+        IDTIMEOUT => Some("timed_out"),
+        _ => Some("prompt_failed"),
+    }
+}
+
+pub(in crate::platform) fn request_setup(already_requested: bool) -> Result<&'static str> {
+    let state = state();
+    let updating = state == LockState::Running && update_available();
+    let repairing = state == LockState::Stopped;
+    if repairing && let Ok(result) = recovery::recover() {
+        return Ok(result);
+    }
+    if !(updating || repairing || state == LockState::NotApproved) {
+        return Ok(if state == LockState::Running {
+            "authorized"
+        } else {
+            "service_not_ready"
+        });
+    }
+    let session = current_session_id()?;
+    let owner = current_user_sid()?;
+    let Ok(logon) = setup_logon(session, &owner) else {
+        return Ok("console_required");
+    };
+    if !already_requested && let Some(result) = legacy_setup_result(session, logon, &owner) {
+        return Ok(result);
     }
     if setup_logon(session, &owner).ok() != Some(logon)
         || !super::super::session_active().unwrap_or(false)
@@ -597,7 +625,8 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
         | ServiceAccess::START
         | ServiceAccess::STOP
         | ServiceAccess::CHANGE_CONFIG
-        | ServiceAccess::DELETE;
+        | ServiceAccess::DELETE
+        | recovery::CHANGE_START_ACCESS;
     match manager.open_service(NAME, access) {
         Ok(service) => {
             validate_managed_path(&binaries, true, &sid)?;
@@ -610,22 +639,10 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
                 .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
                 .open(binaries.join("install.lock"))
                 .context("lock Windows lock-screen service installation")?;
-            let info = service.query_config()?;
-            let expected = command_line(&[
-                executable.as_os_str().to_os_string(),
-                OsString::from(SERVICE_COMMAND),
-            ]);
+            let info = recovery::verified_service_config(&service, &executable)?;
             ensure!(
-                info.service_type == ServiceType::OWN_PROCESS
-                    && info.account_name.as_ref().is_some_and(|account| {
-                        let account = account.to_string_lossy();
-                        account.eq_ignore_ascii_case("LocalSystem")
-                            || account.eq_ignore_ascii_case("NT AUTHORITY\\SYSTEM")
-                    })
-                    && info.executable_path.as_os_str()
-                        == OsString::from_wide(&expected[..expected.len() - 1])
-                    && existing_service_owner(&binaries, &sid)?,
-                "unexpected existing Windows lock-screen service"
+                existing_service_owner(&binaries, &sid)?,
+                "Windows lock-screen access belongs to another user"
             );
             validate_managed_path(&executable, false, &sid)?;
             ensure!(
@@ -634,6 +651,7 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
             );
             configure_recovery(&service)?;
             refresh_existing_service(&service, &binaries, &executable, &owner, &sid)?;
+            recovery::grant_start(&service, &sid)?;
             return record_install(&binaries, &sid);
         }
         Err(windows_service::Error::Winapi(error))
@@ -664,7 +682,7 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
         replace(&staged_owner, &owner, &sid)?;
         let info = ServiceInfo {
             name: NAME.into(),
-            display_name: "Lazycat Remote — Lock Screen".into(),
+            display_name: "Lazycat Remote Desktop".into(),
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
@@ -675,8 +693,9 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
             account_password: None,
         };
         let service = manager.create_service(&info, access)?;
-        if let Err(error) =
-            configure_recovery(&service).and_then(|()| start_lock_screen_service(&service))
+        if let Err(error) = configure_recovery(&service)
+            .and_then(|()| recovery::grant_start(&service, &sid))
+            .and_then(|()| start_lock_screen_service(&service))
         {
             let _ = stop_lock_screen_service(&service);
             let _ = service.delete();
@@ -891,6 +910,18 @@ fn service_main(_: Vec<OsString>) {
 // Service processes have no stderr console. Record only the failing step and
 // OS error number, never an account, input, image or pipe payload.
 fn startup_warning(step: &'static str, error: &anyhow::Error) {
+    event_warning(
+        windows::core::w!("LightOSRemoteDesktopLockScreen"),
+        step,
+        error,
+    );
+}
+
+pub(in crate::platform) fn event_warning(
+    source: PCWSTR,
+    step: &'static str,
+    error: &anyhow::Error,
+) {
     use windows::Win32::System::EventLog::{
         DeregisterEventSource, EVENTLOG_WARNING_TYPE, RegisterEventSourceW, ReportEventW,
     };
@@ -911,10 +942,7 @@ fn startup_warning(step: &'static str, error: &anyhow::Error) {
         code.unwrap_or_default()
     )));
     unsafe {
-        if let Ok(source) = RegisterEventSourceW(
-            PCWSTR::null(),
-            windows::core::w!("LightOSRemoteDesktopLockScreen"),
-        ) {
+        if let Ok(source) = RegisterEventSourceW(PCWSTR::null(), source) {
             let _ = ReportEventW(
                 source,
                 EVENTLOG_WARNING_TYPE,
@@ -974,6 +1002,12 @@ fn supervise() -> Result<()> {
             0,
             ServiceExitCode::Win32(0),
         ))?;
+        let profile = consent_mode::supervisor_settings(&dir, &owner).unwrap_or_else(|error| {
+            startup_warning("Read remote administrator confirmation settings", &error);
+            None
+        });
+        let mut host = None::<SessionChild>;
+        let mut host_retry_at = Instant::now();
         let mut child = None::<LockChild>;
         let mut report_after = Instant::now();
         let mut retry_at = Instant::now();
@@ -981,6 +1015,33 @@ fn supervise() -> Result<()> {
             stop_rx.recv_timeout(Duration::from_millis(250)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
+            if let Some(profile) = &profile {
+                let active = active_console_session_id();
+                if host.as_ref().is_some_and(|child| {
+                    active != Some(child.session)
+                        || !session_details(child.session)
+                            .is_ok_and(|s| s.active && s.logon_time == child.logon_time)
+                        || !console_user_sid(child.session).is_ok_and(|sid| sid == owner)
+                        || unsafe { WaitForSingleObject(child.process.raw(), 0) } != WAIT_TIMEOUT
+                }) {
+                    if let Some(mut child) = host.take() {
+                        child.stop();
+                    }
+                }
+                if host.is_none()
+                    && Instant::now() >= host_retry_at
+                    && let Some(id) =
+                        active.filter(|id| console_session_ready(*id).unwrap_or(false))
+                {
+                    match SessionChild::launch(id, &owner, profile, true) {
+                        Ok(child) => host = Some(child),
+                        Err(error) => {
+                            startup_warning("Start remote administrator confirmation host", &error)
+                        }
+                    }
+                    host_retry_at = Instant::now() + Duration::from_secs(10);
+                }
+            }
             let locked = active_console_session_id().and_then(|id| {
                 let session = session_details(id).ok()?;
                 (session.active
@@ -1011,6 +1072,9 @@ fn supervise() -> Result<()> {
                 retry_at = Instant::now() + Duration::from_secs(2);
             }
         }
+        if let Some(mut child) = host.take() {
+            child.stop();
+        }
         Ok(())
     })();
     status.set_service_status(service_status(
@@ -1026,7 +1090,7 @@ fn supervise() -> Result<()> {
     result
 }
 
-fn enable_console_token_access() -> Result<()> {
+pub(super) fn enable_console_token_access() -> Result<()> {
     use windows::Win32::{
         Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, LUID},
         Security::{
@@ -1124,7 +1188,7 @@ impl LockChild {
     }
 }
 
-fn system_token(session: u32) -> Result<OwnedHandle> {
+pub(super) fn system_token(session: u32) -> Result<OwnedHandle> {
     let mut source = HANDLE::default();
     unsafe {
         OpenProcessToken(
@@ -1247,15 +1311,12 @@ async fn open_worker(session: u32, logon: i64, owner: &str, step: &mut &'static 
     );
     // A session lock notification can precede the secure desktop becoming
     // active. Do not create the endpoint or accept any input during this gap.
-    *step = "Wait for the active login desktop";
-    // LockApp may stay on the cover indefinitely. Do not respawn a
-    // console helper every two seconds or repeatedly report an error.
-    while !locked_console(session, logon) {
-        if !same_locked_session(session, logon) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(120)).await;
-    }
+    // The cover can hold the input desktop before Winlogon is ready. Accept
+    // only a scoped wake during that gap, never a capture or viewer input.
+    ensure!(
+        same_locked_session(session, logon),
+        "Windows lock session ended"
+    );
     *step = "Prepare local transport";
     // The only writing clients are SYSTEM and this console user. A client gets
     // write-data, never FILE_CREATE_PIPE_INSTANCE, so it cannot impersonate the server.
@@ -1395,6 +1456,52 @@ fn frame_size(width: u32, height: u32) -> Result<usize> {
     Ok(size)
 }
 
+fn try_dismiss_cover(session: u32, logon: i64) -> bool {
+    use windows::Win32::{
+        Foundation::GENERIC_ALL,
+        System::StationsAndDesktops::{DESKTOP_ACCESS_FLAGS, SetThreadDesktop},
+    };
+    let expires = Instant::now() + Duration::from_millis(300);
+    let (done, wait) = std::sync::mpsc::sync_channel(1);
+    if std::thread::Builder::new()
+        .name("windows-lock-cover".into())
+        .spawn(move || {
+            let valid = || Instant::now() < expires && same_locked_session(session, logon);
+            let run = || -> Result<bool> {
+                if !valid() {
+                    return Ok(false);
+                }
+                let previous = unsafe { GetThreadDesktop(GetCurrentThreadId())? };
+                let active = unsafe {
+                    OpenInputDesktop(
+                        Default::default(),
+                        false,
+                        DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
+                    )?
+                };
+                let result = (|| -> Result<bool> {
+                    unsafe {
+                        SetThreadDesktop(active)?;
+                    }
+                    let dismissed = super::super::dismiss_lock_cover(valid);
+                    unsafe {
+                        SetThreadDesktop(previous)?;
+                    }
+                    Ok(dismissed)
+                })();
+                let _ = unsafe { CloseDesktop(active) };
+                result
+            };
+            let _ = done.send(run().unwrap_or(false));
+        })
+        .is_err()
+    {
+        return false;
+    }
+    wait.recv_timeout(Duration::from_millis(350))
+        .unwrap_or(false)
+}
+
 struct LockWorker {
     session: u32,
     logon: i64,
@@ -1405,6 +1512,7 @@ struct LockWorker {
     held: Held,
     last_input: Instant,
     last_frame_sent: Option<Instant>,
+    last_cover_attempt: Option<Instant>,
 }
 
 impl LockWorker {
@@ -1443,6 +1551,7 @@ impl LockWorker {
             held: Held::default(),
             last_input: Instant::now(),
             last_frame_sent: None,
+            last_cover_attempt: None,
         })
     }
 
@@ -1451,7 +1560,7 @@ impl LockWorker {
         mut pipe: NamedPipeServer,
         policy: &SecurityDescriptor,
     ) -> Result<()> {
-        while locked_console(self.session, self.logon) {
+        while same_locked_session(self.session, self.logon) {
             if self.last_input.elapsed() >= EXCHANGE_TIMEOUT {
                 self.held.release(&mut self.input)?;
             }
@@ -1481,13 +1590,38 @@ impl LockWorker {
         Ok(())
     }
 
+    fn wake(&mut self) -> bool {
+        if !same_locked_session(self.session, self.logon) {
+            return false;
+        }
+        let awake = unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) }.0 != 0;
+        // Windows can show the cover again after the sign-in screen idles.
+        // When a viewer is still waiting for pixels, check it again rather
+        // than holding the now-unusable sign-in frame for the whole lock.
+        if awake
+            && self
+                .last_cover_attempt
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+        {
+            self.last_cover_attempt = Some(Instant::now());
+            let _ = try_dismiss_cover(self.session, self.logon);
+        }
+        awake
+    }
+
     async fn exchange(&mut self, pipe: &mut NamedPipeServer) -> Result<()> {
-        if !locked_console(self.session, self.logon) {
+        let action = pipe.read_u8().await?;
+        if !same_locked_session(self.session, self.logon)
+            || (action != 1 && action != 3 && !locked_console(self.session, self.logon))
+        {
             return Ok(());
         }
-        match pipe.read_u8().await? {
+        match action {
             1 => {
-                let changed = self.refresh_frame()?;
+                let changed = self.refresh_frame().unwrap_or(false);
+                if self.frame.is_none() {
+                    self.wake();
+                }
                 if let Some((width, height, pixels)) = self.frame.as_ref()
                     && (changed
                         || self
@@ -1543,9 +1677,7 @@ impl LockWorker {
                 }
             }
             3 => {
-                let woke = locked_console(self.session, self.logon)
-                    && unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) }.0 != 0;
-                pipe.write_u8(u8::from(woke)).await?;
+                pipe.write_u8(u8::from(self.wake())).await?;
             }
             _ => return Ok(()),
         }
@@ -1559,6 +1691,35 @@ impl LockWorker {
     }
 
     fn refresh_frame(&mut self) -> Result<bool> {
+        let session = self.session;
+        let logon = self.logon;
+        let still_locked = || locked_console(session, logon);
+        if !still_locked() {
+            self.capture = None;
+            self.frame = None;
+            return Ok(false);
+        }
+        if let Ok(changed) = self.refresh_dxgi_frame()
+            && self
+                .frame
+                .as_ref()
+                .is_some_and(|(_, _, pixels)| has_picture(pixels))
+            && still_locked()
+        {
+            return Ok(changed);
+        }
+        // Some adapters produce an empty texture for the first locked
+        // desktop after boot. Fall back only on this verified Winlogon desktop.
+        self.frame = None;
+        let frame = super::super::consent_capture::capture_gdi(&self.output, still_locked)?;
+        if !has_picture(&frame.2) || !still_locked() {
+            return Ok(false);
+        }
+        self.frame = Some(frame);
+        Ok(true)
+    }
+
+    fn refresh_dxgi_frame(&mut self) -> Result<bool> {
         if self.capture.is_none() {
             self.capture = Some(DxgiDuplicationApi::new_options(
                 Monitor::primary()?,
@@ -1603,4 +1764,11 @@ impl LockWorker {
         }
         result
     }
+}
+
+fn has_picture(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .any(|[r, g, b, _]| *r | *g | *b != 0)
 }

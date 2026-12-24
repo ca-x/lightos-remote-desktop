@@ -1,10 +1,30 @@
 //! Interactive Windows desktop host. The SCM process never constructs this provider.
 
+#[path = "windows_consent_capture.rs"]
+pub(super) mod consent_capture;
 #[path = "windows_cursor.rs"]
 mod windows_cursor;
 #[path = "windows_service.rs"]
 mod windows_service;
+#[cfg(feature = "experimental-windows-consent")]
+pub use windows_service::consent_mode::{
+    configure as configure_consent_host, managed_enabled as managed_consent_host,
+    show_settings as show_consent_settings, start_relay as start_consent_relay,
+};
+pub use windows_service::consent_mode::{
+    enabled as consent_host_enabled, host_settings as service_host_settings,
+};
 pub use windows_service::{install_service, run_service, wait_for_stop_event};
+
+pub(crate) fn consent_host_warning(step: &'static str, error: &anyhow::Error) {
+    if consent_host_enabled() {
+        windows_service::lock_screen::event_warning(
+            windows::core::w!("LightOSRemoteDesktop"),
+            step,
+            error,
+        );
+    }
+}
 
 use std::{
     ffi::c_void,
@@ -211,11 +231,15 @@ fn lock_cover() -> Option<windows::Win32::Foundation::HWND> {
 }
 
 pub(super) fn request_sign_in_screen() -> bool {
+    dismiss_lock_cover(|| locked_console_session() && lock_screen::authorized())
+}
+
+pub(in crate::platform) fn dismiss_lock_cover(still_locked: impl Fn() -> bool) -> bool {
     use windows::Win32::UI::{
         Input::KeyboardAndMouse::{INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_SPACE},
         WindowsAndMessaging::GetForegroundWindow,
     };
-    if !locked_console_session() || !lock_screen::authorized() {
+    if !still_locked() {
         return false;
     }
     let Some(cover) = lock_cover() else {
@@ -238,7 +262,7 @@ pub(super) fn request_sign_in_screen() -> bool {
     let keys = [space(false), space(true)];
     // One ordinary Space gesture only. Never submit an account, PIN or
     // password, never replay viewer input, never interact with consent UI.
-    locked_console_session()
+    still_locked()
         && unsafe {
             GetForegroundWindow() == cover && SendInput(&keys, size_of::<INPUT>() as i32) == 2
         }
@@ -265,7 +289,7 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         || (initial == LockState::NotApproved && !blank_password);
     let setup_result = if request && needs_action {
         if session_active().unwrap_or(false) {
-            Some(lock_screen::request_setup().unwrap_or_else(|error| {
+            Some(lock_screen::request_setup(false).unwrap_or_else(|error| {
                 tracing::warn!(%error, "Windows lock-screen setup was not completed");
                 "failed"
             }))
@@ -276,11 +300,18 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         None
     };
     let mut report = desktop_permission_report(request)?;
+    // An action can finish inside the state cache's polling window.
     let status = if request {
-        lock_screen::state()
+        lock_screen::probe_state()
     } else {
         initial
     };
+    #[cfg(feature = "experimental-windows-consent")]
+    if status.approved() && lock_screen::supports_consent_settings() {
+        if let Err(error) = windows_service::consent_mode::install_user_settings_link() {
+            tracing::debug!(%error, "Windows administrator confirmation shortcut unavailable");
+        }
+    }
     report.lock_screen_request_result = setup_result;
     report.lock_screen_authorized = status.approved();
     report.lock_screen_status = status.code();
@@ -296,6 +327,22 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
         || status == LockState::Stopped)
         && !lock_screen::setup_session_available();
     Ok(report)
+}
+
+pub(crate) fn managed_lock_access(configure: bool) -> &'static str {
+    if !configure {
+        return lock_screen::recover().unwrap_or("service_not_ready");
+    }
+    let state = lock_screen::state();
+    if state == lock_screen::LockState::NotApproved
+        && lock_screen::current_console_has_blank_password()
+    {
+        return "no_action";
+    }
+    if !session_active().unwrap_or(false) {
+        return "unlock_required";
+    }
+    lock_screen::request_setup(true).unwrap_or("failed")
 }
 
 fn desktop_permission_report(request: bool) -> Result<super::permissions::PermissionReport> {
@@ -316,6 +363,21 @@ fn desktop_permission_report(request: bool) -> Result<super::permissions::Permis
         }
     };
     if !matches!(permissions.input, PermissionState::Granted) {
+        if platform
+            .session_key()
+            .and_then(|key| platform.capture_access(&key))
+            .is_ok_and(|access| access == NativeAccess::Protected)
+        {
+            // This grants permission to start only the idle HTTP transport.
+            // Actual capture and input still wait for the authorized desktop.
+            let mut report = super::permissions::PermissionReport::windows(
+                permissions,
+                "none",
+                "windows_protected_desktop",
+            );
+            report.can_start = true;
+            return Ok(report);
+        }
         let locked = locked_console_session();
         return Ok(super::permissions::PermissionReport::unavailable(
             permissions.reason.unwrap_or_default(),
@@ -415,6 +477,23 @@ fn desktop_permission_report(request: bool) -> Result<super::permissions::Permis
 impl PermissionProvider for WindowsPlatform {
     fn permissions(&self) -> Result<Permissions> {
         process_dpi_ready()?;
+        if consent_host_enabled() {
+            let available = self
+                .capture_access(&self.session_key()?)?
+                .surface()
+                .is_some();
+            let permission = if available {
+                PermissionState::Granted
+            } else {
+                PermissionState::Denied
+            };
+            return Ok(Permissions {
+                screen: permission.clone(),
+                input: permission,
+                reason: (!available)
+                    .then(|| "the authorized Windows console is unavailable".into()),
+            });
+        }
         let active = session_active()?;
         if !active && locked_console_session() && lock_screen::authorized() {
             return Ok(Permissions {
@@ -567,15 +646,27 @@ impl NativePlatform for WindowsPlatform {
             return Ok(NativeAccess::Unavailable);
         }
         process_dpi_ready()?;
-        // windows-capture checks GraphicsCaptureSession::IsSupported as
-        // part of this probe. Avoid a second WinRT call on each input event.
-        let supported = GraphicsCaptureApi::is_cursor_settings_supported()
-            .context("query Windows desktop capture support")?;
-        if !supported {
+        // The opted-in SYSTEM host uses DXGI/GDI, not the user's WinRT
+        // capture API. Some Windows 10 builds fail even its support probe.
+        if consent_host_enabled() {
+            ensure!(
+                windows_service::consent_mode::current_console(),
+                "authorized Windows console ended"
+            );
+        } else if !GraphicsCaptureApi::is_cursor_settings_supported()
+            .context("query Windows desktop capture support")?
+        {
             return Ok(NativeAccess::Unavailable);
         }
         match input_desktop_access()? {
             InputDesktopAccess::Default => Ok(NativeAccess::Surface(NativeSurface::Desktop)),
+            InputDesktopAccess::Protected if windows_service::consent_mode::current_console() => {
+                Ok(
+                    consent_capture::observe().map_or(NativeAccess::AwaitingWindowsConsent, |id| {
+                        NativeAccess::Surface(NativeSurface::WindowsConsent(id))
+                    }),
+                )
+            }
             InputDesktopAccess::Protected => Ok(NativeAccess::Protected),
             InputDesktopAccess::Unavailable => Ok(NativeAccess::Unavailable),
         }
@@ -605,11 +696,8 @@ impl NativePlatform for WindowsPlatform {
                 requested = request_sign_in_screen();
             }
             if lock_screen::endpoint_present() {
-                // The normal viewer can wake the monitor in its own session.
-                // Leave the first pipe exchange for the first login frame.
-                if unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) }.0 != 0 {
-                    return Ok(());
-                }
+                // The user process cannot always reach the Windows lock
+                // cover after boot. Ask the scoped SYSTEM worker to wake it.
                 match lock_screen::wake_display() {
                     Ok(()) => return Ok(()),
                     // A previous viewer can be closing its read. Only wake
@@ -662,6 +750,15 @@ impl NativePlatform for WindowsPlatform {
         output: &DisplayOutput,
         surface: NativeSurface,
     ) -> Result<DisplayOutput> {
+        if matches!(surface, NativeSurface::WindowsConsent(_)) {
+            let _dpi = PhysicalPixelContext::enter()?;
+            let primary = Monitor::primary()?;
+            return display_geometry(
+                &primary,
+                primary.device_name()?,
+                "Windows administrator confirmation".into(),
+            );
+        }
         if surface == NativeSurface::LockScreen {
             return self
                 .displays()?
@@ -680,6 +777,34 @@ impl NativePlatform for WindowsPlatform {
     ) -> Result<Box<dyn NativeCapture>> {
         if surface == NativeSurface::LockScreen {
             return Ok(Box::new(lock_screen::Capture));
+        }
+        if let NativeSurface::WindowsConsent(id) = surface {
+            return Ok(Box::new(consent_capture::Capture::open(
+                output.clone(),
+                Some(id),
+            )?));
+        }
+        if consent_host_enabled() {
+            consent_capture::attach_input_desktop()?;
+            ensure!(
+                session_active()?,
+                "interactive Windows desktop is unavailable"
+            );
+            // WGC interop is not reliable in SYSTEM hosts on Windows 10.
+            // Use duplication where the adapter supports it, then GDI.
+            let monitor = Monitor::enumerate()?
+                .into_iter()
+                .find(|m| m.device_name().ok().as_deref() == Some(output.name.as_str()))
+                .context("selected Windows display is unavailable")?;
+            if let Ok(stream) =
+                duplication::Capture::open(monitor, fps, (output.width, output.height))
+            {
+                return Ok(Box::new(stream));
+            }
+            return Ok(Box::new(consent_capture::Capture::open(
+                output.clone(),
+                None,
+            )?));
         }
         let _dpi = PhysicalPixelContext::enter()?;
         ensure!((1..=120).contains(&fps), "capture FPS must be 1..=120");
@@ -1323,21 +1448,31 @@ pub(crate) fn wait_for_viewer_desktop(
     cancelled: &std::sync::atomic::AtomicBool,
     waiting: impl FnOnce(),
 ) -> Result<bool> {
-    use std::sync::atomic::Ordering;
-    if WindowsPlatform.capture_access(key)? != NativeAccess::Protected {
+    use NativeAccess::{AwaitingWindowsConsent, Protected};
+    let mut access = WindowsPlatform.capture_access(key)?;
+    if !matches!(access, Protected | AwaitingWindowsConsent) {
         return Ok(false);
     }
-    waiting();
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let start = Instant::now();
+    let mut notice = Some(waiting);
     loop {
-        ensure!(!cancelled.load(Ordering::Acquire), "desktop startup cancelled");
-        if WindowsPlatform.capture_access(key)? != NativeAccess::Protected {
-            return Ok(true);
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "desktop startup cancelled"
+        );
+        if (access == Protected || start.elapsed() >= Duration::from_secs(2))
+            && let Some(notify) = notice.take()
+        {
+            notify();
         }
-        if Instant::now() >= deadline {
+        if start.elapsed() >= Duration::from_secs(180) {
             return Err(ProtectedDesktopTimeout.into());
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
+        access = WindowsPlatform.capture_access(key)?;
+        if !matches!(access, Protected | AwaitingWindowsConsent) {
+            return Ok(true);
+        }
     }
 }
 

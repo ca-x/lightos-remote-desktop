@@ -58,16 +58,20 @@ type hostRecord struct {
 	readyEpoch     string
 }
 type hostRegistry struct {
-	powerJobs         map[string]*powerJob
-	permissionPrompts map[string]time.Time
-	mu                sync.Mutex
-	hosts             map[string]hostRecord
-	persisted         []byte
+	powerJobs            map[string]*powerJob
+	permissionPrompts    map[string]time.Time
+	windowsDesktopSetups map[string]*windowsDesktopSetup
+	windowsLockJobs      map[string]*windowsLockJob
+	consent              map[string]*consentBinding
+	mu                   sync.Mutex
+	hosts                map[string]hostRecord
+	persisted            []byte
 }
 
 func newHostRegistry() *hostRegistry {
-	h := &hostRegistry{hosts: make(map[string]hostRecord)}
+	h := &hostRegistry{hosts: make(map[string]hostRecord), consent: make(map[string]*consentBinding)}
 	h.restore()
+	h.restoreConsent()
 	return h
 }
 func hostID(owner, id string) string {
@@ -128,6 +132,12 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 			CanLaunch:      online && record.canLaunch() && !record.isCurrentDevice(currentDevice),
 			CanUninstall:   record.manifestDevice != "", Removing: record.removal,
 			AccessEnabled: record.accessEnabled(), Managed: r.ControlService != "", Online: online, Enabled: r.Desktop.Enabled, Ready: online && record.desktopReady(), Status: state, Permissions: permissions}
+		if binding := h.consent[id]; binding.allows(record) && len(binding.streams) != 0 {
+			target.WindowsConsent = true
+			target.Ready = true
+			target.CanLaunch = !target.CurrentDevice
+		}
+		target.WindowsLock = h.windowsLockJobs[id].snapshot(record, time.Now())
 		if stamp := previewStamp(id); stamp != "" {
 			target.Preview = "/api/previews/" + id + "?v=" + stamp
 		}
@@ -354,8 +364,20 @@ func (h *hostRegistry) register(w http.ResponseWriter, r *http.Request) {
 			record.stop = &desktopStop{}
 		}
 	}
+	if binding := h.consent[id]; binding != nil {
+		if !binding.allows(record) || previous.registration.ControlService != registration.ControlService {
+			binding.closeStreams()
+		}
+		if record.isRemoved() && binding.matches(record) {
+			delete(h.consent, id)
+			if err := h.saveConsent(); err != nil {
+				h.consent[id] = binding
+			}
+		}
+	}
 	h.hosts[id] = record
 	h.persist()
+	h.observeWindowsLock(id, record)
 	h.scheduleDesktopStop(id, record)
 	h.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
@@ -386,6 +408,9 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request, catalog *ru
 	}
 	if !viewerInput && record.isCurrentDevice(currentDeviceID(r)) {
 		http.Error(w, "请从另一台设备连接此远程桌面。 / Connect to this desktop from another device.", http.StatusForbidden)
+		return
+	}
+	if h.proxyConsent(w, r, id, path, record) {
 		return
 	}
 	// An actual same-origin navigation can use the bundled page. Never

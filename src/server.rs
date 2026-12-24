@@ -472,7 +472,11 @@ static VIEWER_REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 struct ViewerAsset;
 
 pub fn router(state: AppState) -> Router {
-    let desktop = Router::new()
+    #[cfg(windows)]
+    let privileged = crate::platform::windows::consent_host_enabled();
+    #[cfg(not(windows))]
+    let privileged = false;
+    let mut desktop = Router::new()
         .route(
             "/app.js",
             get(|headers: HeaderMap| async move {
@@ -496,7 +500,6 @@ pub fn router(state: AppState) -> Router {
             }),
         )
         .route("/ws", get(upgrade))
-        .route("/viewer-input", get(crate::viewer_input::route))
         .route(
             "/video-worker.js",
             get(|headers: HeaderMap| async move {
@@ -532,9 +535,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/audio", get(upgrade_audio))
         .route("/cursor", get(upgrade_cursor))
-        .route("/upload", get(upgrade_upload))
-        .route("/clipboard", get(upgrade_clipboard))
         .route("/desktops", get(desktops));
+    if !privileged {
+        desktop = desktop
+            .route("/viewer-input", get(crate::viewer_input::route))
+            .route("/upload", get(upgrade_upload))
+            .route("/clipboard", get(upgrade_clipboard));
+    }
     mount_desktop(desktop, &state.config.subfolder)
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .route("/healthz", get(health))
@@ -823,6 +830,11 @@ impl Drop for ControllerLease {
         };
         if !released {
             self.state.input_failed.store(true, Ordering::Release);
+            #[cfg(windows)]
+            crate::platform::windows::consent_host_warning(
+                "Windows controller input release unacknowledged",
+                &anyhow::anyhow!("input release barrier failed"),
+            );
             tracing::error!(
                 "input release unacknowledged; barring controllers until host recovery"
             );

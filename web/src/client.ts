@@ -61,6 +61,10 @@ export function createClient(options: ClientOptions = {}) {
   let ready = false;
   let desktopPaused = false;
   let protectedDesktop = false;
+  let windowsConsent = false;
+  let strictDesktopEpoch = false;
+  let desktopEpoch: number | null = null;
+  let previewAllowed = true;
   let lockScreenEpoch: number | null = null;
   let cursorSession: string | null = null;
   let cursorEmbedded = true;
@@ -144,7 +148,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function offerPeer(avcOnly = false) {
-    if (openingVideo !== null || !ready || desktopPaused || connection.switching || viewportTimeout !== null ||
+    if (openingVideo !== null || !ready || desktopPaused || windowsConsent || connection.switching || viewportTimeout !== null ||
         transportPreference === "websocket" || videoPreference === "jpeg") return;
     if (!rtcAvailable || typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) {
       if (transportPreference === "webrtc") failRtcOnly();
@@ -424,7 +428,7 @@ export function createClient(options: ClientOptions = {}) {
     monitors.setAttribute("title", translate(selected ? outputTitle(selected) : "选择一块物理显示器"));
     const connected = ready ? `已连接${desktopLabel()}${selected ? ` · ${outputSummary(selected)}` : selectedOutput ? ` · ${selectedOutput}` : ""}。` : "";
     const reason = value.reason || unavailable.join("；");
-    if (lockScreenEpoch !== null) desktopStatus("Enter your password on the system lock screen to unlock.");
+    if (lockScreenEpoch !== null) desktopStatus(windowsConsent ? "Windows administrator confirmation" : "Enter your password on the system lock screen to unlock.");
     else if (connected || reason) desktopStatus([connected, reason].filter(Boolean).join("；"));
     updateControls();
     layoutTools();
@@ -891,7 +895,7 @@ export function createClient(options: ClientOptions = {}) {
       connection.recovery.clear();
       updateControls();
     }
-    if (lockScreenEpoch === null) preview.frame();
+    if (previewAllowed && lockScreenEpoch === null) preview.frame();
   }
 
   function recordFrame(codec: string, drawStart: number, id?: number | null, rtc = false, decodeStart?: number, decoded = drawStart) {
@@ -1219,6 +1223,11 @@ export function createClient(options: ClientOptions = {}) {
     if ((desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
         ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
+    if (strictDesktopEpoch && ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) {
+      if (desktopEpoch === null || canvas.hidden) return false;
+      if (command.type === "lock_screen_text") command = {type:"text", text:command.text};
+      command = {type:"windows_desktop_input", epoch:desktopEpoch, command};
+    }
     if (openingVideo && ["button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) openingVideo.input = true;
     if (connection.socket.bufferedAmount > 262144) {
       message("Connection is too slow; reconnecting to release input safely.");
@@ -1227,7 +1236,7 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     }
     try {
-      if (peer?.playing && lockScreenEpoch === null && !connection.switching) {
+      if (!strictDesktopEpoch && peer?.playing && lockScreenEpoch === null && !connection.switching) {
         const handled = peer.input?.route(command);
         if (handled !== undefined) return handled;
       }
@@ -1267,6 +1276,9 @@ export function createClient(options: ClientOptions = {}) {
     }
     desktopPaused = false;
     protectedDesktop = false;
+    windowsConsent = false;
+    strictDesktopEpoch = false;
+    desktopEpoch = null;
     cancelOpeningVideo();
     waitingForFrame = true;
     canvas.inert = retainedFrame;
@@ -1347,7 +1359,7 @@ export function createClient(options: ClientOptions = {}) {
   function receiveBinary(data: ArrayBuffer) {
     if (!ready || desktopPaused) return;
     const kind = new Uint8Array(data, 0, 1)[0];
-    if (transportPreference === "webrtc" && kind !== 2) return;
+    if (transportPreference === "webrtc" && !windowsConsent && kind !== 2) return;
     if (peer?.playing && (kind === 1 || kind === 3)) return;
     if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
       openingMedia = "received";
@@ -1397,7 +1409,7 @@ export function createClient(options: ClientOptions = {}) {
       peer?.receive(value);
       return;
     }
-    if (transportPreference === "webrtc" && (value.type === "frame_id" || value.type === "video_config")) return;
+    if (transportPreference === "webrtc" && !windowsConsent && (value.type === "frame_id" || value.type === "video_config")) return;
     if (value.type === "output_removed" && desktopMode === "physical" && !connection.switching) {
       peer?.input?.stop(false);
       preview.invalidate(false);
@@ -1485,6 +1497,11 @@ export function createClient(options: ClientOptions = {}) {
       desktopPaused = false;
       protectedDesktop = false;
       lockScreenEpoch = lockEpoch(value.lock_screen_epoch);
+      windowsConsent = value.windows_consent === true && lockScreenEpoch !== null;
+      desktopEpoch = lockEpoch(value.desktop_epoch);
+      strictDesktopEpoch = desktopEpoch !== null;
+      previewAllowed = value.preview_allowed !== false;
+      if (!previewAllowed) preview.invalidate(false);
       keyChords = value.key_chords === true;
       imageClipboard = value.image_clipboard === true;
       textClipboard = value.text_clipboard === true;
@@ -1517,7 +1534,7 @@ export function createClient(options: ClientOptions = {}) {
       updateCanvasDensity();
       selectedOutput = desktopMode === "physical" && typeof value.output === "string" ? value.output : null;
       resizeAvailable = (nativeViewport || desktopMode !== "physical") && value.resize !== false;
-      desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
+      desktopStatus(windowsConsent ? "Windows administrator confirmation" : `已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
       pendingChoices = value.desktops_pending === true ? discoveryRequest : null;
       populateDesktops(value);
       initialDisplayScale = desktopOutputs.find(output => output.name === selectedOutput)?.scale ??
@@ -1628,8 +1645,18 @@ export function createClient(options: ClientOptions = {}) {
       desktopPaused = !value.available;
       protectedDesktop = desktopPaused && value.reason === "windows_protected_desktop";
       const nextLockScreen = value.available ? lockEpoch(value.lock_screen_epoch) : null;
+      const wasConsent = windowsConsent;
+      windowsConsent = value.windows_consent === true && nextLockScreen !== null;
       const lockChanged = lockScreenEpoch !== nextLockScreen;
       lockScreenEpoch = nextLockScreen;
+      const nextDesktop = value.available ? lockEpoch(value.desktop_epoch) : null;
+      const desktopChanged = strictDesktopEpoch && desktopEpoch !== nextDesktop;
+      if (desktopChanged) desktopEpoch = nextDesktop;
+      if (desktopChanged || (lockChanged && (wasConsent || windowsConsent))) {
+        discardPicture();
+        waitingForFrame = true;
+        canvas.inert = true;
+      }
       if (nativeViewport && (lockChanged || (desktopPaused && pendingSurface))) {
         finishViewport();
         lastRequestedSize = lastAutoResolution = null;
@@ -1644,11 +1671,11 @@ export function createClient(options: ClientOptions = {}) {
       if (typeof value.audio === "boolean") {
         audio.setAvailable(value.audio);
       }
-      if (desktopPaused || lockChanged) {
+      if (desktopPaused || lockChanged || desktopChanged) {
         openingEpoch++;
         peer?.input?.stop(false);
         uploads.reset();
-        preview.invalidate(desktopPaused || lockScreenEpoch!==null);
+        if (previewAllowed) preview.invalidate(desktopPaused || lockScreenEpoch !== null);
         // Pending animation callbacks and pointer captures belong to the
         // previous desktop, just like the frames in its decoder queue.
         release();
@@ -1679,7 +1706,7 @@ export function createClient(options: ClientOptions = {}) {
         if (lockScreenEpoch === null) {
           clipboard.connect(clipboardSession,clipboardSync);
           desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
-        } else desktopStatus("Enter your password on the system lock screen to unlock.");
+        } else desktopStatus(windowsConsent ? "Windows administrator confirmation" : "Enter your password on the system lock screen to unlock.");
       }
       updateControls();
     } else if (value.type === "pong" && pendingPing && value.id === pendingPing.id) {
@@ -1842,6 +1869,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function requestPreferredVideo(initial = false) {
     cancelOpeningVideo();
+    if (windowsConsent) return;
     if (transportPreference === "webrtc") {
       if (!initial || !peer) offerPeer(videoPreference === "h264");
       return;

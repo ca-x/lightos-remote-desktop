@@ -80,6 +80,9 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		}
 		enable := action == "start"
 		err := h.setDesktopAccess(id, record, enable)
+		if !enable && err == nil {
+			h.consent[id].closeStreams()
+		}
 		h.mu.Unlock()
 		if err != nil {
 			writeFailure(w, http.StatusInternalServerError, "desktop_preference_save_failed")
@@ -89,6 +92,15 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "connect" {
+		if binding := h.consent[id]; binding.allows(record) && len(binding.streams) != 0 {
+			h.mu.Unlock()
+			if record.isCurrentDevice(currentDeviceID(r)) {
+				writeFailure(w, http.StatusConflict, "consent_unavailable")
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
+			return
+		}
 		if record.isCurrentDevice(currentDeviceID(r)) || !record.canLaunch() {
 			h.mu.Unlock()
 			writeFailure(w, http.StatusConflict, "desktop_unavailable")

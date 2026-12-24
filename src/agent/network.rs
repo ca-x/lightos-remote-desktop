@@ -20,6 +20,8 @@ pub struct Connection {
     client: reqwest::Client,
 }
 
+const CONFIG_LIMIT: usize = 64 * 1024;
+
 #[derive(Deserialize)]
 struct ClientConfig {
     http_port: u16,
@@ -38,7 +40,23 @@ pub fn client() -> Result<reqwest::Client> {
 
 impl Connection {
     pub async fn discover(path: &Path, client: &reqwest::Client) -> Result<Self> {
-        let config: ClientConfig = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        use tokio::io::AsyncReadExt;
+        let mut config = Vec::new();
+        tokio::fs::File::open(path)
+            .await?
+            .take((CONFIG_LIMIT + 1) as u64)
+            .read_to_end(&mut config)
+            .await?;
+        Self::discover_from_config(&config, client).await
+    }
+
+    pub(crate) async fn discover_from_config(
+        data: &[u8],
+        client: &reqwest::Client,
+    ) -> Result<Self> {
+        ensure!(data.len() <= CONFIG_LIMIT, "client configuration too large");
+        let config: ClientConfig = serde_json::from_slice(data)?;
+        ensure!(config.http_port != 0, "invalid client API port");
         let local = format!("http://127.0.0.1:{}", config.http_port);
         let get = |path: String| {
             let mut request = client.get(format!("{local}{path}"));
@@ -47,12 +65,7 @@ impl Connection {
             }
             request
         };
-        let active: Value = get("/default-box".into())
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let active: Value = json_response(get("/default-box".into()).send().await?).await?;
         ensure!(active["status"] == 2, "client is not connected");
         let box_id = text(&active, "boxId")?;
         let account = text(&active, "loginUser")?.trim().to_owned();
@@ -68,12 +81,12 @@ impl Connection {
         );
         let mut endpoint = reqwest::Url::parse(&format!("{local}/box-ext-info"))?;
         endpoint.query_pairs_mut().append_pair("url", host.as_str());
-        let ext: Value = get(format!("/box-ext-info?{}", endpoint.query().unwrap_or("")))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let ext: Value = json_response(
+            get(format!("/box-ext-info?{}", endpoint.query().unwrap_or("")))
+                .send()
+                .await?,
+        )
+        .await?;
         let grpc = text(&ext["grpc"], "addr")?;
         let socket: std::net::SocketAddr = grpc.parse()?;
         ensure!(socket.ip().is_loopback(), "shell API must be local");
@@ -103,15 +116,15 @@ impl Connection {
             .await?;
             wire::string(&reply, 1)?
         };
-        let login: Value = client
-            .get(host.join("sys/whoami")?)
-            .header("Lzc-Auth-Token", &token)
-            .header("Cookie", format!("Lzc-Auth-Token={token}"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let login: Value = json_response(
+            client
+                .get(host.join("sys/whoami")?)
+                .header("Lzc-Auth-Token", &token)
+                .header("Cookie", format!("Lzc-Auth-Token={token}"))
+                .send()
+                .await?,
+        )
+        .await?;
         ensure!(
             login["uid"].as_str() == Some(account.as_str()),
             "active login changed"
@@ -127,15 +140,17 @@ impl Connection {
         let device = wire::string(&reply, 1)?;
         let identity = serde_json::to_string(&[&box_id, &account, &device])?;
         let id = format!("{:x}", Sha256::digest(identity.as_bytes()))[..32].to_owned();
-        let query: Value = client
-            .get(host.join("sys/api/queryAppDomain?appid=cloud.lazycat.lightos.remote-desktop")?)
-            .header("Lzc-Auth-Token", &token)
-            .header("Cookie", format!("Lzc-Auth-Token={token}"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let query: Value = json_response(
+            client
+                .get(
+                    host.join("sys/api/queryAppDomain?appid=cloud.lazycat.lightos.remote-desktop")?,
+                )
+                .header("Lzc-Auth-Token", &token)
+                .header("Cookie", format!("Lzc-Auth-Token={token}"))
+                .send()
+                .await?,
+        )
+        .await?;
         let catalog_host = text(&query, "Domain")?;
         let catalog = if catalog_host.starts_with("https://") {
             catalog_host
@@ -224,6 +239,24 @@ impl Connection {
             .send().await?.error_for_status()?;
         Ok(())
     }
+}
+
+async fn json_response(response: reqwest::Response) -> Result<Value> {
+    Ok(serde_json::from_slice(
+        &bounded_body(response.error_for_status()?, 256 * 1024).await?,
+    )?)
+}
+
+async fn bounded_body(mut response: reqwest::Response, maximum: usize) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            chunk.len() <= maximum - data.len(),
+            "client response too large"
+        );
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
 }
 
 fn text(value: &Value, key: &str) -> Result<String> {

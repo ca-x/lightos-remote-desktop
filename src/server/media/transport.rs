@@ -23,9 +23,10 @@ impl Media<'_> {
         }
         // A display change can retire a peer before the capture notification.
         // Report the pause before rtc_stopped, even on a very fast unlock.
-        if !self.socket_video()
-            && !self.capture_paused
-            && !frame_privacy_current(self.state.backend.as_ref(), self.observed_epoch)
+        if !self.capture_paused
+            && (self.state.backend.windows_consent()
+                || (!self.socket_video()
+                    && !frame_privacy_current(self.state.backend.as_ref(), self.observed_epoch)))
         {
             self.pause(writer, self.state.backend.windows_protected_desktop())
                 .await?;
@@ -43,6 +44,7 @@ impl Media<'_> {
         match value["type"].as_str() {
             Some("rtc_offer") => {
                 if self.transport == VideoTransport::WebSocket
+                    || self.state.backend.windows_consent()
                     || id <= self.last_offer
                     || id > 9_007_199_254_740_991
                 {

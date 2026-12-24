@@ -21,6 +21,7 @@ repo = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--config", type=Path, default=repo / ".local/runtime-build.json")
 parser.add_argument("--output", type=Path, default=repo / "content/runtimes")
+parser.add_argument("--experimental-windows-consent", action="store_true", help="Package service-backed Windows consent for isolated validation only")
 parser.add_argument("--experimental-linux-virtual-desktop", action="store_true", help="Package the shared installed-session adapter for Linux PC validation (not release-accepted)")
 args = parser.parse_args()
 configuration = json.loads(args.config.read_text()) if args.config.exists() else {}
@@ -45,6 +46,8 @@ if cursor:
 for path in sorted(sources):
     digest.update(str(path.relative_to(repo)).encode()); digest.update(path.read_bytes())
 digest.update(b"linux-session-support=" + str(args.experimental_linux_virtual_desktop).encode())
+digest.update(b"windows-consent=" + str(args.experimental_windows_consent).encode())
+windows_features = "bundled-jpeg,experimental-windows-consent" if args.experimental_windows_consent else "bundled-jpeg"
 fingerprint = digest.hexdigest()
 
 def run(command, *, environment=None, cwd=repo, capture=False):
@@ -101,7 +104,7 @@ def build_windows():
         environment["LD_LIBRARY_PATH"] = str(Path(tools) / "lib") + os.pathsep + environment.get("LD_LIBRARY_PATH", "")
     environment["CARGO_TARGET_DIR"] = str(cache / "windows-target")
     command = ["cargo", "build"] if platform.system() == "Windows" else ["cargo", "xwin", "build"]
-    run(command + ["--release", "--locked", "--target", triples["win32-x64"], "--features", "bundled-jpeg", "--bin", "lightos-remoted"], environment=environment)
+    run(command + ["--release", "--locked", "--target", triples["win32-x64"], "--features", windows_features, "--bin", "lightos-remoted"], environment=environment)
     directory = native / "win32-x64"
     if directory.exists(): shutil.rmtree(directory)
     directory.mkdir()
@@ -166,7 +169,8 @@ for target, triple in triples.items():
     team = directory / ".signing-team"
     if team.exists(): artifact["signing_team"] = team.read_text().strip()
     runtime_notices = cache / (target + "-NOTICE.txt")
-    run(["python3", str(repo / "scripts/runtime-notices.py"), str(runtime_notices), "--target", triple, "--features", "bundled-jpeg,portal" if target.startswith("linux") else "bundled-jpeg"])
+    features = windows_features if target == "win32-x64" else ("bundled-jpeg,portal" if target.startswith("linux") else "bundled-jpeg")
+    run(["python3", str(repo / "scripts/runtime-notices.py"), str(runtime_notices), "--target", triple, "--features", features])
     files = {str(p.relative_to(directory)): p for p in directory.rglob("*") if p.is_file() and not p.name.startswith(".")}
     files.update({"LICENSE": repo / "LICENSE", "NOTICE.frontend.txt": repo / "web/dist/NOTICE.frontend.txt", "NOTICE.runtime.txt": runtime_notices})
     archive_path = args.output / (target + ".tar.gz")

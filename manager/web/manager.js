@@ -25,35 +25,13 @@ import { enableCardOrder } from "./card-order.js";
     power_update_required: "更新远程桌面后可管理休眠", power_busy: "设备正在处理其他请求，请稍后重试。", power_not_applied: "休眠设置未完成，请检查被控设备上的系统授权或电源策略。",
     screen: "屏幕录制", input: "键盘与鼠标", granted: "已授权", denied: "未授权", needs_user_action: "待确认", unknown: "待检查",
     updating: "正在更新", disabled: "已关闭", running: "运行中", starting: "启动中", locked: "已锁屏", temporarily_unavailable: "暂不可连接", permission_required: "待授权", error: "启动失败", offline: "离线",
-    permissions: "请求设备权限", requesting: "等待设备确认", lockSetup: "启用锁屏访问", instanceManagedFallback: "版本和状态由 LightOS 管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
+    permissions: "请求设备权限", requesting: "等待设备确认", instanceManagedFallback: "版本和状态由 LightOS 管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
-    lockHelperUnavailable: "已授权，但 Windows 锁屏服务暂时不可用。请稍后重试，或在这台电脑上解锁。",
-    lockUpdate: "更新锁屏服务", lockRepair: "修复锁屏服务",
-    lockRepairHelp: "锁屏访问已授权，但服务未运行。请在解锁后的被控电脑上确认修复。",
-    lockStarting: "锁屏服务正在启动，原有授权仍然有效。",
-    lockDisabled: "Windows 已停用锁屏服务。请由这台电脑的管理员检查服务设置。",
-    lockStatusUnknown: "暂时无法检查 Windows 锁屏服务，不会重新申请授权。",
-    lockUpdateHelp: "更新会保留原有授权。请在对应的 Windows 登录桌面确认更新。",
-    lockUpdateLocked: "锁屏服务有可用更新。请在 Windows 电脑解锁后，从这里发起更新。",
-    lockAccessHelp: "如需锁屏访问，请在对应的 Windows 登录桌面确认安装锁屏服务。",
-    lockSending: "正在发送…", lockSendingHelp: "正在向 Windows 发送锁屏服务请求…",
-    lockDelivered: "Windows 已收到请求。",
-    lockAccessPending: "请在对应的 Windows 登录桌面确认“锁屏访问”弹窗。如需管理员授权，请在该电脑上操作，控制端无法代为确认。",
-    lockAccessDeferred: "未能确认请求已送达 Windows。请检查懒猫客户端是否在线后重试。",
-    lockNoResult: "未收到锁屏服务的处理结果。请查看 Windows 登录桌面的提示，必要时重试。",
-    lockRequestResults: {
-      console_required: "请使用对应的 Windows 账户登录并解锁桌面，在该桌面启动懒猫客户端后重试。",
-      session_changed: "Windows 登录会话已切换。请回到原账户的桌面后重试。",
-      prompt_failed: "Windows 未能显示确认窗口。请在该电脑上检查登录状态后重试。",
-      dispatch_failed: "锁屏服务请求未能送达。请检查 Windows 上的懒猫客户端和网络后重试。",
-      timed_out: "等待 Windows 确认超时。请重试并在对应的登录桌面确认。",
-      install_failed: "锁屏服务安装失败。请检查 Windows 管理员权限后重试。",
-      service_not_ready: "安装程序已退出，锁屏服务尚未就绪。请稍后重试。",
-      declined: "已在 Windows 上取消本次请求。可重新申请。",
-      unlock_required: "请先解锁 Windows 登录桌面，再重试。",
-      failed: "锁屏服务设置未完成。请检查 Windows 上的管理员确认后重试。",
-      submitted: "已提交安装请求。请在 Windows 登录桌面检查安装进度。",
-    },
+    lockHelperUnavailable: "这台电脑暂时无法在锁屏时连接。请先在 Windows 上解锁。",
+    lockStarting: "正在恢复锁屏时的连接，无需重新授权。",
+    lockPolicy: "Windows 不允许在锁屏时连接。请在这台电脑上解锁后再连接。",
+    lockSetupPending: "如果 Windows 显示管理员确认，请在这台电脑上完成。",
+    lockSetupIncomplete: "锁屏时暂不能连接。解锁后仍可使用远程桌面。",
     stopped: "桌面进程已退出，请重新进入桌面。", runtime: "懒猫远程", not_installed: "未安装", installedUnknown: "已安装（版本未知）", latest: "最新", install: "安装远程桌面", update: "更新远程桌面", instanceManaged: "由 LightOS 管理",
     client_update_required: "请先更新并重启这台设备上的懒猫 PC 客户端，再安装或更新远程桌面。",
     interruptNotice: "更新会中断当前远程桌面连接。确认后将自动关闭服务并更新，完成后恢复服务。", cancel: "取消", confirm: "确认", stopping: "关闭中",
@@ -83,35 +61,13 @@ import { enableCardOrder } from "./card-order.js";
     power_update_required: "Update remote desktop to manage sleep", power_busy: "Another request is in progress on this device. Try again shortly.", power_not_applied: "The sleep setting was not applied. Check approval and power policy on the device.",
     screen: "Screen", input: "Input", granted: "Granted", denied: "Not granted", needs_user_action: "Needs approval", unknown: "Not checked",
     updating: "Updating", disabled: "Disabled", running: "Running", starting: "Starting", locked: "Locked", temporarily_unavailable: "Temporarily unavailable", permission_required: "Needs permission", error: "Failed", offline: "Offline",
-    permissions: "Request access", requesting: "Waiting for approval", lockSetup: "Enable lock screen access", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
+    permissions: "Request access", requesting: "Waiting for approval", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
-    lockHelperUnavailable: "Access is approved, but the Windows lock screen is unavailable. Retry shortly or unlock the PC locally.",
-    lockUpdate: "Update lock screen service", lockRepair: "Repair lock screen service",
-    lockRepairHelp: "Lock screen access is approved, but the service isn't running. Confirm the repair on the unlocked PC.",
-    lockStarting: "The lock screen service is starting. Existing approval is still valid.",
-    lockDisabled: "Windows has disabled the lock screen service. Ask the administrator of this PC to check the service settings.",
-    lockStatusUnknown: "Cannot check the Windows lock screen service right now. No new approval will be requested.",
-    lockUpdateHelp: "Confirm the update on the signed-in Windows desktop. Existing access will be preserved.",
-    lockUpdateLocked: "A lock screen service update is available. Unlock the Windows computer before requesting the update here.",
-    lockAccessHelp: "To enable access while locked, confirm installation on the signed-in Windows desktop.",
-    lockSending: "Sending…", lockSendingHelp: "Sending the lock screen service request to Windows…",
-    lockDelivered: "Windows received the request. ",
-    lockAccessPending: "Confirm the prompt on the signed-in Windows desktop. Handle any administrator prompt locally on that PC.",
-    lockAccessDeferred: "Delivery to Windows could not be confirmed. Check that the Lazycat client is online and retry.",
-    lockNoResult: "No result received. Check the signed-in Windows desktop for a prompt before retrying.",
-    lockRequestResults: {
-      console_required: "Sign in with the correct Windows account, unlock its desktop and start the Lazycat client there before retrying.",
-      session_changed: "The Windows session changed. Return to the original account’s desktop and retry.",
-      prompt_failed: "Windows could not show the prompt. Check the signed-in desktop and retry.",
-      dispatch_failed: "The request could not reach Windows. Check the Lazycat client and network on the PC and retry.",
-      timed_out: "Windows confirmation timed out. Retry and confirm on the signed-in Windows desktop.",
-      install_failed: "Installation failed. Check administrator permissions on the PC and retry.",
-      service_not_ready: "The installer exited, but the lock screen service is not ready. Try again shortly.",
-      declined: "The request was cancelled on Windows. You can try again.",
-      unlock_required: "Unlock the Windows desktop and retry.",
-      failed: "Setup did not finish. Check the administrator prompt on Windows and retry.",
-      submitted: "Installation was requested. Check progress on the signed-in Windows desktop.",
-    },
+    lockHelperUnavailable: "This PC is temporarily unavailable while locked. Unlock it in Windows to connect.",
+    lockStarting: "Restoring access while locked. No new approval is needed.",
+    lockPolicy: "Windows does not allow connections while locked. Unlock the PC to connect.",
+    lockSetupPending: "If Windows asks for administrator approval, respond on this PC.",
+    lockSetupIncomplete: "This PC cannot be reached while locked yet. You can still connect after unlocking it.",
     stopped: "The desktop process exited. Open the desktop again.", runtime: "Lazycat Remote", not_installed: "Not installed", installedUnknown: "Installed (version unknown)", latest: "Latest", install: "Install remote desktop", update: "Update remote desktop", instanceManaged: "Managed by LightOS",
     client_update_required: "Update and restart the Lazycat PC client on this device before installing or updating remote desktop.",
     interruptNotice: "Updating will disconnect the current remote desktop session. Confirm to stop the service and update it. The service will resume when the update finishes.", cancel: "Cancel", confirm: "Confirm", stopping: "Stopping",
@@ -508,31 +464,6 @@ import { enableCardOrder } from "./card-order.js";
     grid.append(card); return card;
   }
   const toggleAction = item => item.access_enabled ? "stop" : "start";
-  // A successful POST may return the old permissions snapshot. Wait for
-  // the worker's report, without reviving the last failure on a retry.
-  function lockRequestStatus(card, item) {
-    const permissions = item.permissions;
-    const request = card.lockRequest;
-    const code = permissions.lock_screen_request_result;
-    const result = Object.hasOwn(copy.lockRequestResults, code) ? copy.lockRequestResults[code] : "";
-    if (request?.sending) return { waiting: true, message: copy.lockSendingHelp };
-    if (!permissions.requesting) {
-      if (!request) return { message: result };
-      if (result && (request.started || code !== request.previous)) {
-        card.lockRequest = undefined;
-        return { message: result };
-      }
-      if (request.error) return { message: request.error };
-      if (Date.now() >= request.until || item.runtime_error === "permission_check_failed") {
-        request.error = copy.lockNoResult;
-        return { message: request.error };
-      }
-    } else if (request) {
-      if (request.error) return { message: request.error };
-      request.started = true;
-    }
-    return { waiting: true, message: (request?.delivered ? copy.lockDelivered : "") + copy.lockAccessPending };
-  }
   function updateCard(card, item) {
     card.target = item;
     const p = card.parts, permissions = item.permissions || {}, deployment = item.deployment || { stage: "idle" };
@@ -553,37 +484,24 @@ import { enableCardOrder } from "./card-order.js";
     updateCover(p, item, icon);
     const mac = macDevice(item);
     const permissionApproved = permissions.screen === "granted" && permissions.input === "granted";
-    const windowsWithoutHelper = icon === "windows" && item.installed && permissions.lock_screen_authorized === false;
-    const lockAuthorizationMissing = windowsWithoutHelper && permissions.lock_screen_setup_required !== false;
-    const lockUpdate = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
-      permissions.lock_screen_update_available === true;
-    const lockRepair = icon === "windows" && item.installed && permissions.lock_screen_authorized === true && permissions.lock_screen_status === "stopped";
-    const needsSetup = lockAuthorizationMissing || lockUpdate || lockRepair;
-    const locked = needsSetup && (item.status === "locked" || ["session_locked", "lock_screen_ready"].includes(permissions.reason_code));
-    const consoleRequired = needsSetup && permissions.lock_screen_console_required === true;
-    const lockHelperUnavailable = icon === "windows" && item.installed && permissions.lock_screen_authorized === true &&
-      permissions.reason_code === "session_locked" && permissions.can_start === false;
-    const waitForUnlock = lockHelperUnavailable ||
-      windowsWithoutHelper && permissions.lock_screen_setup_required === false && permissions.reason_code === "session_locked";
-    card.needsLockSetup = needsSetup;
-    if (!needsSetup || locked || consoleRequired || item.update_available || active) card.lockRequest = undefined;
-    const lockStatus = needsSetup ? lockRequestStatus(card, item) : {};
-    const lockServiceState = icon === "windows" && item.installed ? permissions.lock_screen_status : undefined;
-    const windowsPermissionMessage = locked ? (lockUpdate ? copy.lockUpdateLocked : lockRepair ? copy.lockRepairHelp : copy.lockRequestResults.unlock_required)
-      : consoleRequired ? copy.lockRequestResults.console_required
-      : lockServiceState === "starting" ? copy.lockStarting
-      : lockServiceState === "disabled" ? copy.lockDisabled
-      : lockServiceState === "unavailable" ? copy.lockStatusUnknown
-      : waitForUnlock ? (lockHelperUnavailable ? copy.lockHelperUnavailable : copy.physicalLocked)
-      : !needsSetup ? "" : lockStatus.message || (item.runtime_error === "permission_check_failed" ? copy.lockNoResult
-        : lockUpdate ? copy.lockUpdateHelp : lockRepair ? copy.lockRepairHelp : copy.lockAccessHelp);
+    const windows = icon === "windows" && item.installed;
+    const lockUnavailable = windows && permissions.reason_code === "session_locked" && permissions.can_start === false;
+    const lockJob = windows ? item.windows_lock : null;
+    const lockWorking = !!lockJob && lockJob.phase !== "done";
+    const windowsPermissionMessage = lockWorking && lockJob.kind === "configure" ? copy.lockSetupPending
+      : lockUnavailable && (lockWorking || permissions.lock_screen_status === "starting") ? copy.lockStarting
+      : lockUnavailable && permissions.lock_screen_status === "disabled" ? copy.lockPolicy
+      : lockUnavailable ? copy.lockHelperUnavailable
+      : lockJob?.kind === "configure" && lockJob.phase === "done" &&
+        !["authorized", "no_action"].includes(lockJob.result) && permissions.lock_screen_status !== "running"
+        ? copy.lockSetupIncomplete : "";
     const runtimeAction = item.kind === "device" && item.managed &&
       (!item.installed || item.update_available || active || deployment.stage === "failed");
     const canRequest = item.kind === "device" && item.managed && item.installed && !runtimeAction;
     const state = item.status || (item.ready ? "running" : "disabled");
     const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
     const requestOnConnect = canRequest && canAskMac(item) && item.access_enabled && !permissions.requesting;
-    const canConnect = !item.current_device && item.online !== false && !lockHelperUnavailable && !active && !stopping && !stopPending && !processing &&
+    const canConnect = !item.current_device && item.online !== false && !lockUnavailable && !active && !stopping && !stopPending && !processing &&
       (requestOnConnect || canEnter && (!mac || permissionApproved)) && !(deferred && permissions.requesting);
     let badge = state;
     if (pending?.action === "start") badge = "starting";
@@ -638,11 +556,10 @@ import { enableCardOrder } from "./card-order.js";
     p.uninstall.disabled = p.toggle.disabled || stopping || stopPending || !item.can_install || !item.can_uninstall;
     const linuxRequest = linux && (permissions.request_mode === "system" || deferred);
     const linuxDetails = linux && !linuxRequest && (unavailable || physicalUnavailable);
-    const waiting = !mac && (permissions.requesting || pendingPermissions.has(item.id) || lockStatus.waiting);
-    p.request.hidden = !canRequest || waitForUnlock || locked || consoleRequired || (permissionApproved && !needsSetup)
-      || (linux && !linuxRequest && !linuxDetails);
-    p.request.textContent = card.lockRequest?.sending ? copy.lockSending : waiting ? copy.requesting : lockUpdate ? copy.lockUpdate
-      : lockRepair ? copy.lockRepair : lockAuthorizationMissing && permissionApproved ? copy.lockSetup : linuxDetails ? copy.details : copy.permissions;
+    const waiting = !mac && (permissions.requesting || pendingPermissions.has(item.id));
+    const windowsCanRequest = !windows || ["system", "settings"].includes(permissions.request_mode);
+    p.request.hidden = !canRequest || !windowsCanRequest || lockUnavailable || permissionApproved || (linux && !linuxRequest && !linuxDetails);
+    p.request.textContent = waiting ? copy.requesting : linuxDetails ? copy.details : copy.permissions;
     p.request.disabled = item.online === false || waiting || processing || stopping || stopPending;
     p.request.title = linux ? permissionHelp(item) : windowsPermissionMessage;
     p.connect.hidden = !canConnect;
@@ -657,18 +574,19 @@ import { enableCardOrder } from "./card-order.js";
       p.connect.removeAttribute("href");
     }
     const runtimeMessage = deployment.stage === "failed" ? deployment.error || copy.failedInstall
-      : needsSetup && item.runtime_error === "permission_check_failed" ? ""
+      : windows && item.runtime_error === "permission_check_failed" ? ""
       : item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "";
     const macHint = mac && canRequest && !permissionApproved;
-    if (macHint || needsSetup) p.request.setAttribute("aria-describedby", p.error.id);
+    if (macHint || windowsPermissionMessage) p.request.setAttribute("aria-describedby", p.error.id);
     else p.request.removeAttribute("aria-describedby");
     const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeAction ? "" : windowsPermissionMessage,
       runtimeMessage, clientUpdateRequired ? copy.client_update_required : "", macHint ? macPermissionsHelp(item) : "",
       runtimeAction ? "" : unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
-    card.classList.toggle("lock-setup", needsSetup && !runtimeAction);
+    const showWindowsNotice = !!windowsPermissionMessage && !runtimeAction;
+    card.classList.toggle("lock-setup", showWindowsNotice);
     if (p.error.textContent !== message) {
       p.error.textContent = message;
-      if (needsSetup) p.error.scrollTop = 0;
+      if (showWindowsNotice) p.error.scrollTop = 0;
     }
     p.error.hidden = !message;
     updatePermissionDialog(item);
@@ -702,11 +620,8 @@ import { enableCardOrder } from "./card-order.js";
       if (pendingActions.has(id)) return;
       pendingActions.set(id, { action, until: Date.now() + timeout });
     }
-    const lockRequest = action === "permissions" && card?.needsLockSetup
-      ? { sending: true, previous: card.target.permissions.lock_screen_request_result } : null;
-    if (lockRequest) card.lockRequest = lockRequest;
-    if (card) { card.actionError = ""; updateCard(card, card.target); }
     try {
+      if (card) { card.actionError = ""; updateCard(card, card.target); }
       const response = await fetch(`/api/hosts/${encodeURIComponent(id)}/${action}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(timeout) });
       if (response.redirected || response.status === 401) throw Error("login_required");
       if (!response.ok) {
@@ -716,12 +631,6 @@ import { enableCardOrder } from "./card-order.js";
       }
       warning.hidden = true;
       const reply = await response.json();
-      if (lockRequest) {
-        lockRequest.sending = false;
-        lockRequest.delivered = reply?.permission_request_delivered === true;
-        lockRequest.until = Date.now() + 8000;
-        if (reply?.permission_request_deferred === true) lockRequest.error = copy.lockAccessDeferred;
-      }
       if (["install", "update", "update-confirmed", "uninstall"].includes(action)) pendingActions.delete(id);
       const state = reply?.state;
       controlRevision += 1;
@@ -742,12 +651,8 @@ import { enableCardOrder } from "./card-order.js";
         return;
       }
       const message = error.name === "TimeoutError" ? copy.control_timeout : copy[error.message] || copy.failed;
-      if (lockRequest) {
-        lockRequest.sending = false;
-        lockRequest.error = message;
-      }
       if (!card?.isConnected || error.message === "login_required") { warning.textContent = message; warning.hidden = false; }
-      else if (!lockRequest) card.actionError = message;
+      else card.actionError = message;
       if (action === "permissions" && permissionDevice === id) document.getElementById("permission-feedback").textContent = message;
       if (card) updateCard(card, card.target);
     } finally {
@@ -820,7 +725,7 @@ import { enableCardOrder } from "./card-order.js";
     refreshMacPermissions();
     const transitioning = [...pendingActions.values()].some(p => p.action === "start" || p.action === "stop") || [...cards.values()].some(card => ["starting", "stopping"].includes(card.target.status));
     const active = [...cards.values()].some(card => !["idle", "completed", "failed"].includes(card.target.deployment?.stage || "idle"));
-    const requesting = [...cards.values()].some(card => card.target.permissions?.requesting || card.lockRequest && !card.lockRequest.error);
+    const requesting = [...cards.values()].some(({target}) => target.permissions?.requesting || target.windows_lock && target.windows_lock.phase !== "done");
     if (Date.now() - refreshedAt >= (transitioning ? 250 : active || requesting ? 1000 : 4000)) void load();
   }
   let timer, entering = false, controls = {}, viewerQuery = "";

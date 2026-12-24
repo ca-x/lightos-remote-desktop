@@ -233,6 +233,7 @@ const clientPairs: [string, string][] = [
   ["Desktop locked or temporarily unavailable.", "桌面已锁定或暂时不可用。"],
   ["Finish the prompt on the Windows PC, then reconnect.", "请先在被控电脑上处理 Windows 提示，再重新连接。"],
   ["Windows switched to a protected screen. If there is an administrator prompt, respond on the controlled PC.", "Windows 已切换到受保护的界面。如有管理员权限提示，请在被控电脑上处理。"],
+  ["Windows administrator confirmation", "Windows 管理员确认"],
   ["Enter your password on the system lock screen to unlock.", "在系统锁屏界面输入密码以解锁。"],
   ["Monitor disconnected. Select an available display.", "显示器已断开，请选择可用的显示器。"],
   ["Monitor standby could not be verified.", "未能确认本机显示器已停用，请检查虚拟显示器或切回物理桌面。"],

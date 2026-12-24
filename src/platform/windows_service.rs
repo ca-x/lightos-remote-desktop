@@ -1,5 +1,7 @@
 //! SCM supervisor for one pinned console user's interactive host.
 
+#[path = "windows_consent_mode.rs"]
+pub(super) mod consent_mode;
 #[path = "windows_lock_screen.rs"]
 pub(super) mod lock_screen;
 
@@ -136,7 +138,7 @@ fn binary_dir() -> Result<PathBuf> {
     Ok(known_folder(&FOLDERID_ProgramFiles)?.join("LightOS Remote Desktop"))
 }
 
-fn known_folder(id: &GUID) -> Result<PathBuf> {
+pub(super) fn known_folder(id: &GUID) -> Result<PathBuf> {
     let raw = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)? };
     let result = (|| -> Result<PathBuf> {
         ensure!(!raw.0.is_null(), "Windows known-folder path is empty");
@@ -523,6 +525,17 @@ fn write_secure_staging_file(
     sid: &str,
     write: impl FnOnce(&mut fs::File) -> Result<()>,
 ) -> Result<()> {
+    write_staging_file(path, sddl, write, |path| {
+        validate_managed_path(path, false, sid)
+    })
+}
+
+fn write_staging_file(
+    path: &Path,
+    sddl: &str,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+    validate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let descriptor = SecurityDescriptor::from_sddl(sddl)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -548,7 +561,7 @@ fn write_secure_staging_file(
         let _ = fs::remove_file(path);
     }
     result?;
-    let validation = validate_managed_path(path, false, sid);
+    let validation = validate(path);
     if validation.is_err() {
         let _ = fs::remove_file(path);
     }
@@ -958,7 +971,7 @@ fn supervise_loop(
         }
         if child.is_none() && ready && Instant::now() >= next_launch {
             let session = active.expect("ready session has an ID");
-            match SessionChild::launch(session, &owner_sid, &config) {
+            match SessionChild::launch(session, &owner_sid, &config, false) {
                 Ok(started) => {
                     launched_at = Instant::now();
                     child = Some(started);
@@ -992,24 +1005,35 @@ struct SessionChild {
 }
 
 impl SessionChild {
-    fn launch(session: u32, pinned_sid: &str, config: &Path) -> Result<Self> {
+    fn launch(session: u32, pinned_sid: &str, config: &Path, consent_host: bool) -> Result<Self> {
         let mut raw_token = HANDLE::default();
         unsafe {
             WTSQueryUserToken(session, &mut raw_token)
                 .context("obtain console user's process token")?
         };
-        let token = OwnedHandle::new(raw_token);
+        let user = OwnedHandle::new(raw_token);
         ensure!(
-            token_sid(token.raw())? == pinned_sid,
+            token_sid(user.raw())? == pinned_sid,
             "active console user differs from installed service owner"
         );
+        // The opt-in host is a separate process with SCM-held credentials,
+        // not a privileged input endpoint accessible to the desktop user.
+        let token = if consent_host {
+            lock_screen::enable_console_token_access()?;
+            lock_screen::system_token(session)?
+        } else {
+            user
+        };
         let logon_time = session_details(session)?.logon_time;
         ensure!(logon_time > 0, "console user has no active logon");
         let event_name = format!(
             "Global\\LightOSRemoteDesktopStop-{:032x}",
             rand::random::<u128>()
         );
-        let stop_event = secured_event(&event_name, pinned_sid)?;
+        let stop_event = secured_event(
+            &event_name,
+            if consent_host { "S-1-5-18" } else { pinned_sid },
+        )?;
         let executable = std::env::current_exe()?;
         let args = [
             executable.as_os_str().to_os_string(),
@@ -1138,28 +1162,44 @@ fn secured_event(name: &str, sid: &str) -> Result<OwnedHandle> {
 
 /// The native host awaits this named event after it has started its regular host loop.
 pub async fn wait_for_stop_event(name: String) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        ensure!(
-            name.starts_with("Global\\LightOSRemoteDesktopStop-") && name.len() < 128,
-            "invalid Windows service stop event name"
-        );
-        let name = wide(OsStr::new(&name));
-        let event = OwnedHandle::new(unsafe {
-            OpenEventW(
-                SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000),
-                false,
-                PCWSTR(name.as_ptr()),
-            )?
-        });
-        match unsafe { WaitForSingleObject(event.raw(), u32::MAX) } {
-            WAIT_OBJECT_0 => Ok(()),
-            WAIT_FAILED => Err(windows::core::Error::from_thread())
-                .context("wait for Windows service stop event"),
-            _ => bail!("Windows service stop event wait was interrupted"),
-        }
-    })
-    .await
-    .context("join Windows service stop waiter")?
+    ensure!(
+        name.starts_with("Global\\LightOSRemoteDesktopStop-") && name.len() < 128,
+        "invalid Windows service stop event name"
+    );
+    // A capture/input failure can independently stop the HTTP server. Don't
+    // leave runtime shutdown waiting for SCM to signal an already closed host.
+    let (result, received) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("windows-service-stop".into())
+        .spawn(move || {
+            let wait = || -> Result<()> {
+                let name = wide(OsStr::new(&name));
+                let event = OwnedHandle::new(unsafe {
+                    OpenEventW(
+                        SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000),
+                        false,
+                        PCWSTR(name.as_ptr()),
+                    )?
+                });
+                while !result.is_closed() {
+                    match unsafe { WaitForSingleObject(event.raw(), 250) } {
+                        WAIT_OBJECT_0 => return Ok(()),
+                        WAIT_TIMEOUT => {}
+                        WAIT_FAILED => {
+                            return Err(windows::core::Error::from_thread())
+                                .context("wait for Windows service stop event");
+                        }
+                        _ => bail!("Windows service stop event wait was interrupted"),
+                    }
+                }
+                Ok(())
+            };
+            let outcome = wait();
+            let _ = result.send(outcome);
+        })?;
+    received
+        .await
+        .context("Windows service stop waiter exited")?
 }
 
 fn settings_sddl(sid: &str, directory: bool) -> String {
@@ -1388,13 +1428,21 @@ fn validate_ancestor(path: &Path, allow_attributes: bool) -> Result<(fs::File, b
 }
 
 fn validate_managed_path(path: &Path, directory: bool, sid: &str) -> Result<()> {
-    validate_managed_path_policy(path, directory, sid, false)
+    open_managed_path_policy(path, directory, Some(sid), false).map(drop)
+}
+
+fn open_private_service_file(path: &Path) -> Result<fs::File> {
+    open_managed_path_policy(path, false, None, false)
+}
+
+fn validate_private_service_file(path: &Path) -> Result<()> {
+    open_private_service_file(path).map(drop)
 }
 
 // Only host.pending.json without stage.ready may have the old storage writer's
 // intermediate owner/user-write ACL. Its parent and SCM identity are checked first.
 fn validate_incomplete_pending_config(path: &Path, sid: &str) -> Result<()> {
-    validate_managed_path_policy(path, false, sid, true)
+    open_managed_path_policy(path, false, Some(sid), true).map(drop)
 }
 
 fn managed_file_owner_allowed(owner: &str, sid: &str, allow_incomplete_pending: bool) -> bool {
@@ -1408,12 +1456,12 @@ fn managed_user_ace_allowed(mask: u32, allow_incomplete_pending: bool) -> bool {
     allow_incomplete_pending || mask & MUTATING == 0
 }
 
-fn validate_managed_path_policy(
+fn open_managed_path_policy(
     path: &Path,
     directory: bool,
-    sid: &str,
+    sid: Option<&str>,
     allow_incomplete_pending: bool,
-) -> Result<()> {
+) -> Result<fs::File> {
     let flags = FILE_FLAG_OPEN_REPARSE_POINT.0
         | if directory {
             FILE_FLAG_BACKUP_SEMANTICS.0
@@ -1454,7 +1502,7 @@ fn validate_managed_path_policy(
     ensure!(!owner.0.is_null(), "Windows service file has no owner");
     let owner = sid_string(owner)?;
     ensure!(
-        managed_file_owner_allowed(&owner, sid, allow_incomplete_pending),
+        managed_file_owner_allowed(&owner, sid.unwrap_or_default(), allow_incomplete_pending),
         "Windows service file has an unexpected owner"
     );
     ensure!(!dacl.is_null(), "Windows service file has a null DACL");
@@ -1476,7 +1524,7 @@ fn validate_managed_path_policy(
         );
         let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
         let entry_sid = sid_string(PSID(ptr::addr_of!(entry.SidStart).cast_mut().cast()))?;
-        if entry_sid == sid {
+        if Some(entry_sid.as_str()) == sid {
             ensure!(
                 managed_user_ace_allowed(entry.Mask, allow_incomplete_pending),
                 "Windows service owner has write access"
@@ -1490,10 +1538,10 @@ fn validate_managed_path_policy(
         }
     }
     ensure!(
-        user_read,
+        sid.is_none() || user_read,
         "installed console user cannot read Windows service file"
     );
-    Ok(())
+    Ok(file)
 }
 
 fn apply_security(path: &Path, sddl: &str, directory: bool, sid: &str) -> Result<()> {

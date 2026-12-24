@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use axum::serve::{Listener, ListenerExt};
+use axum::serve::ListenerExt;
 use clap::{Parser, Subcommand};
 use lightos_remote_desktop::{
     config::Config,
@@ -44,6 +44,20 @@ enum Action {
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     ServiceRun,
+    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[command(hide = true)]
+    WindowsConsent {
+        #[arg(
+            long,
+            help = "Return the installed service to the normal desktop profile"
+        )]
+        disable: bool,
+        #[arg(long, conflicts_with = "disable")]
+        managed: bool,
+    },
+    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[command(hide = true)]
+    WindowsConsentSettings,
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     InstallLockScreenService {
@@ -115,9 +129,16 @@ async fn main() -> Result<()> {
         return lightos_remote_desktop::backend::x11::worker_main();
     }
     let mut cli = Cli::parse();
-    let subscriber = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-    );
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    #[cfg(windows)]
+    let filter = if matches!(&cli.command, Action::ServiceHost { .. }) {
+        // Even an inherited RUST_LOG must not log Windows input or its text.
+        filter.add_directive("enigo=off".parse().expect("valid input log filter"))
+    } else {
+        filter
+    };
+    let subscriber = tracing_subscriber::fmt().with_env_filter(filter);
     let client_log = if matches!(&cli.command, Action::Serve(_)) {
         match managed_log::ClientLog::open() {
             Ok(log) => log,
@@ -185,6 +206,10 @@ async fn main() -> Result<()> {
             }
             if let Some(verifier) = lightos_remote_desktop::agent::power::verifier() {
                 report["power_verifier"] = serde_json::Value::String(verifier);
+                #[cfg(windows)]
+                {
+                    report["windows_lock_lifecycle"] = serde_json::json!(true);
+                }
             }
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
@@ -193,6 +218,15 @@ async fn main() -> Result<()> {
         Action::RollbackService(options) => lightos_remote_desktop::install::service(options, true),
         #[cfg(target_os = "windows")]
         Action::ServiceRun => lightos_remote_desktop::platform::windows::run_service(),
+        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        Action::WindowsConsent { disable, managed } => {
+            lightos_remote_desktop::platform::windows::configure_consent_host(disable, managed)
+                .await
+        }
+        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        Action::WindowsConsentSettings => {
+            lightos_remote_desktop::platform::windows::show_consent_settings().await
+        }
         #[cfg(target_os = "windows")]
         Action::InstallLockScreenService {
             owner,
@@ -225,8 +259,15 @@ async fn main() -> Result<()> {
             config_file,
             stop_event,
         } => {
-            let settings = lightos_remote_desktop::install::HostSettings::load(&config_file)?;
-            serve(settings.config()?, stop_event).await
+            #[cfg(windows)]
+            let config = lightos_remote_desktop::platform::windows::service_host_settings(
+                &config_file,
+                stop_event.as_deref(),
+            )?;
+            #[cfg(target_os = "macos")]
+            let config =
+                lightos_remote_desktop::install::HostSettings::load(&config_file)?.config()?;
+            serve(config, stop_event).await
         }
         Action::Doctor(config) => doctor(&config),
         Action::Probe { config, expect_pid } => {
@@ -448,14 +489,24 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
     if std::env::var("LIGHTOS_REMOTE_DESKTOP_ENABLE").as_deref() == Ok("0") {
         return Ok(());
     }
-    let listener = tokio::net::TcpListener::bind((config.listen, config.port))
-        .await
-        .context("binding desktop HTTP listener")?
-        .tap_io(|stream| {
-            if let Err(error) = stream.set_nodelay(true) {
-                tracing::warn!(%error, "could not enable TCP_NODELAY");
-            }
-        });
+    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    let managed = lightos_remote_desktop::platform::windows::managed_consent_host();
+    #[cfg(not(all(windows, feature = "experimental-windows-consent")))]
+    let managed = false;
+    let listener = if managed {
+        None
+    } else {
+        Some(
+            tokio::net::TcpListener::bind((config.listen, config.port))
+                .await
+                .context("binding desktop HTTP listener")?
+                .tap_io(|stream| {
+                    if let Err(error) = stream.set_nodelay(true) {
+                        tracing::warn!(%error, "could not enable TCP_NODELAY");
+                    }
+                }),
+        )
+    };
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopping = cancelled.clone();
     let settings = config.clone();
@@ -476,12 +527,19 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
             return Ok(());
         }
     };
+    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    let (managed_listener, stop_relay) = if managed {
+        let (listener, stop) =
+            lightos_remote_desktop::platform::windows::start_consent_relay(config.password.clone());
+        (Some(listener), Some(stop))
+    } else {
+        (None, None)
+    };
     let state = AppState::with_host(config, host);
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let monitor = state.clone();
     let monitor_failed = failed.clone();
-    tracing::info!(address = %listener.local_addr()?, "Rust desktop HTTP listener started");
-    let result = axum::serve(listener, router(state.clone())).with_graceful_shutdown(async move {
+    let stop = async move {
         let mut ticks = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
@@ -498,9 +556,31 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
                 }
             }
         }
+        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        drop(stop_relay);
         monitor.backend.stop();
         monitor.shutdown_virtual_desktop();
-    }).await;
+    };
+    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    let result = if let Some(listener) = managed_listener {
+        axum::serve(listener, router(state.clone()))
+            .with_graceful_shutdown(stop)
+            .await
+    } else {
+        axum::serve(
+            listener.context("missing desktop HTTP listener")?,
+            router(state.clone()),
+        )
+        .with_graceful_shutdown(stop)
+        .await
+    };
+    #[cfg(not(all(windows, feature = "experimental-windows-consent")))]
+    let result = axum::serve(
+        listener.context("missing desktop HTTP listener")?,
+        router(state.clone()),
+    )
+    .with_graceful_shutdown(stop)
+    .await;
     state.backend.stop();
     state.shutdown_virtual_desktop();
     result?;

@@ -154,6 +154,14 @@ pub(super) async fn receive_commands(
                     break;
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    #[cfg(windows)]
+                    if crate::platform::windows::consent_host_enabled()
+                        && value["type"].as_str().is_some_and(|kind| {
+                            kind.starts_with("clipboard_") || kind == "security_options"
+                        })
+                    {
+                        continue;
+                    }
                     if value["type"] == "clipboard_paste_text"
                         && let Some(scope) = &clipboard
                     {
@@ -292,6 +300,61 @@ pub(super) async fn receive_commands(
                             };
                             let result = json!({"type":"security_options","status":status});
                             if controls.send(result.to_string().into()).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        #[cfg(windows)]
+                        Some("windows_desktop_input")
+                            if crate::platform::windows::consent_host_enabled() =>
+                        {
+                            let (Some(scope), Some(epoch)) = (&clipboard, value["epoch"].as_u64())
+                            else {
+                                continue;
+                            };
+                            if !frame_privacy_current(scope.backend.as_ref(), epoch) {
+                                continue;
+                            }
+                            let sensitive = scope.backend.lock_screen_epoch() == Some(epoch);
+                            if sensitive && !scope.backend.frame_is_fresh(Duration::from_secs(3)) {
+                                continue;
+                            }
+                            let Ok(command) =
+                                serde_json::from_value::<InputCommand>(value["command"].clone())
+                            else {
+                                continue;
+                            };
+                            let supported = match &command {
+                                InputCommand::Move { .. }
+                                | InputCommand::Button { .. }
+                                | InputCommand::Key { .. }
+                                | InputCommand::Scroll { .. } => true,
+                                InputCommand::Chord { .. } => !scope.backend.windows_consent(),
+                                InputCommand::Text { text } => {
+                                    sensitive && !text.chars().any(char::is_control)
+                                }
+                                _ => false,
+                            };
+                            if !supported || command.validate().is_err() {
+                                continue;
+                            }
+                            let moving = matches!(command, InputCommand::Move { .. });
+                            let mut guard = crate::backend::InputGuard::new(
+                                scope.stop.clone(),
+                                Instant::now() + Duration::from_millis(600),
+                            );
+                            guard.desktop_epoch = Some(epoch);
+                            guard.lock_screen_epoch = sensitive.then_some(epoch);
+                            let command = InputCommand::Guarded {
+                                command: Box::new(command),
+                                guard,
+                            };
+                            if moving {
+                                let _ = input.try_send(command);
+                            } else if !matches!(
+                                timeout(Duration::from_millis(200), input.send(command)).await,
+                                Ok(Ok(()))
+                            ) {
                                 break;
                             }
                             continue;
@@ -471,6 +534,10 @@ pub(super) async fn handle_parsed_command(
         .get("type")
         .and_then(|kind| kind.as_str())
         .unwrap_or_default();
+    #[cfg(windows)]
+    if crate::platform::windows::consent_host_enabled() && kind.starts_with("clipboard_") {
+        return Ok(None);
+    }
     match kind {
         #[cfg(windows)]
         "security_options" => {

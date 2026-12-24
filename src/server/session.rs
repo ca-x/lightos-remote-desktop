@@ -80,6 +80,10 @@ async fn announce(
         Err(_) => (json!([]), true),
     };
     let lock_screen_epoch = state.backend.lock_screen_epoch();
+    #[cfg(windows)]
+    let extras = !crate::platform::windows::consent_host_enabled();
+    #[cfg(not(windows))]
+    let extras = true;
     let mut manifest = json!({
         "type":"ready",
         "rtc": transport != VideoTransport::WebSocket,
@@ -87,14 +91,14 @@ async fn announce(
         "viewport": display_capabilities.resize && cfg!(any(windows,target_os="macos")),
         "lock_screen_epoch": lock_screen_epoch,
         "key_chords": true,
-        "text_clipboard": true,
-        "clipboard_text_input": state.backend.clipboard_text_input(),
-        "image_clipboard": state.backend.supports_image_clipboard(),
-        "clipboard_sync": state.backend.supports_clipboard_sync(),
-        "upload": true,
-        "clipboard_binary": true,
-        "rich_clipboard": true,
-        "clipboard_session": Some(cursor_scope.token()),
+        "text_clipboard": extras,
+        "clipboard_text_input": extras && state.backend.clipboard_text_input(),
+        "image_clipboard": extras && state.backend.supports_image_clipboard(),
+        "clipboard_sync": extras && state.backend.supports_clipboard_sync(),
+        "upload": extras,
+        "clipboard_binary": extras,
+        "rich_clipboard": extras,
+        "clipboard_session": extras.then(|| cursor_scope.token()),
         "backend_selection": true,
         "video_request_ids": true,
         "video_scaling": true,
@@ -129,7 +133,12 @@ async fn announce(
     manifest["standby_supported"] = cfg!(any(windows, target_os = "macos")).into();
     #[cfg(windows)]
     {
-        manifest["security_options"] = true.into();
+        manifest["security_options"] = extras.into();
+        manifest["windows_consent"] = state.backend.windows_consent().into();
+        manifest["preview_allowed"] = extras.into();
+        if !extras {
+            manifest["desktop_epoch"] = state.backend.privacy_epoch().into();
+        }
     }
     if state.desktop == DesktopMode::Virtual && state.uses_viewport() {
         manifest["outputs"] = json!([]);

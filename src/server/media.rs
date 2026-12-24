@@ -45,6 +45,7 @@ pub(super) struct Media<'a> {
     pub frames: desktop::Frames,
     observed_epoch: u64,
     lock_screen_epoch: Option<u64>,
+    announced_desktop_epoch: Option<u64>,
     capture_paused: bool,
     protected_desktop: bool,
     bounds: VideoBounds,
@@ -85,6 +86,7 @@ impl<'a> Media<'a> {
             events,
             frames,
             lock_screen_epoch,
+            announced_desktop_epoch: None,
             observed_epoch: state.backend.privacy_epoch(),
             capture_paused: false,
             protected_desktop: false,
@@ -111,7 +113,9 @@ impl<'a> Media<'a> {
         self.rtc.as_ref().is_some_and(|link| link.live)
     }
     fn socket_video(&self) -> bool {
-        self.transport != VideoTransport::WebRtc
+        // Consent frames must follow their privacy marker on the same
+        // ordered connection rather than arriving ahead of it over RTC.
+        self.transport != VideoTransport::WebRtc || self.state.backend.windows_consent()
     }
     fn live_link(&self) -> Option<&rtc::Link> {
         self.rtc.as_ref().filter(|link| link.live)
@@ -161,8 +165,26 @@ impl<'a> Media<'a> {
         }
     }
 
+    fn desktop_epoch_pending(&self, epoch: u64) -> bool {
+        #[cfg(windows)]
+        let strict_epochs = crate::platform::windows::consent_host_enabled();
+        #[cfg(not(windows))]
+        let strict_epochs = false;
+        strict_epochs && self.announced_desktop_epoch != Some(epoch)
+    }
+
+    fn desktop_epoch_to_announce(&mut self, epoch: u64) -> Option<u64> {
+        if self.desktop_epoch_pending(epoch) {
+            self.announced_desktop_epoch = Some(epoch);
+            Some(epoch)
+        } else {
+            None
+        }
+    }
+
     async fn pause(&mut self, writer: &mut Writer, protected_desktop: bool) -> Result<(), Closed> {
         self.capture_paused = true;
+        self.announced_desktop_epoch = None;
         self.protected_desktop = protected_desktop;
         let mut status = json!({"type":"desktop_state","available":false});
         if protected_desktop {
@@ -234,7 +256,11 @@ impl<'a> Media<'a> {
         };
         Ok(Gate {
             enabled: ((!self.first_sent && !live) || self.state.codec_capabilities.initialized())
-                && (writable || self.capture_paused || self.state.backend.paused()),
+                && (writable
+                    || self.capture_paused
+                    || self.state.backend.paused()
+                    || self.desktop_epoch_pending(epoch)
+                    || self.state.backend.lock_screen_epoch() != self.lock_screen_epoch),
             refresh: !self.capture_paused && refresh,
             deadline,
             refine_at: self.detail.deadline(),

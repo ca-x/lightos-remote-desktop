@@ -1,6 +1,9 @@
 package main
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 const removedVersion = "0.0.0-uninstalled"
 
@@ -35,7 +38,7 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		writeFailure(w, 409, "client_update_required")
 		return
 	}
-	if record.starting || record.stop != nil && record.stop.running {
+	if record.starting || record.stop != nil && record.stop.running || h.windowsLockPending(id, record) {
 		h.mu.Unlock()
 		writeFailure(w, 409, "desktop_control_busy")
 		return
@@ -43,6 +46,7 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 	updated := record
 	updated.packageCommand = true
 	h.hosts[id] = updated
+	h.consent[id].closeStreams()
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
@@ -51,6 +55,7 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		if current.sameDevice(record) {
 			current.packageCommand = false
 			h.hosts[id] = current
+			h.observeWindowsLock(id, current)
 		}
 	}()
 	removing := action == "uninstall"
@@ -116,6 +121,14 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		}
 		if state, ok := reply["state"].(map[string]any); ok {
 			current.registration.Agent = state
+		}
+		if removing {
+			delete(h.windowsDesktopSetups, id)
+		} else if record.registration.Agent["target"] == "win32-x64" {
+			if h.windowsDesktopSetups == nil {
+				h.windowsDesktopSetups = make(map[string]*windowsDesktopSetup)
+			}
+			h.windowsDesktopSetups[id] = &windowsDesktopSetup{host: record, until: time.Now().Add(5 * time.Minute)}
 		}
 		h.hosts[id] = current
 		h.persist()

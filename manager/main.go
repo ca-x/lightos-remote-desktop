@@ -32,24 +32,26 @@ type desktopTarget struct {
 	RuntimeError       string         `json:"runtime_error,omitempty"`
 	agent              map[string]any
 
-	Kind            string         `json:"kind"`
-	DeviceID        string         `json:"device_id,omitempty"`
-	CanConnect      bool           `json:"can_connect"`
-	CurrentDevice   bool           `json:"current_device,omitempty"`
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Platform        string         `json:"platform,omitempty"`
-	URL             string         `json:"url"`
-	RequiresConsent bool           `json:"requires_consent,omitempty"`
-	Managed         bool           `json:"managed"`
-	Online          bool           `json:"online"`
-	Enabled         bool           `json:"enabled"`
-	Ready           bool           `json:"ready"`
-	Status          string         `json:"status,omitempty"`
-	Permissions     map[string]any `json:"permissions,omitempty"`
-	PowerSupported  bool           `json:"power_supported,omitempty"`
-	PermissionCheck bool           `json:"permission_check,omitempty"`
-	Preview         string         `json:"preview,omitempty"`
+	Kind            string             `json:"kind"`
+	DeviceID        string             `json:"device_id,omitempty"`
+	CanConnect      bool               `json:"can_connect"`
+	CurrentDevice   bool               `json:"current_device,omitempty"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Platform        string             `json:"platform,omitempty"`
+	URL             string             `json:"url"`
+	RequiresConsent bool               `json:"requires_consent,omitempty"`
+	Managed         bool               `json:"managed"`
+	Online          bool               `json:"online"`
+	Enabled         bool               `json:"enabled"`
+	Ready           bool               `json:"ready"`
+	Status          string             `json:"status,omitempty"`
+	Permissions     map[string]any     `json:"permissions,omitempty"`
+	WindowsConsent  bool               `json:"windows_consent,omitempty"`
+	WindowsLock     *windowsLockStatus `json:"windows_lock,omitempty"`
+	PowerSupported  bool               `json:"power_supported,omitempty"`
+	PermissionCheck bool               `json:"permission_check,omitempty"`
+	Preview         string             `json:"preview,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -143,6 +145,7 @@ func main() {
 	mux.HandleFunc("/api/control-preferences", preferences)
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)
+	mux.HandleFunc("/api/windows-consent/{registration}/{mode}", s.hosts.consentPeer)
 	mux.HandleFunc("POST /api/power-worker/{registration}/{phase}", s.hosts.powerWorker)
 	mux.HandleFunc("/api/hosts/{id}/{action}", s.hosts.control)
 	mux.HandleFunc("/api/previews/{id}", s.preview)

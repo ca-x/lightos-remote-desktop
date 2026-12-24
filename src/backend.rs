@@ -141,6 +141,9 @@ pub trait DesktopBackend: Send + Sync {
     fn windows_protected_desktop(&self) -> bool {
         false
     }
+    fn windows_consent(&self) -> bool {
+        false
+    }
     /// Identifies the current system lock screen, when it accepts remote input.
     fn lock_screen_epoch(&self) -> Option<u64> {
         None
@@ -434,6 +437,8 @@ pub struct InputGuard {
     pub(crate) cancellation: CancellationToken,
     pub(crate) lock_cancellation: Option<CancellationToken>,
     pub(crate) lock_screen_epoch: Option<u64>,
+    #[cfg(windows)]
+    pub(crate) desktop_epoch: Option<u64>,
     pub(crate) deadline: Instant,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) probe: Option<Arc<TextProbe>>,
@@ -450,6 +455,8 @@ impl InputGuard {
             cancellation,
             lock_cancellation: None,
             lock_screen_epoch: None,
+            #[cfg(windows)]
+            desktop_epoch: None,
             deadline,
             #[cfg(all(test, target_os = "linux"))]
             probe: None,

@@ -75,11 +75,7 @@ pub async fn call(
         .send()
         .await?
         .error_for_status()?;
-    ensure!(
-        reply.content_length().unwrap_or(0) <= 1024 * 1024,
-        "shell response too large"
-    );
-    let bytes = reply.bytes().await?;
+    let bytes = super::bounded_body(reply, 1024 * 1024).await?;
     let mut cursor = 0;
     let mut message = None;
     let mut successful = false;

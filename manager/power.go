@@ -49,7 +49,7 @@ func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	p, _ := record.registration.Agent["permissions"].(map[string]any)
-	if h.powerJobs[id] != nil || time.Now().Before(h.permissionPrompts[id]) || p["requesting"] == true {
+	if h.powerJobs[id] != nil || time.Now().Before(h.permissionPrompts[id]) || p["requesting"] == true || h.windowsLockPending(id, record) {
 		h.mu.Unlock()
 		writeFailure(w, 409, "power_busy")
 		return
@@ -142,6 +142,9 @@ func (h *hostRegistry) powerWorker(w http.ResponseWriter, r *http.Request) {
 	if !ok || record.owner != owner(r) || !record.until.After(time.Now()) || !record.isCurrentDevice(currentDeviceID(r)) || len(key) != 64 ||
 		(verifier != "" && subtle.ConstantTimeCompare([]byte(verifier), []byte(hex.EncodeToString(sum[:]))) != 1) {
 		writeFailure(w, 403, "device_unavailable")
+		return
+	}
+	if h.windowsLockWorker(w, r, id, record, verifier != "") {
 		return
 	}
 	job := h.powerJobs[id]

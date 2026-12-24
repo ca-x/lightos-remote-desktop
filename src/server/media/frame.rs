@@ -68,11 +68,17 @@ impl Media<'_> {
         };
         self.guard(epoch)?;
         let current = self.state.backend.lock_screen_epoch();
-        if self.capture_paused || current != self.lock_screen_epoch {
+        let desktop_epoch = self.desktop_epoch_to_announce(epoch);
+        if self.capture_paused || current != self.lock_screen_epoch || desktop_epoch.is_some() {
             self.capture_paused = false;
             self.lock_screen_epoch = current;
-            write(writer,text(json!({"type":"desktop_state","available":true,
-                "lock_screen_epoch":current,"audio":self.state.config.audio&&self.state.audio.available()}))).await?;
+            let mut notice = json!({"type":"desktop_state","available":true,
+                "lock_screen_epoch":current,"windows_consent":self.state.backend.windows_consent(),
+                "audio":self.state.config.audio&&self.state.audio.available()});
+            if let Some(epoch) = desktop_epoch {
+                notice["desktop_epoch"] = epoch.into();
+            }
+            write(writer, text(notice)).await?;
             self.guard(epoch)?;
         }
         // Observe resume while ICE is pending without bootstrapping a socket
@@ -319,7 +325,9 @@ impl Media<'_> {
         let bootstrap = self.bootstrap()?;
         let frame = self.capture(writer).await?;
         let picture = self.plan(&frame, changed, refresh);
-        let video = !bootstrap && (self.pipeline.socket_h264 || self.live());
+        let video = !bootstrap
+            && !self.state.backend.windows_consent()
+            && (self.pipeline.socket_h264 || self.live());
         let pixels = self.pixels(frame, &picture, video).await?;
         if bootstrap && self.pipeline.socket_h264 {
             // A static desktop still needs a keyframe once probes complete.

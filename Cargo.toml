@@ -23,6 +23,8 @@ path = "src/main.rs"
 [features]
 portal = ["dep:ashpd", "dep:pipewire", "dep:configparser", "dep:wayland-protocols-plasma"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
+# Service-backed Windows consent requires separate isolated acceptance.
+experimental-windows-consent = ["dep:tokio-tungstenite"]
 
 [dependencies]
 lzc-rtc = { git = "https://github.com/ponzS/lzc-rtc.git", rev = "13543249c6f7bd49a3db87834f52ca35790a18a9", features = ["data-channel"] }
@@ -78,11 +80,12 @@ enigo = { version = "0.6.1", default-features = false, features = ["platform_spe
 keycode = "1.0.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tokio-tungstenite = { version = "0.29", optional = true, default-features = false, features = ["handshake"] }
 clipboard-win = "5.4.3"
 windows-capture = "2.0.1"
 windows-service = "0.8.1"
 wasapi = "0.26"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_System_EventLog", "Win32_System_Power", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Environment", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Memory", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi_Common", "Win32_UI_HiDpi", "Win32_System_JobObjects", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Foundation_Metadata", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Security_ExchangeActiveSyncProvisioning"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_System_Services", "Win32_System_EventLog", "Win32_System_Power", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Environment", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Memory", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi_Common", "Win32_UI_HiDpi", "Win32_System_JobObjects", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Foundation_Metadata", "Graphics_Capture", "Security_Authorization_AppCapabilityAccess", "Security_ExchangeActiveSyncProvisioning"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8"

@@ -150,6 +150,15 @@ pub trait NativeCapture: Send {
 pub enum NativeSurface {
     Desktop,
     LockScreen,
+    #[cfg(windows)]
+    WindowsConsent(u64),
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl NativeSurface {
+    pub fn sensitive(self) -> bool {
+        self != Self::Desktop
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -161,6 +170,8 @@ pub enum NativeAccess {
     // must never be routed through the Windows lock-screen worker.
     #[cfg(windows)]
     Protected,
+    #[cfg(windows)]
+    AwaitingWindowsConsent,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -175,7 +186,7 @@ impl NativeAccess {
     pub fn is_protected(self) -> bool {
         #[cfg(windows)]
         {
-            self == Self::Protected
+            matches!(self, Self::Protected | Self::AwaitingWindowsConsent)
         }
         #[cfg(not(windows))]
         {
