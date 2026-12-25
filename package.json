@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@headlessui/react": "^2.2.10",
-    "@radix-ui/react-menubar": "^1.2.1",
     "i18next": "^26.5.4",
     "lucide-react": "^1.61.0",
     "react": "^19.3.1",

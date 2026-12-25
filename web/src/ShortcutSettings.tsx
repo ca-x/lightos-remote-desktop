@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { KEY_CODES } from "./client";
 import { MOBILE_ROWS, type MobileShortcut } from "./mobile";
 import { preferenceValue, shortcutKey } from "./preferences";
+import { Select } from "./Select";
 
 const modifiers = { ControlLeft:"Ctrl", AltLeft:"Alt", ShiftLeft:"Shift", MetaLeft:"Super" };
 const names: Record<string,string> = {
@@ -36,13 +37,15 @@ interface Props {
   change:(items:MobileShortcut[])=>void;
   close:()=>void;
   syncFailed:boolean;
+  customPicker?:boolean;
 }
 
-export function ShortcutSettings({items,change,close,syncFailed}:Props) {
+export function ShortcutSettings({items,change,close,syncFailed,customPicker=false}:Props) {
   const {t} = useTranslation();
   const [editing,setEditing] = useState<{index:number; item:MobileShortcut} | null>(null);
   const [reset,setReset] = useState(false);
   const [label,setLabel] = useState("");
+  const KeyPicker = customPicker ? Select : "select";
   const draft = editing?.item;
   const index = editing?.index ?? -1;
   const editingExisting = index >= 0;
@@ -82,7 +85,7 @@ export function ShortcutSettings({items,change,close,syncFailed}:Props) {
     }}>
       <section className="settings-section">
         <label className="touch-option">{t("mainKey")}
-          <select value={draft.text ? "text:"+draft.text : key} onChange={event=>{
+          <KeyPicker id="shortcut-edit-key" aria-label={t("mainKey")} value={draft.text ? "text:"+draft.text : key} onChange={event=>{
             const code=event.target.value;
             const item:MobileShortcut = code.startsWith("text:") ? {label:"",text:code.slice(5)}
               : Object.hasOwn(modifiers,code) ? {label:"",key:code,modifier:true}
@@ -92,7 +95,7 @@ export function ShortcutSettings({items,change,close,syncFailed}:Props) {
             {Object.keys(KEY_CODES).filter(code=>! /^(Shift|Alt|Meta|Control)Right$/.test(code)).map(code=>
               <option key={code} value={code}>{keyName(code)}</option>)}
             {["/","-","~","$"].map(text=><option key={text} value={"text:"+text}>{text}</option>)}
-          </select>
+          </KeyPicker>
         </label>
         {!sticky && !draft.text && <div className="shortcut-modifiers" role="group" aria-label={t("modifiers")}>
           {Object.entries(modifiers).map(([code,title])=>{

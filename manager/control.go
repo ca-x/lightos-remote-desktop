@@ -99,7 +99,8 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
 		return
 	}
-	if job := h.powerJobs[id]; job != nil && (action == "update" || action == "update-confirmed" || action == "permissions" || action == "uninstall" && job.action != "read") {
+	runtimeAction := action == "install" || action == "update" || action == "update-confirmed" || action == "uninstall"
+	if job := h.powerJobs[id]; job != nil && (action == "permissions" || runtimeAction && job.action != "read") {
 		h.mu.Unlock()
 		writeFailure(w, 409, "power_busy")
 		return
@@ -115,7 +116,7 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		h.allowPermissionPrompt(id)
 		promptUntil = h.permissionPrompts[id]
 	}
-	if action == "install" || action == "update" || action == "update-confirmed" || action == "uninstall" {
+	if runtimeAction {
 		h.changeRuntime(w, r, id, record, action)
 		return
 	}

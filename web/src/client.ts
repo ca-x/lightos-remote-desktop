@@ -6,11 +6,11 @@ import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { readVideoTransport, saveVideoTransport, videoTransport, preferenceValue, remoteInputKey, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
+import { readVideoTransport, saveVideoTransport, videoTransport, remoteInputKey, mobilePCRemoteInputKey, readMobilePCRemoteInput, saveMobilePCRemoteInput, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
-import type { ClientOptions, DesktopChoice, DesktopOutput, Elements, SessionView, ToolbarEdge } from "./types";
+import type { ClientOptions, DesktopChoice, DesktopOutput, Elements, SessionView } from "./types";
 import { createMobileControls, mobileResolution } from "./mobile";
 import { createCursorLayer, createLocalPointerVisibility } from "./cursor";
 import { createUploads } from "./uploads";
@@ -341,7 +341,9 @@ export function createClient(options: ClientOptions = {}) {
   let clipboardTextInput = false;
   let clipboardSession:string|null=null;
   let clipboardSync=false;
-  let remoteInput = !isMobilePlatform() && readPreference(remoteInputKey,["on","off"] as const,"on") === "on";
+  const mobilePlatform = isMobilePlatform();
+  let remoteInput = mobilePlatform ? readMobilePCRemoteInput() : readPreference(remoteInputKey, ["on", "off"] as const, "on") === "on";
+  const usesRemoteInput = () => remoteInput && (!mobilePlatform || mobileLandscape);
   let localPasteShift = false;
   const keyboardInput = element("mobile-input");
   const tabletInput = document.getElementById("tablet-input") as HTMLTextAreaElement | null;
@@ -440,7 +442,6 @@ export function createClient(options: ClientOptions = {}) {
     else if (!ready && connection.failure) desktopStatus(connection.failure);
     else if (connected || reason) desktopStatus([connected, reason].filter(Boolean).join("；"));
     updateControls();
-    layoutTools();
   }
 
   function cancelVirtualDisplayWait() {
@@ -698,77 +699,6 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
   const toolHandle = element("tools-toggle");
-  const tools = element("tools");
-  const toolPositionKey = "lightos-desktop-toolbar-position";
-  let toolPosition = { edge: "right", ratio: 0.5 };
-  let toolDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number; x: number; y: number; moved: boolean } | null = null;
-  let suppressToolClick = false;
-  function restoreToolPosition() {
-    try {
-      const saved = JSON.parse(preferenceValue(toolPositionKey) ?? "null");
-      if (["left", "right", "top", "bottom"].includes(saved?.edge) && Number.isFinite(saved.ratio)) {
-        toolPosition = { edge: saved.edge, ratio: Math.max(0, Math.min(1, saved.ratio)) };
-      }
-    } catch {}
-  }
-  restoreToolPosition();
-
-  function nearestToolEdge(centerX: number, centerY: number, width: number, height: number): ToolbarEdge {
-    const distances = { left: centerX, right: width - centerX, top: centerY, bottom: height - centerY };
-    return (Object.keys(distances) as ToolbarEdge[]).reduce((nearest, candidate) => distances[candidate] < distances[nearest] ? candidate : nearest);
-  }
-
-  function layoutTools(point: {x: number; y: number} | null = toolDrag?.moved ? toolDrag : null) {
-    const bounds = mobile?.toolbarBounds();
-    const width = bounds?.width || window.innerWidth || 1280;
-    const height = bounds ? bounds.height - bounds.bar : window.innerHeight || 720;
-    const originX = bounds?.left ?? 0;
-    const originY = bounds?.top ?? 0;
-    const handleWidth = toolHandle.offsetWidth || 40;
-    const handleHeight = toolHandle.offsetHeight || 40;
-    const maxX = Math.max(12, width - handleWidth - 12);
-    const maxY = Math.max(12, height - handleHeight - 12);
-    const horizontal = toolPosition.edge === "top" || toolPosition.edge === "bottom";
-    const left = point ? Math.max(12, Math.min(maxX, point.x - originX)) :
-      horizontal ? 12 + toolPosition.ratio * (maxX - 12) : toolPosition.edge === "left" ? 12 : maxX;
-    const top = point ? Math.max(12, Math.min(maxY, point.y - originY)) :
-      horizontal ? toolPosition.edge === "top" ? 12 : maxY : 12 + toolPosition.ratio * (maxY - 12);
-    tools.style.setProperty("--tool-x", `${left + originX}px`);
-    tools.style.setProperty("--tool-y", `${top + originY}px`);
-    const leftSpace = Math.max(0, left - 12);
-    const rightSpace = Math.max(0, width - 12 - left - handleWidth);
-    const directionEdge = point ? nearestToolEdge(left + handleWidth / 2, top + handleHeight / 2, width, height) : toolPosition.edge;
-    tools.setAttribute("data-edge", directionEdge);
-    options.onToolbarDock?.(directionEdge as ToolbarEdge);
-    const expandLeft = directionEdge === "right" || (directionEdge === "top" || directionEdge === "bottom") && leftSpace > rightSpace;
-    tools.style.setProperty("--panel-max-width", `${Math.max(40, expandLeft ? leftSpace : rightSpace)}px`);
-    tools.setAttribute("data-expand", expandLeft ? "left" : "right");
-    // Keep the horizontal expansion direction separate from the dock edge:
-    // top/bottom show vertical arrows until the toolbar opens.
-    options.onToolbarDirection?.(expandLeft ? "left" : "right");
-    // After first open only the clip changes during expansion, so
-    // closing and rapid reversals never remeasure an intermediate animation.
-    const panel = element("tool-panel");
-    const panelWidth = panel.offsetWidth || panel.getBoundingClientRect().width;
-    const panelHeight = panel.offsetHeight || panel.getBoundingClientRect().height;
-    const panelX = expandLeft ? -panelWidth : handleWidth;
-    const desiredY = (handleHeight - panelHeight) / 2;
-    const panelY = Math.max(12 - top, Math.min(height - 12 - top - panelHeight, desiredY));
-    const shellX = Math.min(0, panelX), shellY = Math.min(0, panelY);
-    const shellWidth = Math.max(handleWidth, panelX + panelWidth) - shellX;
-    const shellHeight = Math.max(handleHeight, panelY + panelHeight) - shellY;
-    for (const [name, value] of Object.entries({
-      "shell-x": shellX, "shell-y": shellY, "shell-width": shellWidth, "shell-height": shellHeight,
-      "panel-x": panelX - shellX, "panel-y": panelY - shellY,
-      "clip-top": -shellY, "clip-right": shellWidth + shellX - handleWidth,
-      "clip-bottom": shellHeight + shellY - handleHeight, "clip-left": -shellX,
-    })) tools.style.setProperty(`--${name}`, `${value}px`);
-  }
-
-  function saveToolPosition() {
-    savePreference(toolPositionKey, JSON.stringify(toolPosition));
-    layoutTools();
-  }
   let metricsTimer: Timer | null = null;
   let metricsStarted = 0;
   let renderedFrames = 0;
@@ -818,7 +748,9 @@ export function createClient(options: ClientOptions = {}) {
     });
   }
   function syncLandscape() {
-    const rotated = mobileLandscape && !landscapeViewport();
+    // The native IME follows the device, not the CSS rotation. While it's
+    // open, align the picture with the device without leaving PC controls.
+    const rotated = mobileLandscape && !mobile?.keyboardActive() && !landscapeViewport();
     if (pictureRotated === rotated) return;
     if (rotated) mobile?.hideKeyboard();
     release();
@@ -1208,18 +1140,16 @@ export function createClient(options: ClientOptions = {}) {
 
   function message(value: string) { setText("message", value); }
 
+  function prepareTools() { lightBook?.cancel(); release(); unlockKeyboard(); }
+
   function setToolsOpen(open: boolean, focus = false) {
-    if (open) { lightBook?.cancel(); release(); unlockKeyboard(); }
+    if (open) prepareTools();
     if (options.onToolsOpen) {
       options.onToolsOpen(open, focus);
-      requestAnimationFrame(() => { if (!destroyed) layoutTools(); });
       return;
     }
     element("tool-panel").hidden = !open;
-    tools.classList.toggle("is-open", open);
     element("tools-toggle").setAttribute("aria-expanded", String(open));
-    element("tools-toggle").setAttribute("aria-label", open ? "收起桌面工具栏" : "打开桌面工具栏");
-    layoutTools();
     if (focus) (open ? toolHandle : canvas).focus({ preventScroll: true });
   }
 
@@ -1260,7 +1190,7 @@ export function createClient(options: ClientOptions = {}) {
       fullscreen: isDesktopFullscreen(),
       strategy: strategyPreference, transport: transportPreference, width: sourceWidth, height: sourceHeight,
       macCursor: remoteMac && lockScreenEpoch === null ? macCursor : undefined,
-      keyboardCaptured, remoteInput, version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
+      keyboardCaptured, remoteInput: usesRemoteInput(), version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
     };
     if (publishedView && (Object.keys(next) as (keyof SessionView)[]).every((key) => publishedView![key] === next[key])) return;
     publishedView = next;
@@ -2066,10 +1996,7 @@ export function createClient(options: ClientOptions = {}) {
   listen(window,"storage",({key,newValue}) => {
     if (key === macCursorKey || key === null) {
       applyMacCursor(readPreference(macCursorKey, macCursorModes, "always"));
-    } else if (key === toolPositionKey && !toolDrag) {
-      restoreToolPosition();
-      layoutTools();
-    } else if (key === remoteInputKey && !mobile?.isTouch() && !!newValue && remoteInput !== (newValue === "on")) {
+    } else if (key === (mobilePlatform ? mobilePCRemoteInputKey : remoteInputKey) && !!newValue && remoteInput !== (newValue === "on")) {
       release();
       remoteInput = newValue === "on";
       unlockKeyboard();
@@ -2247,75 +2174,9 @@ export function createClient(options: ClientOptions = {}) {
     clipboard.send({ type: "clipboard_paste_text", text, shift, ...(html?{html}:{}) });
   }
 
-  listen(toolHandle, "click", (event) => {
-    if (suppressToolClick && event.detail !== 0) {
-      suppressToolClick = false; event.preventDefault(); event.stopImmediatePropagation(); return;
-    }
-    if (!options.onToolsOpen) setToolsOpen(Boolean(element("tool-panel").hidden), true);
-  }, { capture: true });
-  listen(toolHandle, "pointerdown", (event) => {
-    if (event.button !== 0 || toolDrag) return;
-    suppressToolClick = false;
-    const bounds = toolHandle.getBoundingClientRect();
-    const start = mobile?.toolbarPoint(event.clientX, event.clientY) ?? { x: event.clientX, y: event.clientY };
-    const topLeft = pictureRotated ? mobile!.toolbarPoint(bounds.right, bounds.top) : { x: bounds.left, y: bounds.top };
-    toolDrag = { id: event.pointerId, startX: start.x, startY: start.y,
-      offsetX: start.x - topLeft.x, offsetY: start.y - topLeft.y,
-      x: topLeft.x, y: topLeft.y, moved: false };
-    toolHandle.setPointerCapture(event.pointerId);
+  listen(toolHandle, "click", event => {
+    if (!event.defaultPrevented && !options.onToolsOpen) setToolsOpen(Boolean(element("tool-panel").hidden), true);
   });
-  listen(toolHandle, "pointermove", (event) => {
-    if (!toolDrag || toolDrag.id !== event.pointerId) return;
-    if (event.buttons === 0) { finishToolDrag(event); return; }
-    const point = mobile?.toolbarPoint(event.clientX, event.clientY) ?? { x: event.clientX, y: event.clientY };
-    if (!toolDrag.moved && Math.hypot(point.x - toolDrag.startX, point.y - toolDrag.startY) < 6) return;
-    toolDrag.x = point.x - toolDrag.offsetX;
-    toolDrag.y = point.y - toolDrag.offsetY;
-    if (!toolDrag.moved) {
-      toolDrag.moved = true;
-      tools.setAttribute("data-dragging", "true");
-      setToolsOpen(false);
-    }
-    layoutTools();
-  });
-  function finishToolDrag(event: PointerEvent) {
-    if (!toolDrag || toolDrag.id !== event.pointerId) return;
-    const drag = toolDrag;
-    toolDrag = null;
-    tools.removeAttribute("data-dragging");
-    suppressToolClick = drag.moved;
-    if (drag.moved && event.type !== "pointercancel") {
-      const bounds = mobile?.toolbarBounds();
-      const width = bounds?.width || window.innerWidth || 1280;
-      const height = bounds ? bounds.height - bounds.bar : window.innerHeight || 720;
-      const handleWidth = toolHandle.offsetWidth || 40, handleHeight = toolHandle.offsetHeight || 40;
-      const maxX = Math.max(12, width - handleWidth - 12), maxY = Math.max(12, height - handleHeight - 12);
-      // Capture-loss events can omit coordinates. Snap from the last visible
-      // drag position instead of reverting to the previous dock or using 0,0.
-      const left = Math.max(12, Math.min(maxX, drag.x - (bounds?.left ?? 0)));
-      const top = Math.max(12, Math.min(maxY, drag.y - (bounds?.top ?? 0)));
-      const edge = nearestToolEdge(left + handleWidth / 2, top + handleHeight / 2, width, height);
-      const horizontal = edge === "top" || edge === "bottom";
-      const ratio = horizontal ? (left - 12) / Math.max(1, maxX - 12) : (top - 12) / Math.max(1, maxY - 12);
-      toolPosition = { edge, ratio: Math.max(0, Math.min(1, ratio)) };
-      saveToolPosition();
-    } else layoutTools();
-    if (toolHandle.hasPointerCapture(event.pointerId)) toolHandle.releasePointerCapture(event.pointerId);
-  }
-  for (const name of ["pointerup", "pointercancel", "lostpointercapture"] as const) listen(toolHandle, name, finishToolDrag);
-  listen(window, "pointerup", finishToolDrag, { capture: true });
-  listen(toolHandle, "keydown", (event) => {
-    const edges: Record<string, string> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "top", ArrowDown: "bottom" };
-    if (!event.altKey || !edges[event.code]) return;
-    event.preventDefault();
-    toolPosition = { edge: edges[event.code], ratio: 0.5 };
-    saveToolPosition();
-  });
-  listen(window, "resize", () => layoutTools());
-  listen(document, "fullscreenchange", () => layoutTools());
-  const toolObserver = window.ResizeObserver ? new window.ResizeObserver(() => layoutTools()) : null;
-  toolObserver?.observe(element("tool-panel"));
-  toolObserver?.observe(toolHandle);
   listen(document, "keydown", (event) => {
     if (event.key === "Escape" && !options.onToolsOpen && !element("tool-panel").hidden && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
@@ -2377,7 +2238,8 @@ export function createClient(options: ClientOptions = {}) {
       return false;
     }
     if (adjustingDisplay()) { event.preventDefault(); return true; }
-    if ((remoteInput && !mobile?.isTouch()) || (mobileLandscape && !editable && !event.isComposing && event.keyCode !== 229)) {
+    if (usesRemoteInput()) {
+      if (mobilePlatform && (event.isComposing || event.keyCode === 229)) return false;
       const code = Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined;
       if (code === undefined) return false;
       event.preventDefault();syncModifiers(event);
@@ -2532,8 +2394,8 @@ export function createClient(options: ClientOptions = {}) {
     if (document.activeElement === keyboardInput && !mobile?.isTouch() && !keys.size) return;
     if (ready && keyboardFocused() && (mobile?.isTouch() || pointerInsideDesktop) && !(event.code === "KeyV" && (event.ctrlKey || event.metaKey))) syncModifiers(event, false);
   });
-  listen(canvas, "compositionstart", (event) => { if (remoteInput || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
-  listen(canvas, "compositionend", (event) => { composing = false;if (!remoteInput && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
+  listen(canvas, "compositionstart", (event) => { if (usesRemoteInput() || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
+  listen(canvas, "compositionend", (event) => { composing = false;if (!usesRemoteInput() && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
   listen(textBox, "compositionstart", () => { composing = true; });
   listen(textBox, "compositionend", () => { composing = false; });
   listen(textBox, "blur", () => { composing = false; });
@@ -3003,7 +2865,6 @@ export function createClient(options: ClientOptions = {}) {
     mobile?.dispose();
     pictureZoom.dispose();
     cursor.dispose(); nativeInput.destroy();
-    toolObserver?.disconnect();
     listeners.abort();
     connection.dispose();
   }
@@ -3150,7 +3011,7 @@ export function createClient(options: ClientOptions = {}) {
     toggleFullscreen: () => { void displayMode(isDesktopFullscreen() ? windowMode : "fullscreen"); },
     toggleAudio: () => { void toggleAudio(); }, audioAvailable: () => audio.available && lockScreenEpoch === null, rotated: () => pictureRotated,
     ready: () => ready && !desktopPaused && !adjustingDisplay(), lightBook: () => lightBookEnabled, zoom: pictureZoom, send, text: commitInputText, move, tools: (open) => setToolsOpen(open), translate,
-    landscape: () => mobileLandscape, directTouch: () => !screenTrackpadEnabled(),
+    landscape: () => mobileLandscape, localHardwareInput: () => mobileLandscape && !remoteInput, directTouch: () => !screenTrackpadEnabled(),
     isToolsOpen: () => options.isToolsOpen?.() ?? !element("tool-panel").hidden,
     hardwareKey: (event) => hardwareKey(event, true), composition: release,
     paste: (event) => { void clipboard.paste(event); },
@@ -3167,7 +3028,10 @@ export function createClient(options: ClientOptions = {}) {
       }
       sendChord(codes.map(code=>KEY_CODES[code]));
     },
-    layout: () => { updateCanvasDensity(); pictureZoom.layout(); layoutTools(); scheduleAutoResize(); scheduleVideoScale(); },
+    layout: () => {
+      if (mobileLandscape) syncLandscape();
+      updateCanvasDensity(); pictureZoom.layout(); scheduleAutoResize(); scheduleVideoScale();
+    },
   });
   // Place the dock before the first paint and the initial resolution request.
   if (lightBookEnabled) mobile.refreshLayout();
@@ -3203,11 +3067,13 @@ export function createClient(options: ClientOptions = {}) {
       applyMacCursor(mode);
     },
     setRemoteInput(enabled: boolean) {
-      if (mobile?.isTouch() || enabled === remoteInput) return;
+      if ((mobilePlatform && !mobileLandscape) || enabled === remoteInput) return;
       release();
       remoteInput = enabled;
-      savePreference(remoteInputKey,enabled ? "on" : "off");
+      if (mobilePlatform) saveMobilePCRemoteInput(enabled);
+      else savePreference(remoteInputKey, enabled ? "on" : "off");
       unlockKeyboard();
+      if (mobilePlatform) return;
       keyboardCaptureWanted = true;
       setToolsOpen(false, true);
       focusDesktopInput();
@@ -3215,7 +3081,7 @@ export function createClient(options: ClientOptions = {}) {
     },
     switchLightBookPanel() { release(); mobile?.reset(); },
     showSystemKeyboard(visible=true) {
-      if (!lightBookEnabled || !mobile?.isTouch()) return;
+      if ((!lightBookEnabled && !mobileLandscape) || !mobile?.isTouch()) return;
       if (visible) mobile.showKeyboard(); else mobile.hideKeyboard();
     },
     setScreenControl(value: ScreenControlMode) {
@@ -3231,8 +3097,8 @@ export function createClient(options: ClientOptions = {}) {
         if (id === "state" || id === "performance" || id === "video-details" || id === "message" || id === "desktop-status") options.onStatus?.(id, translate(text));
       }
       if (desktopChoices.length) populateDesktops({ desktops: desktopChoices, outputs: desktopOutputs, reason: discoveryReason });
-      updateControls(); updateDisplayMode(); layoutTools();
+      updateControls(); updateDisplayMode();
     },
-    layoutTools,
+    prepareTools,
   };
 }

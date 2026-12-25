@@ -49,11 +49,9 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 	updated := record
 	updated.packageCommand = true
 	h.hosts[id] = updated
-	if removing {
-		// Opening the menu speculatively reads power status. Do not make
-		// uninstall compete with that read or wait for its browser abort.
-		h.cancelPowerRead(id)
-	}
+	// Opening settings initiates a read-only sleep status check. An explicit
+	// package operation takes priority without waiting for its browser abort.
+	h.cancelPowerRead(id)
 	h.consent[id].closeStreams()
 	h.mu.Unlock()
 	defer func() {

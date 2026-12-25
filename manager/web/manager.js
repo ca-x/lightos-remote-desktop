@@ -187,11 +187,15 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
   function packageAction(action) {
     return action === "update-confirmed" ? "update" : ["install", "update", "uninstall"].includes(action) ? action : "";
   }
+  function packageStatus(action) {
+    return action === "update" ? "updating" : action === "uninstall" ? "removing" : "installing";
+  }
   function renderPackageSettings(card) {
     const item = card.target, state = card.settingsState, deployment = item.deployment || {};
     const action = state.packageAction || (item.installed ? "update" : "install");
+    const installing = state.packageRunning && action === "install";
     const hasUpdate = item.installed && (item.update_available || state.packageAction === "update");
-    const rows = {install: !item.installed, update: hasUpdate, uninstall: item.installed};
+    const rows = {install: !item.installed || installing, update: hasUpdate && !installing, uninstall: item.installed && !installing};
     for (const [key, visible] of Object.entries(rows)) {
       setting(`${key}-row`).hidden = !visible;
       const button = setting(key);
@@ -211,8 +215,8 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     status.hidden = !state.packageNote;
     progressBlock.hidden = !state.packageRunning;
     if (state.packageRunning) {
-      const stage = state.cleanup ? copy.cleanupProgress : state.deploymentActive ? copy[deployment.stage] || copy.working : copy.preparing;
-      text(setting("package-stage"), stage);
+      // Leave the operation name steady while its internal steps change.
+      text(setting("package-stage"), state.cleanup ? copy.cleanupProgress : copy[packageStatus(action)]);
       const progress = setting("package-meter");
       if (state.deploymentActive && Number.isFinite(deployment.progress)) {
         const value = Math.max(0, Math.min(100, deployment.progress));
@@ -647,8 +651,17 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     const requestOnConnect = canRequest && canAskMac(item) && item.access_enabled && !permissions.requesting;
     const canConnect = !item.current_device && item.online !== false && !lockUnavailable && !active && !stopping && !stopPending && !processing &&
       (requestOnConnect || canEnter && (!mac || permissionApproved)) && !(deferred && permissions.requesting);
+    const pendingPackage = packageAction(pending?.action);
+    const failed = deployment.stage === "failed";
+    const localPackageError = packageAction(card.actionErrorAction);
+    const currentPackage = pendingPackage || (localPackageError && !active ? localPackageError : "") ||
+      (active || failed ? card.packageOperation || (item.removing ? "uninstall" : item.installed ? "update" : "install") : "");
+    const packageRunning = active || !!pendingPackage;
+    // The installed flag can change before the last cleanup stage finishes.
+    card.packageOperation = packageRunning || failed ? currentPackage : "";
     let badge = state;
-    if (pending?.action === "start") badge = "starting";
+    if (managed && packageRunning) badge = packageStatus(currentPackage);
+    else if (pending?.action === "start") badge = "starting";
     else if (pending?.action === "stop") badge = "stopping";
     else if (item.kind === "device" && !item.installed) badge = "not_installed";
     else if (item.managed && !stopping && !stopPending) {
@@ -683,12 +696,6 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     const permissionNote = lockUnavailable ? windowsPermissionMessage
       : linux && unavailable && !deferred ? permissions.reason || permissionHelp(item)
       : (windowsAccess || windowsAccessPending) && !item.windows_consent && !permissionError ? copy.windowsApprovalHint : "";
-    const pendingPackage = packageAction(pending?.action);
-    const failed = deployment.stage === "failed";
-    const localPackageError = packageAction(card.actionErrorAction);
-    const currentPackage = pendingPackage || (localPackageError && !active ? localPackageError : "") ||
-      (active || failed ? item.removing ? "uninstall" : item.installed ? "update" : "install" : "");
-    const packageRunning = active || !!pendingPackage;
     const settingsBusy = item.online === false || processing || active;
     const packageBusy = settingsBusy || stopping || stopPending || Boolean(card.powerChanging) || windows && permissionWaiting;
     const cleanup = managed && !item.installed && currentPackage === "uninstall";
@@ -698,7 +705,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     const packageNote = managed && (!item.installed || item.update_available) && !item.can_install && !packageBusy && !packageError
       ? item.controller_protocol < 2 || !item.controller_protocol ? copy.client_update_required : copy.runtimeUnsupported : "";
     const serviceError = card.actionErrorAction && !localPackageError && card.actionErrorAction !== "permissions" ? card.actionError : "";
-    const runtimeMessage = !failed && !(windows && item.runtime_error === "permission_check_failed")
+    const runtimeMessage = !packageRunning && !failed && !(windows && item.runtime_error === "permission_check_failed")
       ? item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "" : "";
     card.settingsState = {
       busy: settingsBusy, packageBusy, packageAction: currentPackage, packageRunning, packageError, packageNote, cleanup, deploymentActive: active,
@@ -750,6 +757,9 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     } else {
       if (pendingActions.has(id)) return;
       pendingActions.set(id, { action, until: Date.now() + timeout });
+      // The package command supersedes the settings dialog's background
+      // power status read. Don't show its cancellation as a package failure.
+      if (packageAction(action)) card?.powerRead?.abort();
     }
     try {
       if (card) { card.actionError = ""; card.actionErrorAction = ""; updateCard(card, card.target); }
@@ -902,7 +912,11 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     // Discard list scroll while the original document can still scroll.
     // WKWebView otherwise carries its offset into the keyboard animation.
     window.scrollTo(0, 0);
-    document.documentElement.classList.add("entering-desktop");
+    const viewerRoot = document.documentElement;
+    viewerRoot.setAttribute("data-remote-viewer", "");
+    viewerRoot.style.colorScheme = "dark";
+    viewerRoot.classList.add("entering-desktop");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#101115");
     document.body.replaceChildren(root);
     document.querySelector('meta[name=viewport]').content = "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual";
     const meta = (name,content) => {
@@ -911,6 +925,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
       node.content = content;
       document.head.append(node);
     };
+    meta("color-scheme", "dark");
     meta("lazycat-controls",JSON.stringify(controls));
     meta("lightos-desktop-name",target.name);
     if (target.runtime_version) meta("lightos-version",target.runtime_version);

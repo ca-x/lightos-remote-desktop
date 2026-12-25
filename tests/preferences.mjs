@@ -19,17 +19,17 @@ test("missing, malformed and blocked storage preserve working defaults", () => {
     { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } },
   ]) {
     const run = preferences(storage);
-    assert.equal(run('readPreference(themeKey, themes, "system")'), "system");
+    assert.equal(run('readPreference(macCursorKey, macCursorModes, "always")'), "always");
     assert.equal(run('readPreference(languageKey, languages, "system")'), "system");
-    assert.doesNotThrow(() => run('savePreference(themeKey, "light")'));
+    assert.doesNotThrow(() => run('savePreference(languageKey, "zh")'));
   }
 });
 
 test("explicit preferences round-trip without changing transport settings", () => {
   const saved = new Map();
   const run = preferences({ getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) });
-  run('savePreference(themeKey, "dark"); savePreference(languageKey, "zh")');
-  assert.equal(run('readPreference(themeKey, themes, "system")'), "dark");
+  run('savePreference(macCursorKey, "system"); savePreference(languageKey, "zh")');
+  assert.equal(run('readPreference(macCursorKey, macCursorModes, "always")'), "system");
   assert.equal(run('readPreference(languageKey, languages, "system")'), "zh");
   assert.equal(saved.size, 2);
 });
@@ -41,14 +41,6 @@ test("browser language fallback and explicit language selection", () => {
   assert.equal(run('resolveLanguage("system", ["ja-JP"])'), "en");
   assert.equal(run('resolveLanguage("zh", ["en-US"])'), "zh");
   assert.equal(run('resolveLanguage("en", ["zh-CN"])'), "en");
-});
-
-test("system theme responds to OS state; explicit themes do not", () => {
-  const run = preferences({});
-  assert.equal(run('resolveTheme("system", true)'), "dark");
-  assert.equal(run('resolveTheme("system", false)'), "light");
-  assert.equal(run('resolveTheme("light", true)'), "light");
-  assert.equal(run('resolveTheme("dark", false)'), "dark");
 });
 
 test("precompressed embedded assets exactly match the production frontend", () => {

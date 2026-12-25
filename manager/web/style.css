@@ -92,10 +92,10 @@ button:not(:disabled):active { background: var(--hover); }
 .badge { --badge-ink: #475569; --badge-fill: rgb(148 163 184 / .22); --badge-dot: #94a3b8; --badge-glow: transparent; display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; max-width: 100%; min-height: 22px; padding: 4px 8px; border: 0; border-radius: 999px; overflow: hidden; color: var(--badge-ink); background: var(--badge-fill); font-size: 11px; font-weight: 500; line-height: 14px; white-space: nowrap; text-overflow: ellipsis; }
 .badge::before { content: ""; width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: var(--badge-dot); box-shadow: 0 0 7px var(--badge-glow); }
 .badge[data-state="running"] { --badge-ink: #10b981; --badge-fill: rgb(16 185 129 / .22); --badge-dot: #10b981; --badge-glow: rgb(16 185 129 / .45); }
-.badge[data-state="starting"], .badge[data-state="updating"], .badge[data-state="permission_required"] { --badge-ink: #3b82f6; --badge-fill: rgb(59 130 246 / .22); --badge-dot: #3b82f6; --badge-glow: rgb(59 130 246 / .45); }
+.badge:is([data-state="starting"], [data-state="installing"], [data-state="updating"], [data-state="permission_required"]) { --badge-ink: #3b82f6; --badge-fill: rgb(59 130 246 / .22); --badge-dot: #3b82f6; --badge-glow: rgb(59 130 246 / .45); }
 :root[data-theme="dark"] .badge { --badge-ink: #cbd5e1; --badge-fill: rgb(148 163 184 / .22); }
 :root[data-theme="dark"] .badge[data-state="running"] { --badge-ink: #6ee7b7; --badge-fill: rgb(16 185 129 / .22); }
-:root[data-theme="dark"] .badge[data-state="starting"], :root[data-theme="dark"] .badge[data-state="updating"], :root[data-theme="dark"] .badge[data-state="permission_required"] { --badge-ink: #93c5fd; --badge-fill: rgb(59 130 246 / .22); }
+:root[data-theme="dark"] .badge:is([data-state="starting"], [data-state="installing"], [data-state="updating"], [data-state="permission_required"]) { --badge-ink: #93c5fd; --badge-fill: rgb(59 130 246 / .22); }
 .cover:not(.has-preview) .badge { color: white; background: rgb(12 18 28 / .68); }
 .card-body { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px 6px 16px; }
 .device-identity { display: flex; align-items: center; min-width: 0; gap: 8px; }

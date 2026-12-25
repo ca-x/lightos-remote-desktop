@@ -3,8 +3,17 @@ export const shortcutBarKey = "lightos-desktop-shortcut-bar";
 export const macCursorKey = "lightos-desktop-mac-cursor";
 export const macCursorModes = ["always", "system"] as const;
 export const remoteInputKey = "lightos-desktop-remote-input";
+export const mobilePCRemoteInputKey = "lightos-desktop-mobile-pc-remote-input";
+
+export function readMobilePCRemoteInput() {
+  try { return localStorage.getItem(mobilePCRemoteInputKey) !== "off"; }
+  catch { return true; }
+}
+
+export function saveMobilePCRemoteInput(enabled: boolean) {
+  useLocalPreferences(mobilePCRemoteInputKey, enabled ? "on" : "off");
+}
 export type LanguagePreference = "system" | "zh" | "en";
-export type ThemePreference = "system" | "light" | "dark";
 
 export function readPreference<Value extends string>(key: string, choices: readonly Value[], fallback: Value): Value {
   try {
@@ -23,14 +32,8 @@ export function resolveLanguage(preference: LanguagePreference, languages: reado
   return "en";
 }
 
-export function resolveTheme(preference: ThemePreference, dark: boolean): "light" | "dark" {
-  return preference === "system" ? dark ? "dark" : "light" : preference;
-}
-
 export const languageKey = "lightos-desktop-language";
-export const themeKey = "lightos-desktop-theme";
 export const languages = ["system", "zh", "en"] as const;
-export const themes = ["system", "light", "dark"] as const;
 
 const videoTransportKey = "lightos-desktop-video-transport";
 export const videoTransports = ["auto", "webrtc", "websocket"] as const;

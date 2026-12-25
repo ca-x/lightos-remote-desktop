@@ -5,6 +5,8 @@
   let choice;
   try { choice = localStorage.getItem("lazycat-remote.theme"); } catch {}
   function apply() {
+    // In-place mobile sessions keep this script alive, but not the manager's theme.
+    if (root.hasAttribute("data-remote-viewer")) return;
     const host = root.dataset.lzcTheme;
     const theme = choice === "light" || choice === "dark" ? choice : host === "light" || host === "dark" ? host : system.matches ? "dark" : "light";
     root.dataset.theme = theme;

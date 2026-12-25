@@ -1,7 +1,7 @@
 import { pictureScrollDelta } from "./picture-geometry";
 import { createTouchPair, type TouchPairSample } from "./touch-pair";
 import { captureResolution, LEGACY_SCALES } from "./resolution";
-import { isMobilePlatform } from "./platform";
+import { isIPadPlatform, isMobilePlatform } from "./platform";
 
 export interface MobileShortcut {
   label: string;
@@ -57,6 +57,7 @@ interface MobileOptions {
   audioAvailable?: () => boolean;
   rotated?: () => boolean;
   landscape?: () => boolean;
+  localHardwareInput?: () => boolean;
   directTouch?: () => boolean;
   exitFullscreen?: () => void;
   ready: () => boolean;
@@ -98,7 +99,6 @@ export function createMobileControls(options: MobileOptions) {
   const { canvas, viewport, input, tabletInput, bar, toggle } = options;
   const floating = viewport.querySelector?.<HTMLButtonElement>("#tools-toggle");
   const docked = () => !!options.lightBook?.();
-  const rotationHint = viewport.querySelector?.<HTMLElement>("#mobile-rotation-hint");
   const lifecycle = new AbortController();
   const coarse = window.matchMedia?.("(any-pointer: coarse)");
   let touch = isMobilePlatform();
@@ -360,19 +360,6 @@ export function createMobileControls(options: MobileOptions) {
     };
   }
 
-  function toolbarBounds() {
-    if (!touch && !docked()) return null;
-    if (!options.landscape?.() || !options.rotated?.()) return contentBounds();
-    const bounds = geometry();
-    return { top: 0, left: 0, width: bounds.height, height: bounds.width, bar: barHeight() };
-  }
-
-  function toolbarPoint(x: number, y: number) {
-    if (!options.landscape?.() || !options.rotated?.()) return { x, y };
-    const bounds = geometry();
-    return { x: y - bounds.top, y: bounds.left + bounds.width - x };
-  }
-
   function requestLayout() {
     if ((touch || docked()) && frame === null && !disposed) frame = requestAnimationFrame(layout);
   }
@@ -397,10 +384,11 @@ export function createMobileControls(options: MobileOptions) {
     requestLayout();
   }
 
-  // WKWebView needs a click and an editable responder for hardware keys.
-  // Reusing the IME field with inputMode=none can suppress its next opening.
-  const needsHardwareFocus = () => !!tabletInput && options.ready() && !options.isToolsOpen() &&
-    !focused() && document.activeElement !== tabletInput && (!docked() || bar.dataset.panel === "trackpad");
+  // Use a separate editable responder for external keys and local IME composition.
+  // Don't repurpose the software keyboard field or Android would open it on a picture tap.
+  const needsHardwareFocus = () => !!tabletInput && (isIPadPlatform() || options.localHardwareInput?.()) &&
+    options.ready() && !options.isToolsOpen() && !focused() && document.activeElement !== tabletInput &&
+    (!docked() || bar.dataset.panel === "trackpad");
   if (tabletInput) listen(window, "click", (event: MouseEvent) => {
     if (!needsHardwareFocus() || !(event.target as Element)?.closest?.("#desktop,#lightbook-trackpad,#tab-trackpad")) return;
     resetField(tabletInput);
@@ -409,11 +397,6 @@ export function createMobileControls(options: MobileOptions) {
 
   function showKeyboard() {
     if (!options.ready()) return;
-    if (options.landscape?.() && options.rotated?.()) {
-      if (rotationHint) rotationHint.hidden = false;
-      return;
-    }
-    if (rotationHint) rotationHint.hidden = true;
     if (focused()) {
       if (composing || viewport.classList.contains("software-keyboard-visible")) return;
       // A user gesture on the selected tab can re-open a suppressed IME.
@@ -627,7 +610,10 @@ export function createMobileControls(options: MobileOptions) {
     listen(field, "keydown", (event: KeyboardEvent) => {
       if (event.isComposing || composing || event.keyCode === 229) { physicalInput = false; return; }
       committed = "";
-      if (!touch && options.hardwareKey) { physicalInput = options.hardwareKey(event); return; }
+      if ((!touch || field === tabletInput && options.landscape?.()) && options.hardwareKey) {
+        physicalInput = options.hardwareKey(event);
+        return;
+      }
       const code = event.code || ({ Enter: "Enter", Backspace: "Backspace", Delete: "Delete", Tab: "Tab", Escape: "Escape" } as Record<string, string>)[event.key];
       if (!code || MODIFIERS.has(code)) return;
       if (code === "KeyV" && (event.ctrlKey || event.metaKey)) return;
@@ -809,12 +795,11 @@ export function createMobileControls(options: MobileOptions) {
   update();
   requestLayout();
   return {
-    handlePointer, reset, update, setFullscreen, hideKeyboard, showKeyboard, beginModifiedAction, endModifiedAction, cancelTouches, toolbarBounds, toolbarPoint,
+    handlePointer, reset, update, setFullscreen, hideKeyboard, showKeyboard, beginModifiedAction, endModifiedAction, cancelTouches,
     landscapeChanged() {
       if (closingTimer !== null) clearTimeout(closingTimer);
       closingTimer = null;
       keyboardWasVisible = false;
-      if (rotationHint) rotationHint.hidden = true;
       hideFullscreenExit(); update(); requestLayout();
     },
     isFullscreen: () => touch && fullscreen,

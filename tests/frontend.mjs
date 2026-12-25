@@ -32,7 +32,7 @@ const source = clientModules + "\n" + previewSource + "\n" + decoderSource + "\n
 
   .replace(/^import .* from .*;$/gm, "")
   .replace(/^export /gm, "") + '\nconst workerUrl = "./video-worker.js"; const audioWorkerUrl = "./audio-worker.js"; const audioWorkletUrl = "./audio-worklet.js"; const client = createClient(clientOptions);';
-const html = ["App", "ControlDock"].map(name => readFileSync(new URL(`../web/src/${name}.tsx`, import.meta.url), "utf8")).join("\n");
+const html = ["App", "ControlDock", "DesktopDrawerHandle", "DesktopToolbar"].map(name => readFileSync(new URL(`../web/src/${name}.tsx`, import.meta.url), "utf8")).join("\n");
 const builtHtml = readFileSync(new URL("../web/dist/index.html", import.meta.url), "utf8");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -717,74 +717,6 @@ test("remote cursor is shown once and legacy connections retain a local pointer"
   assert.equal(app.nodes.desktop.style.values.cursor, "default");
 });
 
-test("toolbar follows the pointer through deferred React layouts and closes only at drag start", () => {
-  const changes = [];
-  const app = harness("/", new Map(), { onToolsOpen: (open) => changes.push(open), isToolsOpen: () => false });
-  const handle = app.nodes["tools-toggle"];
-  changes.length = 0;
-  handle.fire("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 30 });
-  handle.fire("pointermove", { pointerId: 1, clientX: 500, clientY: 300 });
-  assert.equal(app.nodes.tools.style.values["--tool-x"], "490px");
-  assert.equal(app.nodes.tools.style.values["--tool-y"], "290px");
-  app.paint();
-  app.run("client.layoutTools()");
-  assert.equal(app.nodes.tools.style.values["--tool-x"], "490px");
-  handle.fire("pointermove", { pointerId: 1, clientX: 550, clientY: 320 });
-  app.paint();
-  app.window.fire("resize");
-  assert.equal(app.nodes.tools.style.values["--tool-x"], "540px");
-  assert.equal(app.nodes.tools.style.values["--tool-y"], "310px");
-  assert.deepEqual(changes, [false]);
-  handle.fire("pointerup", { pointerId: 1, clientX: 550, clientY: 320 });
-  app.paint();
-  const docked = app.nodes.tools.style.values["--tool-x"];
-  app.run("client.layoutTools()");
-  assert.equal(app.nodes.tools.style.values["--tool-x"], docked);
-  assert.equal(handle.hasPointerCapture(1), false);
-});
-
-test("toolbar drags to all four edges, suppresses drag click and restores persisted position", () => {
-  const storage = new Map();
-  const app = harness("/", storage);
-  const handle = app.nodes["tools-toggle"];
-  for (const [edge, clientX, clientY] of [["left", 0, 350], ["right", 1270, 350], ["top", 600, 0], ["bottom", 600, 710]]) {
-    handle.fire("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 30 });
-    handle.fire("pointermove", { pointerId: 1, clientX, clientY });
-    handle.fire("pointerup", { pointerId: 1, clientX, clientY });
-    handle.fire("click", { detail: 1 });
-    assert.equal(app.nodes["tool-panel"].hidden, true);
-    assert.equal(handle.hasPointerCapture(1), false);
-    assert.equal(JSON.parse(storage.get("lightos-desktop-toolbar-position")).edge, edge);
-  }
-  const restored = harness("/", storage);
-  assert.equal(restored.nodes.tools.style.values["--tool-y"], "668px");
-  handle.fire("keydown", { altKey: true, code: "ArrowLeft" });
-  handle.fire("click", { detail: 0 });
-  assert.equal(app.nodes["tool-panel"].hidden, false);
-  assert.equal(app.nodes.tools.style.values["--tool-x"], "12px");
-  assert.equal(app.nodes.tools.style.values["--panel-x"], "40px");
-  app.window.innerWidth = 360;
-  app.window.innerHeight = 240;
-  app.window.fire("resize");
-  assert.equal(app.nodes.tools.style.values["--tool-y"], "100px");
-  assert.ok(parseFloat(app.nodes.tools.style.values["--tool-y"]) + parseFloat(app.nodes.tools.style.values["--shell-y"]) >= 12);
-});
-
-test("toolbar tap opens without moving, cancelled drag restores location and releases capture", () => {
-  const app = harness();
-  const handle = app.nodes["tools-toggle"];
-  const original = app.nodes.tools.style.values["--tool-x"];
-  handle.fire("pointerdown", { button: 0, pointerId: 1, clientX: 20, clientY: 30 });
-  handle.fire("pointermove", { pointerId: 1, clientX: 22, clientY: 31 });
-  handle.fire("pointerup", { pointerId: 1, clientX: 22, clientY: 31 });
-  handle.fire("click", { detail: 1 });
-  assert.equal(app.nodes["tool-panel"].hidden, false);
-  handle.fire("pointerdown", { button: 0, pointerId: 2, clientX: 20, clientY: 30 });
-  handle.fire("pointermove", { pointerId: 2, clientX: 600, clientY: 300 });
-  handle.fire("pointercancel", { pointerId: 2 });
-  assert.equal(app.nodes.tools.style.values["--tool-x"], original);
-  assert.equal(handle.hasPointerCapture(2), false);
-});
 
 test("focused desktop awaits one native probe and keeps Command+Tab on the remote Mac", async t => {
   const probes = [];
@@ -1670,6 +1602,48 @@ test("composition and explicit Unicode text do not duplicate physical keys", () 
   assert.equal(socket.sent.filter((command) => command.type === "text").length, 2);
 });
 
+for (const platform of ["iPad", "Android"]) {
+  test(`${platform} PC controls switch external keys between remote key codes and locally composed text`, async () => {
+    const views = [];
+    const desktopPreference = "lightos-desktop-remote-input";
+    const mobilePreference = "lightos-desktop-mobile-pc-remote-input";
+    const storage = new Map([[desktopPreference, "on"]]);
+    const app = harness("/", storage, { onSessionView: view => views.push(view) }, 1, 5, platform);
+    const socket = app.ready();
+    app.run("client.toggleLandscape()");
+    await flush();
+    assert.equal(views.at(-1).remoteInput, true);
+    const keyboard = app.nodes["tablet-input"];
+    keyboard.focus();
+    socket.sent.length = 0;
+    const raw = keyboard.fire("keydown", { code: "KeyA", key: "a" });
+    assert.equal(raw.defaultPrevented, true);
+    app.window.fire("keyup", { code: "KeyA", key: "a" });
+    assert.deepEqual(socket.sent.filter(p => p.type === "key"), [
+      { type: "key", code: 30, pressed: true }, { type: "key", code: 30, pressed: false },
+    ]);
+
+    app.run("client.setRemoteInput(false)");
+    assert.equal(views.at(-1).remoteInput, false);
+    assert.equal(storage.get(mobilePreference), "off");
+    assert.equal(storage.get(desktopPreference), "on");
+    socket.sent.length = 0;
+    const local = keyboard.fire("keydown", { code: "KeyA", key: "a" });
+    assert.equal(local.defaultPrevented, undefined);
+    keyboard.fire("compositionstart");
+    keyboard.fire("compositionend", { data: "你好" });
+    assert.deepEqual(socket.sent.filter(p => p.type === "key" || p.type === "text"), [{ type: "text", text: "你好" }]);
+
+    app.run("client.setRemoteInput(true); client.showSystemKeyboard()");
+    assert.equal(views.at(-1).remoteInput, true);
+    const systemInput = app.nodes["mobile-input"];
+    assert.equal(app.document.activeElement, systemInput);
+    systemInput.fire("compositionstart");
+    systemInput.fire("compositionend", { data: "本机" });
+    assert.deepEqual(socket.sent.at(-1), { type: "text", text: "本机" });
+  });
+}
+
 test("mobile keyboard commits printable text and IME input without duplicating physical keys", () => {
   const app = harness("/", new Map(), {}, 1, 5, "iPad");
   const socket = app.ready();
@@ -2267,16 +2241,6 @@ for (const [control, preference] of [["encoder-backend", "software"], ["video-co
   });
 }
 
-
-test("toolbar docking reports every edge to the shell for inward-facing menus", () => {
-  const edges = [];
-  const app = harness("/", new Map(), { onToolbarDock: edge => edges.push(edge) });
-  for (const [code, edge] of [["ArrowLeft", "left"], ["ArrowRight", "right"], ["ArrowUp", "top"], ["ArrowDown", "bottom"]]) {
-    app.nodes["tools-toggle"].fire("keydown", { altKey: true, code });
-    assert.equal(edges.at(-1), edge);
-  }
-});
-
 test("fullscreen includes the document portal tree without changing keyboard-capture scope", async () => {
   const app = harness();
   const root = { contains: node => node === app.nodes.desktop, requestFullscreen: async () => { app.document.fullscreenElement = root; app.document.fire("fullscreenchange"); } };
@@ -2285,16 +2249,6 @@ test("fullscreen includes the document portal tree without changing keyboard-cap
   await flush();
   assert.equal(app.document.fullscreenElement, root);
   assert.equal(app.nodes.fullscreen.attributes["aria-pressed"], "true");
-});
-
-
-test("toolbar docking uses untransformed panel dimensions during entry animation", () => {
-  const app = harness();
-  app.nodes["tool-panel"].offsetWidth = 300;
-  app.nodes["tool-panel"].offsetHeight = 150;
-  app.nodes["tools-toggle"].fire("click", { detail: 0 });
-  assert.equal(app.nodes.tools.style.values["--shell-x"], "-300px");
-  assert.equal(app.nodes.tools.style.values["--shell-y"], "-55px");
 });
 
 

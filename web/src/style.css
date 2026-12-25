@@ -1,7 +1,6 @@
-/* Management-page surfaces with neutral interaction feedback. */
-:root { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; color-scheme: light; --page: #f1f2f5; --surface: #fff; --card: #fff; --control: #eceef3; --field: #eceef3; --subtle: #f5f6f9; --text: #1c2029; --muted: #626977; --icon: #505969; --border: #e6e8ee; --accent: #3f4146; --hover: rgba(128, 128, 128, .09); --selected: rgba(128, 128, 128, .14); --pressed: rgba(128, 128, 128, .21); --running: #10b981; --overlay: rgba(22, 26, 34, .36); --shadow: 0 12px 36px rgba(22, 26, 34, .16); --ease-out: cubic-bezier(0.23, 1, 0.32, 1); -webkit-font-smoothing: antialiased; }
+/* Remote sessions use a fixed dark palette, independent of the host shell. */
+:root { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; color-scheme: dark; --page: #1c1c1e; --surface: #262629; --card: #000; --control: #252528; --field: #252528; --subtle: #17171a; --text: #e7e7ec; --muted: #aaaab5; --icon: #b7bbc7; --border: #2b2b30; --accent: #f0f0f2; --hover: rgba(220, 220, 225, .08); --selected: rgba(220, 220, 225, .13); --pressed: rgba(220, 220, 225, .20); --running: #5cdb9c; --overlay: rgba(0, 0, 0, .6); --shadow: 0 12px 36px rgba(0, 0, 0, .42); --ease-out: cubic-bezier(0.23, 1, 0.32, 1); -webkit-font-smoothing: antialiased; }
 :root { --lzc-safe-area-inset-top: var(--lzc-safe-area-top, env(safe-area-inset-top, 0px)); --lzc-safe-area-inset-right: var(--lzc-safe-area-right, env(safe-area-inset-right, 0px)); --lzc-safe-area-inset-bottom: var(--lzc-safe-area-bottom, env(safe-area-inset-bottom, 0px)); --lzc-safe-area-inset-left: var(--lzc-safe-area-left, env(safe-area-inset-left, 0px)); }
-:root[data-theme="dark"] { color-scheme: dark; --page: #1c1c1e; --surface: #262629; --card: #000; --control: #252528; --field: #252528; --subtle: #17171a; --text: #e7e7ec; --muted: #aaaab5; --icon: #b7bbc7; --border: #2b2b30; --accent: #f0f0f2; --hover: rgba(220, 220, 225, .08); --selected: rgba(220, 220, 225, .13); --pressed: rgba(220, 220, 225, .20); --running: #5cdb9c; --overlay: rgba(0, 0, 0, .6); --shadow: 0 12px 36px rgba(0, 0, 0, .42); }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #101115; }
 html { touch-action: pan-x pan-y; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
@@ -13,21 +12,12 @@ body { color: var(--text); }
 #viewport.fit #desktop { width: min(100vw, calc(100dvh * var(--desktop-aspect, 1.777778))); height: auto; max-height: 100dvh; object-fit: contain; }
 #viewport.fit.native-pixel-fit #desktop { width: min(100vw, calc(100dvh * var(--desktop-aspect, 1.777778)), var(--desktop-native-width, 100vw)); }
 #viewport:fullscreen { width: 100vw; height: 100dvh; }
-#tools { --tool-handle-size: 40px; --tool-action-size: 36px; --tool-height: 40px; --tool-radius: calc(var(--tool-height) / 2); position: fixed; z-index: 10; left: var(--tool-x, calc(100vw - 52px)); top: var(--tool-y, 50%); width: var(--tool-handle-size); height: var(--tool-height); pointer-events: none; }
 button, input, textarea, select { font: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 8px 12px; border: 0; border-radius: 9px; background: var(--control); color: inherit; cursor: pointer; font-size: 13px; }
 button, summary { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 button:active:not(:disabled) { background: var(--pressed); }
 button:disabled { opacity: .45; cursor: default; }
-.tool-handle { position: absolute; left: calc(0px - var(--shell-x, 0px)); top: calc(0px - var(--shell-y, 0px)); z-index: 1; pointer-events: auto; touch-action: none; user-select: none; cursor: pointer; width: var(--tool-handle-size); height: var(--tool-height); padding: 0; border: 0; border-radius: 999px; background: transparent; color: #fff; box-shadow: none; transition: color 125ms ease, background-color 125ms ease; }
 /* A dark outline keeps the transparent control visible over light and dark desktops. */
-.tool-chevron { display: flex; pointer-events: none; filter: drop-shadow(0 1px 1px #000e) drop-shadow(0 0 1px #000e); transition: transform 200ms var(--ease-out); }
-#tools.is-open .tool-handle { color: var(--text); }
-#tools.is-open .tool-chevron { filter: none; }
-#tools:not(.is-open) .tool-handle:is(:hover, :active, :focus) { background: transparent; }
-#tools[data-dragging=true] .tool-handle { cursor: grabbing; }
-:root[data-input=keyboard] .tool-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-:root[data-input="keyboard"] .tool-handle { transition: none; }
 .panel { position: fixed; left: var(--panel-x, 12px); top: var(--panel-y, 12px); pointer-events: none; width: 340px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 16px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); opacity: 0; visibility: hidden; transform: scale(.97); transform-origin: var(--panel-origin, right center); transition: opacity 125ms var(--ease-out), transform 125ms var(--ease-out), visibility 0s 125ms; }
 .panel.is-open { pointer-events: auto; opacity: 1; visibility: visible; transform: scale(1); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out), visibility 0s; }
 .panel-heading, .connection-state, .desktop-heading, footer { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
@@ -81,14 +71,11 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .panel, .panel.is-open { transform: none; transition: opacity 125ms var(--ease-out); } }
 @media (max-width: 420px) { .panel { padding: 12px; } .primary-controls { gap: 4px; } .icon-button { width: 40px; } }
-@media (pointer: coarse) { button, select { min-height: 44px; } .icon-button, .tool-handle { min-width: 44px; } }
-@media (pointer: coarse) { #tools { --tool-handle-size: 44px; --tool-action-size: 44px; --tool-height: 48px; } }
+@media (pointer: coarse) { button, select { min-height: 44px; } .icon-button { min-width: 44px; } }
 
 .mobile-input { position: fixed; top: calc(var(--dock-top, 0px) + var(--lzc-safe-area-inset-top) + 8px); left: calc(var(--dock-left, 0px) + var(--lzc-safe-area-inset-left) + 8px); width: 16px; height: 16px; min-height: 16px; max-height: 16px; padding: 0; margin: 0; border: 0; opacity: .01; color: transparent; background: transparent; caret-color: transparent; pointer-events: none; font: 16px/16px monospace; resize: none; }
 .mobile-chrome { display: contents; }
 .landscape-icon { transform: rotate(90deg); }
-.mobile-rotation-hint { display: none; }
-.mobile-landscape.picture-rotated .mobile-rotation-hint { position: absolute; display: block; z-index: 14; max-width: calc(100% - 96px); top: max(12px, var(--lzc-safe-area-inset-top)); left: 50%; translate: -50% 0; margin: 0; padding: 8px 12px; border-radius: 9px; background: #24272be6; color: #fff; }
 .mobile-shortcuts, .mobile-help { display: none; }
 /* The dock owns its space at the viewport edge. The picture fits independently
    inside the remaining safe area, so letterboxing never moves the controls. */
@@ -97,8 +84,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 #viewport.touch-desktop.fit #desktop { flex-shrink: 0; width: min(var(--desktop-area-width), calc(var(--desktop-area-height) * var(--desktop-aspect, 1.777778))); max-height: var(--desktop-area-height); touch-action: none; }
 .touch-desktop #desktop { touch-action: none; -webkit-touch-callout: none; }
 .touch-desktop .mobile-help { display: block; }
-.touch-desktop #tools-toggle { opacity: 0; pointer-events: none; }
-.touch-desktop #tools.is-open #tools-toggle, .mobile-landscape #tools #tools-toggle { opacity: 1; pointer-events: auto; }
 .mobile-fullscreen-exit { display: none; position: fixed; z-index: 13; top: calc(var(--mobile-top, 0px) + max(8px, var(--lzc-safe-area-inset-top))); left: calc(var(--mobile-left, 0px) + var(--mobile-width, 100vw) - max(8px, var(--lzc-safe-area-inset-right)) - 44px); width: 44px; height: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 10px; background: #24272bd9; color: #fff; touch-action: manipulation; }
 .mobile-fullscreen-rotate { margin-top: 48px; }
 .mobile-fullscreen:not(.mobile-landscape) .mobile-fullscreen-exit { display: inline-flex; }
@@ -107,19 +92,6 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .touch-desktop .panel { max-height: max(0px, calc(var(--visible-height, 100dvh) - var(--mobile-bar-height, 77px) - var(--lzc-safe-area-inset-top) - 24px)); max-width: max(0px, calc(var(--dock-width, 100vw) - var(--lzc-safe-area-inset-left) - var(--lzc-safe-area-inset-right) - 24px)); }
 
 
-/* A single clipped shell grows out of the handle without scaling its controls. */
-.tool-shell { position: absolute; left: var(--shell-x, 0px); top: var(--shell-y, 0px); width: var(--shell-width, var(--tool-handle-size)); height: var(--shell-height, var(--tool-height)); border-radius: var(--tool-radius); clip-path: inset(var(--clip-top, 0px) var(--clip-right, 0px) var(--clip-bottom, 0px) var(--clip-left, 0px) round var(--tool-radius)); transition: clip-path 180ms var(--ease-out); }
-.tool-shell::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--surface); opacity: 0; transition: opacity 125ms ease 150ms; }
-#tools.is-open .tool-shell { clip-path: inset(0 0 0 0 round var(--tool-radius)); transition: clip-path 220ms var(--ease-out); }
-#tools.is-open .tool-shell::before { opacity: 1; transition-delay: 0s; }
-.toolbar-scroll-area { position: absolute !important; left: var(--panel-x, 0px); top: var(--panel-y, 0px); width: max-content; max-width: var(--panel-max-width, calc(100vw - 64px)); }
-.remote-toolbar { position: relative; display: flex; align-items: center; width: max-content; max-width: var(--panel-max-width, calc(100vw - 64px)); height: var(--tool-height); padding: 2px; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; scrollbar-width: none; color: var(--icon); opacity: 0; pointer-events: none; transition: opacity 125ms var(--ease-out); }
-.toolbar-status { margin: 0 4px 0 8px; }
-#tools.is-open .remote-toolbar { opacity: 1; pointer-events: auto; transition-delay: 80ms; }
-.toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 4px; }
-.remote-toolbar .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--tool-action-size); min-width: var(--tool-action-size); height: var(--tool-action-size); min-height: var(--tool-action-size); padding: 8px; background: transparent; border-radius: 50%; }
-.menu-trigger[data-state=open] { background: var(--selected); color: var(--accent); }
-.menu-trigger { position: relative; }
 .settings-shell { position: fixed; inset: 0; z-index: 30; color: var(--text); visibility: hidden; pointer-events: none; transition: visibility 0s 200ms; }
 .settings-shell.is-open { visibility: visible; pointer-events: auto; transition: visibility 0s; }
 .settings-backdrop { position: fixed; inset: 0; background: var(--overlay); opacity: 0; transition: opacity 200ms var(--ease-out); }
@@ -128,17 +100,13 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .settings-dialog { display: flex; flex-direction: column; width: 600px; height: 80dvh; max-width: 100%; max-height: 100%; overflow: hidden; background: var(--page); border: 0; border-radius: 18px; box-shadow: var(--shadow); opacity: 0; transform: scale(.97); transform-origin: center; transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out); }
 .settings-shell.is-open .settings-dialog { opacity: 1; transform: scale(1); }
 .settings-heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 24px 24px 16px; }
-.settings-heading-compact { padding-top: 16px; padding-bottom: 12px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .settings-heading h2 { margin: 4px 0 0; font-size: 20px; line-height: 1.5; letter-spacing: -.3px; font-weight: 600; }
 .settings-eyebrow { font-size: 12px; color: var(--muted); }
 .settings-heading .icon-button { background: transparent; border-color: transparent; }
-.settings-tabs { display: flex; flex-shrink: 0; gap: 4px; margin: 0 24px 12px; padding: 0; background: transparent; border: 0; border-radius: 10px; }
-.settings-tabs button { flex: 1; min-width: 0; min-height: 38px; padding: 8px; background: transparent; color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
-.settings-tabs button[data-selected] { background: var(--card); color: var(--text); font-weight: 600; }
-.settings-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .settings-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 24px; }
 .settings-section { margin: 16px 0; padding: 16px; border-radius: 14px; background: var(--card); }
+.mobile-settings-rows { display: contents; }
 .settings-section + .settings-section { margin-top: 12px; }
 .settings-section h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
 .settings-content input, .settings-content select, .settings-content button, .settings-content p { font-size: 13px; }
@@ -150,8 +118,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   .settings-positioner { --settings-gap: 12px; }
   .settings-dialog { border-radius: 16px; max-height: 100%; }
   .settings-heading { padding: 20px 16px 16px; }
-  .settings-tabs { margin: 0 16px 12px; }
-  .settings-tabs button { font-size: 12px; gap: 5px; }
   .settings-content { padding: 0 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -160,38 +126,11 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   button:active:not(:disabled) { transform: none; }
 }
 
-@media (hover: hover) and (pointer: fine) { .remote-toolbar .icon-button:hover:not(:disabled) { background: var(--hover); color: var(--accent); } }
 
 .view-option { flex-direction: column; gap: 8px; padding: 12px 6px; min-height: 72px; background: transparent; font-size: 12px; }
 .view-option[aria-pressed=true] { background: var(--selected); color: var(--accent); }
 
-@media (max-width: 360px) { .settings-tabs button > svg { display: none; } }
 
-/* Menus are compact command lists; forms remain in the settings and utility dialogs. */
-.session-menubar { display: flex; align-items: center; gap: 4px; }
-.remote-toolbar .menu-trigger { width: var(--tool-action-size); min-width: var(--tool-action-size); height: var(--tool-action-size); min-height: var(--tool-action-size); flex-shrink: 0; padding: 8px; border: 0; border-radius: 50%; background: transparent; }
-.menu-trigger[data-state=open], .menu-trigger[data-highlighted], .remote-toolbar .icon-button[aria-pressed=true] { background: var(--selected); color: var(--accent); }
-.toolbar-end { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
-.session-menu { display: flex; flex-direction: column; z-index: 20; min-width: min(248px, var(--radix-menubar-content-available-width, 248px)); max-width: min(calc(100vw - 24px), var(--radix-menubar-content-available-width, calc(100vw - 24px))); max-height: min(600px, var(--radix-menubar-content-available-height, calc(100dvh - 24px))); overflow: hidden; padding: 0; color: var(--text); background: var(--surface); border: 0; border-radius: 12px; box-shadow: var(--shadow); outline: none; font-size: 13px; transform-origin: var(--radix-menubar-content-transform-origin); pointer-events: none; }
-[data-radix-popper-content-wrapper]:has(> .session-menu) { pointer-events: none; }
-.session-menu[data-state=open] { pointer-events: auto; opacity: 1; transform: scale(1); transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out); }
-.session-menu[data-state=closed] { visibility: hidden; }
-@starting-style { .session-menu[data-state=open] { opacity: 0; transform: scale(.98); } }
-.session-menu-item { display: flex; align-items: center; position: relative; gap: 12px; min-height: 34px; padding: 7px 9px 7px 28px; border-radius: 7px; cursor: pointer; user-select: none; outline: none; white-space: normal; overflow-wrap: anywhere; transition: background-color 125ms ease, color 125ms ease; }
-.session-menu [role=group] { display: grid; gap: 4px; }
-.session-menu-item[data-state=open], .session-menu-item[data-state=checked] { background: var(--selected); color: var(--accent); }
-.session-menu-item[data-highlighted] { background: var(--hover); color: var(--accent); }
-.session-menu-item[data-state=checked][data-highlighted] { background: var(--pressed); }
-.session-menu-item:active:not([data-disabled]) { background: var(--pressed); }
-.session-menu-item[data-disabled] { color: var(--muted); opacity: .5; pointer-events: none; }
-.menu-indicator { position: absolute; left: 7px; display: inline-flex; align-items: center; width: 16px; }
-.menu-trailing { margin-left: auto; color: var(--muted); flex-shrink: 0; }
-.session-menu-label.primary-display-hint { max-width: 215px; white-space: normal; font-weight: 400; line-height: 1.5; }
-.session-menu-label { display: flex; align-items: center; gap: 8px; padding: 8px 9px 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
-.session-menu-separator { flex: none; height: 4px; margin: 0; }
-.session-menu-status { max-width: 300px; padding: 4px 9px 8px; font-variant-numeric: tabular-nums; }
-.session-menu-status p { margin-top: 4px; }
-.session-menu-status p:empty { display: none; }
 .fps-meter {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 4px 10px; margin-block: 4px 8px; padding: 6px 8px;
@@ -202,8 +141,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .fps-meter span { white-space: nowrap; }
 .fps-meter b { font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .utility-dialog { width: min(480px, 100%); }
-.settings-tabs { flex-wrap: wrap; }
-.settings-tabs button { flex: 1 0 auto; }
 .about-brand { display: flex; align-items: center; gap: 12px; }
 .about-brand > svg { color: var(--accent); flex-shrink: 0; }
 .about-brand h3 { margin-bottom: 4px; font-size: 18px; letter-spacing: -.02em; }
@@ -213,20 +150,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .about-links a, .about-license { display: inline-flex; align-items: center; min-height: 40px; }
 .about-license { font-size: 12px; color: var(--muted); text-underline-offset: 3px; }
 .about-links a { color: var(--accent); font-size: 13px; text-underline-offset: 3px; }
-:root[data-input=keyboard] .session-menu { transition: none; }
-@media (hover: hover) and (pointer: fine) {
-  .remote-toolbar .menu-trigger:hover, #tools.is-open .tool-handle:hover, .settings-heading .icon-button:hover, .settings-tabs button:hover { background: var(--hover); color: var(--accent); }
-}
-#tools.is-open .tool-handle:active, .remote-toolbar .toolbar-action:active:not(:disabled), .settings-heading .icon-button:active, .settings-tabs button:active { background: var(--pressed); color: var(--accent); }
-:root[data-input=pointer] :is(.toolbar-action, .tool-handle, .settings-tabs button, .session-menu-item) { outline: none; }
-@media (pointer: coarse) { .session-menu-item { min-height: 44px; } }
-:root[data-input=keyboard] #tools :is(.tool-shell, .tool-chevron, .remote-toolbar), :root[data-input=keyboard] #tools .tool-shell::before { transition: none; }
-@media (prefers-reduced-motion: reduce) {
-  #tools .tool-shell, #tools.is-open .tool-shell, #tools .tool-chevron { transition: none; }
-  #tools .tool-shell::before, #tools.is-open .tool-shell::before, #tools .remote-toolbar, #tools.is-open .remote-toolbar { transition: opacity 125ms var(--ease-out); }
-}
-@media (prefers-reduced-motion: reduce) { .session-menu[data-state=open] { transform: none; transition-property: opacity; } @starting-style { .session-menu[data-state=open] { transform: none; } } }
-@media (prefers-contrast: more) { .session-menu { border-color: var(--text); } }
+@media (hover: hover) and (pointer: fine) { .settings-heading .icon-button:hover { background: var(--hover); color: var(--accent); } }
 
 .about-brand > img { width: 48px; height: 48px; object-fit: contain; flex-shrink: 0; }
 .remote-cursor { transform-origin: 0 0; position: fixed; top: 0; left: 0; z-index: 5; pointer-events: none; user-select: none; max-width: none; object-fit: fill; will-change: transform; }
@@ -277,14 +201,13 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 :root[data-input=keyboard] .custom-select-trigger > svg, :root[data-input=keyboard] .custom-select-options { transition: none; }
 
 /* The scrollers retain browser physics; separate DOM tracks paint both axes. */
-:root { --scrollbar-thumb: rgba(0, 0, 0, .35); --scrollbar-hover: rgba(0, 0, 0, .5); --scrollbar-active: rgba(0, 0, 0, .7); }
-:root[data-theme=dark] { --scrollbar-thumb: rgba(255, 255, 255, .35); --scrollbar-hover: rgba(255, 255, 255, .5); --scrollbar-active: rgba(255, 255, 255, .65); }
+:root { --scrollbar-thumb: rgba(255, 255, 255, .35); --scrollbar-hover: rgba(255, 255, 255, .5); --scrollbar-active: rgba(255, 255, 255, .65); }
 .scroll-area { position: relative; min-width: 0; min-height: 0; }
 .workspace-scroll-area { width: 100%; height: 100%; }
 /* This state follows the visible picture, even if a sibling scrollbar owns the hit. */
 .workspace-scroll-area[data-hide-local-pointer], .workspace-scroll-area[data-hide-local-pointer] * { cursor: none !important; }
-.settings-scroll-area, .menu-scroll-area, .select-scroll-area { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
-.menu-scroll-area, .select-scroll-area { max-height: inherit; }
+.settings-scroll-area, .select-scroll-area { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.select-scroll-area { max-height: inherit; }
 .select-scroll-area, .select-scroll-area > .scroll-viewport { flex: 0 1 auto; }
 .scroll-viewport { min-width: 0; min-height: 0; scrollbar-width: none; overscroll-behavior: contain; }
 .scroll-viewport[data-scroll-axis] { flex: 1; }
@@ -293,7 +216,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .scroll-viewport[data-scroll-axis=both] { overflow: auto; }
 .scroll-viewport::-webkit-scrollbar, .textarea-scroll-area textarea::-webkit-scrollbar { display: none; }
 .textarea-scroll-area textarea { display: block; scrollbar-width: none; }
-.menu-scroll-content { display: flex; flex-direction: column; gap: 4px; padding: 6px 12px 6px 6px; }
 .custom-scrollbars { position: absolute; z-index: 1; pointer-events: none; }
 .workspace-scroll-area > .custom-scrollbars { z-index: 7; }
 .scrollbar-track { position: absolute; opacity: 0; pointer-events: auto; touch-action: none; user-select: none; transition: opacity 180ms ease; }
@@ -308,7 +230,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .scrollbar-track-x .scrollbar-thumb::before { inset: 2px 0; transform: scaleY(.5); transform-origin: center bottom; }
 .scrollbar-track.is-dragging { cursor: grabbing; }
 .scrollbar-track.is-dragging .scrollbar-thumb::before { transform: none; background: var(--scrollbar-active); }
-#tools:not(.is-open) .custom-scrollbars { visibility: hidden; }
 @media (hover: hover) and (pointer: fine) { .scrollbar-track:hover .scrollbar-thumb::before { transform: none; background: var(--scrollbar-hover); } }
 @media (pointer: coarse) { .scrollbar-track { pointer-events: none; } }
 @media (prefers-reduced-motion: reduce) { .scrollbar-track, .scrollbar-thumb::before, .custom-select-trigger > svg, .custom-select-options { transition: none; } }
@@ -327,10 +248,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .session-loading canvas { width: 84px; height: 84px; }
 #settings-section :is(p, #restore-display) { margin: 0 0 12px; }
 #settings-section #restore-display { width: 100%; }
-.settings-heading-compact h2 { margin: 0; font-size: 18px; }
-.settings-tabs { padding: 4px; border-radius: 13px; background: var(--control); margin-bottom: 0; }
-.settings-tabs button { border-radius: 9px; }
-.settings-tabs button[data-selected] { background: var(--surface); box-shadow: 0 1px 3px #1111; }
 
 /* Keep the same measured keyboard height across all tabs and hosts. */
 .touch-desktop .mobile-shortcuts {
@@ -346,14 +263,13 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
      narrowest key at least as wide as it is tall, even at fractional DPR. */
   --row-limit: min(56px, calc(var(--unit) - .125px));
   --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .61));
-  --key: #fff; --special-key: #ced2dc; --keybed: #e3e6ec;
+  --key: #454549; --special-key: #323236; --keybed: #222225;
   position: fixed; z-index: 12; left: var(--dock-left, 0px); bottom: var(--keyboard-inset, 0px);
   width: var(--dock-width, 100vw); background: var(--page); color: var(--text);
   display: grid; grid-template-rows: var(--strip) minmax(0, 1fr);
   padding: 0 var(--right) var(--safe) var(--left);
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
-:root[data-theme=dark] .mobile-shortcuts { --key: #454549; --special-key: #323236; --keybed: #222225; }
 .touch-desktop .mobile-shortcuts[data-deck=true] {
   top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--deck-height)); bottom: auto;
   height: var(--deck-height);
@@ -512,7 +428,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .dock-settings summary { cursor: pointer; padding: 10px 0; }
 .dock-settings .session-action { padding-block: 0; }
 .session-action button { justify-content: center; }
-:root[data-theme=dark] .choice-control::before, :root[data-theme=dark] .dock-tabs::before { background: #414146; }
+.choice-control::before, .dock-tabs::before { background: #414146; }
 .choice-control[data-first=none]::before { display: none; }
 .dock-settings .dock-choices { padding-block: 5px; }
 .dock-settings h3 { margin: 2px 0 6px; }
@@ -532,8 +448,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .touch-option input[type=range] { width: 55%; min-width: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 .dock-action { background: none; width: 100%; border: 0; border-radius: 0; }
 .dock-action svg { color: var(--muted); }
-.session-action .dock-action { color: #c42d33; }
-:root[data-theme=dark] .session-action .dock-action { color: #ff6963; }
+.session-action .dock-action { color: #ff6963; }
 .lightbook-switch { flex-shrink: 0; appearance: none; width: 42px; height: 25px; min-height: 0; margin: 0; padding: 3px; border-radius: 99px; background: var(--pressed); border: none; cursor: pointer; transition: background-color 155ms ease; }
 .lightbook-switch::after { content: ""; display: block; width: 19px; height: 19px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; transition: transform 175ms var(--ease-out); }
 .lightbook-switch:checked { background: #20b478; }
@@ -552,7 +467,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 @media (max-width: 460px) {
   .dock-tabs:lang(en) button { font-size: 12px; flex-direction: column; gap: 2px; }
   .dock-tabs:lang(en)::before { inset-block: 3px; }
-  .settings-heading-compact { gap: 6px; }
 }
 @media (max-width: 360px) {
   .touch-desktop .mobile-shortcuts { --edge: 44px; }
@@ -571,9 +485,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   .choice-row:lang(en) button { white-space: normal; padding-inline: 3px; line-height: 1.12; font-size: 12px; }
   .choice-row:lang(en) { gap: 6px; font-size: 13px; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  #tools:not(.is-open):not(:hover):not(:focus-within) .tool-chevron { opacity: .72; }
-}
 .editing-settings .mobile-shortcuts[data-deck=true][data-panel=settings] {
   top: calc(var(--dock-top, 0px) + max(0px, var(--mobile-height) - var(--keyboard-inset) - var(--deck-height)));
   max-height: calc(var(--mobile-height) - var(--keyboard-inset));
@@ -585,25 +496,14 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 :root:has(.mobile-landscape.picture-rotated) .settings-dialog { height: min(90vw,600px); }
 :root:has(.mobile-landscape.picture-rotated) .settings-heading { padding-block: 8px; }
-:root:has(.mobile-landscape.picture-rotated) .settings-tabs { margin-bottom: 0; }
 
 /* A portal positioned against the physical portrait viewport would otherwise
-   shrink to the narrow space beside the rotated toolbar. */
-:root:has(.mobile-landscape.picture-rotated) :is([data-radix-popper-content-wrapper], .custom-select-options) {
+   shrink to the narrow space beside the rotated controls. */
+:root:has(.mobile-landscape.picture-rotated) .custom-select-options {
   position: fixed !important; inset: 50% auto auto 50% !important;
   transform: translate(-50%, -50%) rotate(90deg) !important;
   width: min(272px, calc(100dvh - 32px)); max-height: calc(100vw - 28px) !important;
 }
-:root:has(.mobile-landscape.picture-rotated) .session-menu {
-  min-width: 100%; max-width: 100%; max-height: calc(100vw - 28px);
-}
-:root:has(.mobile-landscape.picture-rotated) [data-radix-popper-content-wrapper]:has(.session-menu-item[data-state=open]) {
-  top: max(28%, 150px) !important;
-}
-:root:has(.mobile-landscape.picture-rotated) [data-radix-popper-content-wrapper]:has(.session-menu-item[data-state=open]) ~ [data-radix-popper-content-wrapper] {
-  top: min(72%, calc(100% - 150px)) !important;
-}
-
 /* In a portrait-locked webview the landscape dock occupies the physical left edge. */
 #viewport.touch-desktop.mobile-landscape.picture-rotated {
   --desktop-area-width: max(0px, calc(var(--mobile-width) - var(--mobile-bar-height)));

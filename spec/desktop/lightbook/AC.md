@@ -3,7 +3,7 @@ ID: SC-LIGHTBOOK-AVAILABILITY
 Profile: draft
 Gate: required
 Given 手机、平板或折叠屏首次访问远程桌面
-When 用户打开外观与语言设置
+When 用户打开移动端设置
 Then 主题下方显示默认关闭的 全键盘模式 开关
 When 用户启用后重新打开同一页面
 Then 全键盘模式 偏好被保留

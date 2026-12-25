@@ -8,32 +8,42 @@ import i18n from "../web/src/i18n";
 vi.mock("../web/src/client", () => ({ createClient: vi.fn() }));
 const destroy = vi.fn();
 const refreshLanguage = vi.fn();
-const layoutTools = vi.fn();
+const prepareTools = vi.fn();
+const toggleLandscape = vi.fn();
+const showSystemKeyboard = vi.fn();
+const setRemoteInput = vi.fn();
 
 beforeEach(async () => {
   vi.clearAllMocks();
   localStorage.clear();
   await i18n.changeLanguage("en");
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
-  vi.mocked(createClient).mockImplementation(() => {
+  vi.mocked(createClient).mockImplementation((options) => {
+    let landscape = false;
+    toggleLandscape.mockImplementation(() => options?.onLandscape?.(landscape = !landscape));
     expect(document.getElementById("tools-toggle")).not.toBeNull();
     expect(document.getElementById("tool-panel")).not.toBeNull();
-    return { destroy, disconnect: vi.fn(), refreshLanguage, layoutTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput() {}, setMacCursor() {}, setScreenControl() {}, toggleLandscape() {}, switchLightBookPanel() {}, showSystemKeyboard() {}, layoutMobile() {} };
+    setRemoteInput.mockImplementation(value => options?.onSessionView?.({
+      mode: "fit", fullscreen: false, strategy: "auto", transport: "auto", width: 1280, height: 720,
+      keyboardCaptured: false, remoteInput: value, version: "", output: "",
+    }));
+    return { destroy, disconnect: vi.fn(), refreshLanguage, prepareTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput, setMacCursor() {}, setScreenControl() {}, toggleLandscape, switchLightBookPanel() {}, showSystemKeyboard, layoutMobile() {} };
   });
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-describe("React shell, menus and dialog lifecycle", () => {
+describe("React shell and settings drawer", () => {
   it("waits for persistent client controls and creates exactly one client during effect replay", async () => {
     const view = render(<StrictMode><App /></StrictMode>);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    expect(screen.queryByRole("menuitemcheckbox", { name: "Fit window" })).toBeNull();
-    fireEvent.pointerDown(screen.getByRole("menuitem", { name: "Display" }), { button: 0, ctrlKey: false });
-    expect(await screen.findByRole("menuitemcheckbox", { name: "Fit window", checked: false })).toBeDefined();
-    expect(screen.getByRole("menuitemcheckbox", { name: "Actual size", checked: false })).toBeDefined();
-    expect(screen.queryByText("Show entire desktop")).toBeNull();
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Input", "Clipboard", "General"]);
+    expect(within(drawer).getByRole("tab", { name: "Display", selected: true })).toBeDefined();
+    expect(within(drawer).getByRole("switch", { name: "Fit picture to screen", checked: false })).toBeDefined();
+    expect(within(drawer).getByRole("switch", { name: "Play remote audio" })).toBeDefined();
     view.unmount();
     expect(destroy).toHaveBeenCalledTimes(1);
   });
@@ -45,20 +55,20 @@ describe("React shell, menus and dialog lifecycle", () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
-  it("changes language and theme without restarting the remote client", async () => {
+  it("changes language without exposing a theme selector or restarting the remote client", async () => {
+    localStorage.setItem("lightos-desktop-theme", "light");
     render(<App />);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "Appearance & language" }));
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
     fireEvent.change(document.getElementById("language")!, { target: { value: "zh" } });
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
-    expect(screen.getByRole("dialog", { name: "设置" })).toBeDefined();
-    fireEvent.change(document.getElementById("theme")!, { target: { value: "dark" } });
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByRole("dialog", { name: "设置" })).toBe(drawer);
+    expect(within(drawer).getByRole("tab", { name: "通用", selected: true })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "主题" })).toBeNull();
     expect(localStorage.getItem("lightos-desktop-language")).toBe("zh");
-    expect(localStorage.getItem("lightos-desktop-theme")).toBe("dark");
+    expect(localStorage.getItem("lightos-desktop-theme")).toBe("light");
     expect(createClient).toHaveBeenCalledTimes(1);
     expect(destroy).not.toHaveBeenCalled();
   });
@@ -69,83 +79,132 @@ describe("React shell, menus and dialog lifecycle", () => {
     const width = document.getElementById("width") as HTMLInputElement;
     width.value = "1920";
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
-    fireEvent.click(within(settings).getByRole("tab", { name: "Appearance & language" }));
-    fireEvent.click(within(settings).getByRole("tab", { name: "Display" }));
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
+    expect(within(drawer).getByRole("tab", { name: "General", selected: true })).toBeDefined();
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Display" }));
     expect(document.getElementById("width")).toBe(width);
     expect(width.value).toBe("1920");
-    fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close desktop tools" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
     expect(document.getElementById("width")).toBe(width);
     expect(createClient).toHaveBeenCalledTimes(1);
   });
 
-  it("navigates the menu strip with arrows and Home", async () => {
+  it("switches mobile to the same drawer without rebinding session controls", async () => {
+    vi.stubGlobal("navigator", { maxTouchPoints: 5, userAgent: "Android", platform: "Linux", languages: ["en-US"] });
     render(<App />);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    const toolbar = screen.getByRole("toolbar", { name: "Session toolbar" });
-    const clipboard = within(toolbar).getByRole("menuitem", { name: "Clipboard" });
-    clipboard.focus();
-    fireEvent.keyDown(clipboard, { key: "ArrowRight" });
-    await waitFor(() => expect(document.activeElement).toBe(within(toolbar).getByRole("menuitem", { name: "Connection information" })));
-    fireEvent.keyDown(document.activeElement!, { key: "Home" });
-    await waitFor(() => expect(document.activeElement).toBe(within(toolbar).getByRole("menuitem", { name: "Display" })));
-  });
-
-  it("dismisses portalled menus when collapsing the parent toolbar", async () => {
-    render(<App />);
-    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    fireEvent.pointerDown(screen.getByRole("menuitem", { name: "Display" }), { button: 0, ctrlKey: false });
-    await screen.findByRole("menu", { name: "Display" });
-    fireEvent.click(document.getElementById("tools-toggle")!);
-    await waitFor(() => expect(screen.queryByRole("menu", { name: "Display" })).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    expect(screen.queryByRole("menu", { name: "Display" })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Display" }).getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it.each([
-    ["top", "right"], ["bottom", "right"],
-    ["left", "right"], ["right", "left"],
-  ] as const)("keeps the same directional trigger mounted when toggling at the %s edge", async (edge, expand) => {
-    render(<App />);
-    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    act(() => {
-      vi.mocked(createClient).mock.calls[0][0]?.onToolbarDock?.(edge);
-      vi.mocked(createClient).mock.calls[0][0]?.onToolbarDirection?.(expand);
-    });
-    const toggle = screen.getByRole("button", { name: "Open desktop tools" });
-    expect(toggle.querySelector(".lucide-chevron-right")).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggle);
-    expect(toggle.querySelector(".lucide-chevron-right")).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(document.getElementById("tools-close")).toBeNull();
-    fireEvent.click(toggle);
-    expect(toggle.querySelector(".lucide-chevron-right")).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const dock = document.getElementById("mobile-shortcuts")!;
+    const handle = document.getElementById("tools-toggle");
+    const width = document.getElementById("width") as HTMLInputElement;
+    const codec = document.getElementById("video-codec");
+    const clipboard = document.getElementById("text") as HTMLTextAreaElement;
+    expect(screen.queryByRole("button", { name: "Open desktop tools" })).toBeNull();
+    width.value = "1920";
+    clipboard.value = "draft";
+    fireEvent.click(document.getElementById("tab-settings")!);
+    const mobilePicker = within(dock).getByRole("group", { name: "Controls" });
+    expect(within(mobilePicker).getByRole("button", { name: "Mobile", pressed: true })).toBeDefined();
+    fireEvent.click(within(mobilePicker).getByRole("button", { name: "PC", pressed: false }));
+    expect(toggleLandscape).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Open desktop tools" })).toBe(handle);
+    fireEvent.click(handle!);
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Input", "Clipboard", "General"]);
+    const picker = within(drawer).getByRole("group", { name: "Controls" });
+    const keyboard = within(drawer).getByRole("button", { name: "Open system keyboard" });
+    expect(within(picker).getByRole("button", { name: "PC", pressed: true })).toBeDefined();
+    expect(picker.className).toBe(mobilePicker.className);
+    expect(picker.parentElement?.nextElementSibling).toBe(keyboard);
+    expect(keyboard.parentElement?.classList.contains("desktop-drawer-rows")).toBe(true);
+    expect(keyboard.classList.contains("desktop-drawer-row")).toBe(true);
+    expect(keyboard.closest("section")?.nextElementSibling).toBe(within(drawer).getByRole("region", { name: "Picture" }));
+    expect(within(drawer).getByRole("switch", { name: "Fit picture to screen" })).toBeDefined();
+    expect(document.querySelector(".remote-toolbar, .session-menubar, .settings-tabs")).toBeNull();
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Clipboard" }));
+    expect(within(drawer).getByRole("textbox", { name: "Text input / clipboard" })).toBe(clipboard);
+    expect(clipboard.value).toBe("draft");
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Display" }));
+    expect(document.getElementById("width")).toBe(width);
+    expect(width.value).toBe("1920");
+    expect(document.getElementById("video-codec")).toBe(codec);
+    fireEvent.click(within(picker).getByRole("button", { name: "PC", pressed: true }));
+    expect(toggleLandscape).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(picker).getByRole("button", { name: "Mobile", pressed: false }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    expect(toggleLandscape).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Open desktop tools" })).toBeNull();
+    expect(document.getElementById("width")).toBe(width);
+    expect(document.getElementById("text")).toBe(clipboard);
     expect(createClient).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps fullscreen directly accessible and About last in Settings with a compact logo", async () => {
+  it("hands the keyboard row's tap to the system keyboard after closing the mobile PC drawer", async () => {
+    vi.stubGlobal("navigator", { maxTouchPoints: 5, userAgent: "iPhone", platform: "iPhone", languages: ["en-US"] });
+    render(<App />);
+    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
+    const session = vi.mocked(createClient).mock.calls[0][0]!;
+    fireEvent.click(document.getElementById("tab-settings")!);
+    fireEvent.click(screen.getByRole("button", { name: "PC" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    const keyboard = within(drawer).getByRole<HTMLButtonElement>("button", { name: "Open system keyboard" });
+    expect(keyboard.disabled).toBe(true);
+    act(() => session.onControls?.({ ready: true, wanted: true, audioAvailable: false, audioEnabled: false,
+      resizeAvailable: true, desktopMode: "virtual", switchingDesktop: false, refreshingDesktops: false, choices: [], outputs: [] }));
+    expect(keyboard.disabled).toBe(false);
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Input" }));
+    const inputMode = within(drawer).getByRole("switch", { name: "Use remote input method", checked: true });
+    fireEvent.click(inputMode);
+    expect(setRemoteInput).toHaveBeenLastCalledWith(false);
+    expect(within(drawer).getByRole("switch", { name: "Use remote input method", checked: false })).toBe(inputMode);
+    fireEvent.click(inputMode);
+    expect(setRemoteInput).toHaveBeenLastCalledWith(true);
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Display" }));
+    showSystemKeyboard.mockImplementationOnce(() => expect(session.isToolsOpen?.()).toBe(false));
+    fireEvent.click(keyboard);
+    expect(showSystemKeyboard).toHaveBeenCalledOnce();
+    expect(toggleLandscape).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("dismisses the portalled list when closing the drawer", async () => {
     render(<App />);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
-    expect(screen.getByRole("button", { name: "Fullscreen" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
-    const tabs = within(settings).getAllByRole("tab");
-    expect(tabs.map(tab => tab.textContent)).toEqual(["Display", "Appearance & language", "About"]);
-    fireEvent.click(tabs.at(-1)!);
-    expect(within(settings).getByRole("heading", { name: "LightOS Remote Desktop" })).toBeTruthy();
-    const image = settings.querySelector(".about-brand img")!;
-    expect(image.getAttribute("width")).toBe("48");
-    expect(image.getAttribute("height")).toBe("48");
-    expect(within(settings).getByRole("link", { name: "Release notes" }).getAttribute("href")).toContain("/releases");
-    expect(within(settings).getByText("PolyForm Noncommercial License 1.0.0")).toBeTruthy();
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Streaming strategy" }));
+    await screen.findByRole("listbox");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close desktop tools" }));
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "Streaming strategy" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the mobile-only controls out of the PC drawer, even on a touchscreen PC", async () => {
+    vi.stubGlobal("navigator", { maxTouchPoints: 5, userAgent: "Windows NT 10.0", platform: "Win32", languages: ["en-US"] });
+    render(<App />);
+    await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
+    const drawer = await screen.findByRole("dialog", { name: "Settings" });
+    expect(within(drawer).queryByRole("group", { name: "Controls" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Open system keyboard" })).toBeNull();
+    expect(within(drawer).queryByRole("switch", { name: "Desktop shortcuts" })).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "Fullscreen" })).toBeTruthy();
+    expect(within(drawer).getByRole("button", { name: "Video transport" })).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Clipboard" }));
+    expect(within(drawer).getByRole("textbox", { name: "Text input / clipboard" })).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Input" }));
+    const input = within(drawer).getByRole("tabpanel", { name: "Input" });
+    expect(within(input).getByRole("switch", { name: "Use remote input method" })).toBeTruthy();
+    expect(within(input).getAllByRole("button").map(button => button.textContent?.trim())).toEqual(["Customize shortcuts"]);
+    fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
+    expect(screen.getAllByRole("dialog")).toEqual([drawer]);
+    expect(within(drawer).getByRole("heading", { name: "LightOS Remote Desktop" })).toBeTruthy();
+    expect(within(drawer).getByRole("link", { name: "Release notes" }).getAttribute("href")).toContain("/releases");
+    expect(within(drawer).getByText("PolyForm Noncommercial License 1.0.0")).toBeTruthy();
   });
 
 });
