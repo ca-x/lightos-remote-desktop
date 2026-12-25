@@ -7,7 +7,61 @@ interface CursorState {
   hotspot_x: number; hotspot_y: number; units_width: number; units_height: number;
   png?: string;
 }
-export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageElement, rtt: () => number = () => 0, clipBounds?: () => { left: number; top: number; right: number; bottom: number }, rotated: () => boolean = () => false) {
+type PictureBounds = { left: number; top: number; right: number; bottom: number };
+
+// The local system pointer is separate from the remote cursor image. In the
+// tablet viewer, a control or transparent scrollbar can receive a pointer
+// event over the picture, so the canvas cannot own this cursor style alone.
+export function createLocalPointerVisibility(surface: HTMLElement, canvas: HTMLCanvasElement, toolHandle: HTMLElement,
+    clipBounds: () => PictureBounds, active: () => boolean, signal: AbortSignal) {
+  let point: { x: number; y: number } | null = null, frame: number | null = null;
+  const setHidden = (hidden: boolean) => surface.toggleAttribute("data-hide-local-pointer", hidden);
+  function update() {
+    frame = null;
+    if (!point || !active() || document.hidden) { setHidden(false); return; }
+    const {x, y} = point;
+    const picture = canvas.getBoundingClientRect(), clip = clipBounds();
+    const inside = x >= Math.max(picture.left, clip.left) && x < Math.min(picture.right, clip.right)
+      && y >= Math.max(picture.top, clip.top) && y < Math.min(picture.bottom, clip.bottom);
+    // Hit-test the real button; a hidden control or its surrounding toolbar
+    // box must not reveal the local pointer over the remote picture.
+    setHidden(inside && !toolHandle.contains(document.elementFromPoint(x, y)));
+  }
+  function refresh() {
+    if (!point || !active()) { setHidden(false); return; }
+    if (frame === null) frame = requestAnimationFrame(update);
+  }
+  function clear() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    point = null;
+    setHidden(false);
+  }
+  function pointer(event: PointerEvent) {
+    if (event.pointerType === "touch") return;
+    point = { x: event.clientX, y: event.clientY };
+    refresh();
+  }
+  const capture = { capture: true, passive: true, signal };
+  document.addEventListener("pointermove", pointer, capture);
+  document.addEventListener("pointerover", pointer, capture);
+  document.addEventListener("pointerout", event => {
+    if (event.pointerType !== "touch" && !event.relatedTarget) clear();
+  }, capture);
+  document.addEventListener("lostpointercapture", refresh, capture);
+  document.addEventListener("scroll", refresh, capture);
+  document.addEventListener("fullscreenchange", refresh, { signal });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); }, { signal });
+  window.addEventListener("blur", clear, { signal });
+  window.addEventListener("resize", refresh, { signal });
+  window.visualViewport?.addEventListener("resize", refresh, { signal });
+  window.visualViewport?.addEventListener("scroll", refresh, { signal });
+  signal.addEventListener("abort", clear, { once: true });
+  return { refresh };
+}
+
+export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageElement, rtt: () => number = () => 0,
+    clipBounds?: () => PictureBounds, rotated: () => boolean = () => false, overlayOnly = false) {
   let socket: WebSocket | null = null, generation = 0, imageRevision = 0;
   let reconnect: ReturnType<typeof setTimeout> | null = null;
   let shape: CursorState | null = null, latest: CursorState | null = null;
@@ -57,7 +111,7 @@ export function createCursorLayer(canvas: HTMLCanvasElement, overlay: HTMLImageE
     const cursor = `image-set(url("${url}") ${density.toFixed(5)}x) ${hx.toFixed(2)} ${hy.toFixed(2)}, default`;
     // Browsers can hide a CSS cursor independently when a key is pressed.
     // Keep Mac pointers on the same layer across input and IME transitions.
-    const native = !macDesktop && !isDesktopClient() && !rotation && !touch && !corrected && width > 0 && height > 0 && width <= 128 && height <= 128
+    const native = !overlayOnly && !macDesktop && !isDesktopClient() && !rotation && !touch && !corrected && width > 0 && height > 0 && width <= 128 && height <= 128
       && shape.width <= 128 && shape.height <= 128 && hx >= 0 && hy >= 0 && hx < width && hy < height
       && Math.abs(density - shape.height / height) < 0.01 && supportsCursor(cursor);
     // Read layout before writing any cursor styles. The clipping callback can

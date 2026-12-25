@@ -12,7 +12,7 @@ import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
 import type { ClientOptions, DesktopChoice, DesktopOutput, Elements, SessionView, ToolbarEdge } from "./types";
 import { createMobileControls, mobileResolution } from "./mobile";
-import { createCursorLayer } from "./cursor";
+import { createCursorLayer, createLocalPointerVisibility } from "./cursor";
 import { createUploads } from "./uploads";
 import { createClipboard } from "./clipboard";
 import { captureResolution, sharedDesktopResolution, unscaledResolution, encodingBounds, CAPTURE_SCALES, LEGACY_SCALES } from "./resolution";
@@ -69,6 +69,7 @@ export function createClient(options: ClientOptions = {}) {
   let lockScreenEpoch: number | null = null;
   let cursorSession: string | null = null;
   let cursorEmbedded = true;
+  let localPointer: ReturnType<typeof createLocalPointerVisibility> | undefined;
   let authorizationPending = false;
   let destroyed = false;
   let generation = 0;
@@ -781,7 +782,13 @@ export function createClient(options: ClientOptions = {}) {
     const rect = viewport.getBoundingClientRect();
     return { left: rect.left, top: rect.top, right: rect.left + (viewport.clientWidth || rect.width), bottom: rect.top + (viewport.clientHeight || rect.height) };
   }
-  const cursor = createCursorLayer(canvas, element("remote-cursor"), () => latestRtt ?? 0, pictureBounds, () => pictureRotated);
+  const mobilePointer = isMobilePlatform();
+  const pointerSurface = mobilePointer ? viewport.parentElement : null;
+  if (pointerSurface?.classList.contains("workspace-scroll-area")) {
+    localPointer = createLocalPointerVisibility(pointerSurface, canvas, toolHandle, pictureBounds,
+      () => ready && !desktopPaused && !destroyed, listeners.signal);
+  }
+  const cursor = createCursorLayer(canvas, element("remote-cursor"), () => latestRtt ?? 0, pictureBounds, () => pictureRotated, mobilePointer);
   function applyMacCursor(mode: typeof macCursor) {
     macCursor = mode;
     cursor.setAlwaysVisible(mode === "always");
@@ -790,7 +797,8 @@ export function createClient(options: ClientOptions = {}) {
   const screenTrackpadEnabled = () => (lightBookEnabled || !!mobile?.isTouch()) && screenControl === "trackpad";
   const pictureZoom = createPictureZoom({ canvas, viewport, bounds: pictureBounds,
     enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || lightBookEnabled || mobile?.isTouch() === true),
-    touching: () => !!(mobile?.touching() || screenTrackpad.touching() || lightBook?.touching()), changed: () => { cursor.layout(); scheduleVideoScale(); } });
+    touching: () => !!(mobile?.touching() || screenTrackpad.touching() || lightBook?.touching()),
+    changed: () => { cursor.layout(); localPointer?.refresh(); scheduleVideoScale(); } });
   const landscapeViewport = () => {
     const orientation = window.screen?.orientation?.type;
     if (orientation && mobile?.keyboardActive()) return orientation.startsWith("landscape");
@@ -1278,6 +1286,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function updateControls() {
     publishSessionView();
+    localPointer?.refresh();
     viewport.classList.toggle("physical-desktop", nativeViewport || desktopMode === "physical");
     mobile?.update();
     updateCanvasDensity();
