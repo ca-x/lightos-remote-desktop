@@ -90,6 +90,7 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 	warnings := make([]string, 0)
 	sources := s.sources
 	if r.URL.Query().Get("kind") == "device" {
+		s.hosts.refreshMacCatalogPermissions(owner(r), currentDeviceID(r))
 		sources = nil
 	}
 	for _, source := range sources {

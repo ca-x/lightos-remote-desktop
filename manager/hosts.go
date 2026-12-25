@@ -43,31 +43,33 @@ type hostRegistration struct {
 	} `json:"desktop"`
 }
 type hostRecord struct {
-	registration   hostRegistration
-	owner          string
-	until          time.Time
-	source         *desktopSource
-	sourceURL      string
-	stop           *desktopStop
-	accessDisabled bool
-	starting       bool
-	sessions       *desktopSessions
-	packageCommand bool
-	removal        bool
-	manifestDevice string
-	readyEpoch     string
-	wol            []wolAdapter
-	wolAttempt     time.Time
+	registration           hostRegistration
+	owner                  string
+	until                  time.Time
+	source                 *desktopSource
+	sourceURL              string
+	stop                   *desktopStop
+	accessDisabled         bool
+	starting               bool
+	sessions               *desktopSessions
+	packageCommand         bool
+	removal                bool
+	manifestDevice         string
+	readyEpoch             string
+	wol                    []wolAdapter
+	wolAttempt             time.Time
+	catalogPermissionCheck time.Time
 }
 type hostRegistry struct {
-	powerJobs         map[string]*powerJob
-	permissionPrompts map[string]time.Time
-	windowsLockJobs   map[string]*windowsLockJob
-	consent           map[string]*consentBinding
-	mu                sync.Mutex
-	hosts             map[string]hostRecord
-	persisted         []byte
-	wolOpening        map[string]bool
+	catalogPermissionChecks int
+	powerJobs               map[string]*powerJob
+	permissionPrompts       map[string]time.Time
+	windowsLockJobs         map[string]*windowsLockJob
+	consent                 map[string]*consentBinding
+	mu                      sync.Mutex
+	hosts                   map[string]hostRecord
+	persisted               []byte
+	wolOpening              map[string]bool
 }
 
 func newHostRegistry() *hostRegistry {
@@ -313,6 +315,7 @@ func (h *hostRegistry) register(w http.ResponseWriter, r *http.Request) {
 		record.packageCommand = previous.packageCommand
 		record.stop = previous.stop
 		record.starting = previous.starting
+		record.catalogPermissionCheck = previous.catalogPermissionCheck
 		record.wol, record.wolAttempt = previous.wol, previous.wolAttempt
 		if record.isRemoved() {
 			record.wol = nil
