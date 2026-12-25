@@ -18,6 +18,7 @@ type powerJob struct {
 	cancel                                  context.CancelFunc
 	done                                    chan struct{}
 	response                                *bool
+	wol                                     []wolAdapter
 }
 
 func powerVerifier(record hostRecord) string {
@@ -74,11 +75,11 @@ func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id s
 	// The PC may already have a read-only permissions probe in flight, in
 	// which case it acknowledges a wake without starting another process.
 	timeout := 105 * time.Second
-	if action == "read" {
-		timeout = 15 * time.Second
+	if action == "read" || action == "wol-probe" {
+		timeout = 18 * time.Second
 	}
 	parent := r.Context()
-	if action != "read" {
+	if action != "read" && action != "wol-probe" {
 		// The user may close the page while the host's system dialog is open.
 		// Serialize that explicit change through device confirmation or timeout.
 		parent = context.WithoutCancel(parent)
@@ -132,6 +133,10 @@ func (h *hostRegistry) powerControl(w http.ResponseWriter, r *http.Request, id s
 		}
 		select {
 		case <-job.done:
+			if action == "wol-probe" {
+				h.finishWoLProbe(w, ctx, id, job)
+				return
+			}
 			if job.response == nil || action != "read" && *job.response != (action == "enable") {
 				writeFailure(w, 409, "power_not_applied")
 				return
@@ -181,10 +186,11 @@ func (h *hostRegistry) powerWorker(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"action": action})
 	case "result":
 		var body struct {
-			Nonce   string `json:"nonce"`
-			Enabled *bool  `json:"enabled"`
+			Nonce   string       `json:"nonce"`
+			Enabled *bool        `json:"enabled"`
+			WoL     []wolAdapter `json:"wol"`
 		}
-		if !valid || !job.claimed || json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body) != nil || body.Nonce != job.nonce {
+		if !valid || !job.claimed || json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&body) != nil || body.Nonce != job.nonce || len(body.WoL) > 8 {
 			writeFailure(w, 409, "expired_power_request")
 			return
 		}
@@ -192,6 +198,13 @@ func (h *hostRegistry) powerWorker(w http.ResponseWriter, r *http.Request) {
 		case <-job.done:
 		default:
 			job.response = body.Enabled
+			if job.action == "wol-probe" {
+				for _, adapter := range body.WoL {
+					if adapter.valid() {
+						job.wol = append(job.wol, adapter)
+					}
+				}
+			}
 			close(job.done)
 		}
 		w.WriteHeader(http.StatusNoContent)

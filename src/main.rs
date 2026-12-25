@@ -212,6 +212,7 @@ async fn main() -> Result<()> {
             let mut report = serde_json::to_value(report)?;
             if let Some(verifier) = lightos_remote_desktop::agent::power::verifier() {
                 report["power_verifier"] = serde_json::Value::String(verifier);
+                report["wol_probe_supported"] = serde_json::json!(true);
                 #[cfg(windows)]
                 {
                     report["windows_lock_lifecycle"] = serde_json::json!(true);

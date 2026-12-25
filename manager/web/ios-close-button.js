@@ -7,10 +7,12 @@
   let timer;
   const apply = () => {
     if (document.hidden) return;
-    const visible = manager === true && !location.pathname.startsWith("/desktop/");
+    const managerPage = manager === true && !location.pathname.startsWith("/desktop/");
+    const visible = managerPage && !document.querySelector("dialog[open]");
     const button = handler();
     if (!button?.postMessage) return;
-    document.documentElement.classList.toggle("native-close-visible", visible);
+    // Keep the list's layout steady underneath a modal as in LightOS.
+    document.documentElement.classList.toggle("native-close-host", managerPage);
     try {
       Promise.resolve(button.postMessage({ params: [visible] })).catch(() => {});
     } catch { /* The native view may already have been dismissed. */ }
@@ -28,6 +30,17 @@
   window.addEventListener("popstate", sync);
   window.addEventListener("pagehide", () => clearTimeout(timer));
   document.addEventListener("visibilitychange", sync);
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", sync, { once: true });
-  sync();
+  const observeDialogs = () => {
+    if (manager) {
+      const observer = new MutationObserver(sync);
+      for (const dialog of document.querySelectorAll("dialog")) {
+        observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+      }
+    }
+    sync();
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", observeDialogs, { once: true });
+    sync();
+  } else observeDialogs();
 })();

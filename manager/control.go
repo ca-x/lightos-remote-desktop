@@ -18,7 +18,7 @@ type controlFailure struct {
 func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	switch action {
-	case "power-read", "power-enable", "power-restore", "uninstall", "connect", "start", "stop", "permissions", "permissions-check", "install", "update", "update-confirmed":
+	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "start", "stop", "permissions", "permissions-check", "install", "update", "update-confirmed":
 	default:
 		writeFailure(w, http.StatusMethodNotAllowed, "invalid_action")
 		return
@@ -46,6 +46,33 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	if record.packageCommand || record.switchingRuntime() {
 		h.mu.Unlock()
 		writeFailure(w, 409, "desktop_control_busy")
+		return
+	}
+	if strings.HasPrefix(action, "wol-") {
+		if action == "wol-enable" {
+			if !record.accessEnabled() || !record.supportsWoL() {
+				h.mu.Unlock()
+				writeFailure(w, 409, "wol_unavailable")
+				return
+			}
+			if len(record.wol) == 0 {
+				h.cancelPowerRead(id)
+				h.powerControl(w, r, id, record, "wol-probe")
+				return
+			}
+		} else {
+			if job := h.powerJobs[id]; job != nil && job.action == "wol-probe" {
+				delete(h.powerJobs, id)
+				job.cancel()
+			}
+			if err := h.saveWoL(id, record, nil); err != nil {
+				h.mu.Unlock()
+				writeFailure(w, 500, "desktop_preference_save_failed")
+				return
+			}
+		}
+		h.mu.Unlock()
+		writeJSON(w, 200, map[string]bool{"wol_enabled": action == "wol-enable"})
 		return
 	}
 	if strings.HasPrefix(action, "power-") {

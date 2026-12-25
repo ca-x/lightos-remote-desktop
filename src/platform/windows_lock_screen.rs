@@ -597,6 +597,9 @@ pub(in crate::platform) fn request_setup(unified: bool) -> Result<&'static str> 
     if unified && exit_code == 33 {
         return Ok("declined");
     }
+    if unified && exit_code == consent_mode::APPROVAL_TIMED_OUT {
+        return Ok("timed_out");
+    }
     if exit_code != 0 {
         tracing::warn!(exit_code, "Windows remote desktop permission setup failed");
         return Ok("install_failed");

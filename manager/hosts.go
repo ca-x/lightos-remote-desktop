@@ -56,6 +56,8 @@ type hostRecord struct {
 	removal        bool
 	manifestDevice string
 	readyEpoch     string
+	wol            []wolAdapter
+	wolAttempt     time.Time
 }
 type hostRegistry struct {
 	powerJobs         map[string]*powerJob
@@ -65,6 +67,7 @@ type hostRegistry struct {
 	mu                sync.Mutex
 	hosts             map[string]hostRecord
 	persisted         []byte
+	wolOpening        map[string]bool
 }
 
 func newHostRegistry() *hostRegistry {
@@ -128,6 +131,8 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 			DeviceID:       r.DeviceID,
 			CurrentDevice:  record.isCurrentDevice(currentDevice),
 			PowerSupported: powerVerifier(record) != "",
+			WoLSupported:   record.supportsWoL(),
+			WoLEnabled:     len(record.wol) != 0,
 			CanLaunch:      online && record.canLaunch() && !record.isCurrentDevice(currentDevice),
 			CanUninstall:   record.manifestDevice != "", Removing: record.removal,
 			AccessEnabled: record.accessEnabled(), Managed: r.ControlService != "", Online: online, Enabled: r.Desktop.Enabled, Ready: online && record.desktopReady(), Status: state, Permissions: permissions}
@@ -308,6 +313,10 @@ func (h *hostRegistry) register(w http.ResponseWriter, r *http.Request) {
 		record.packageCommand = previous.packageCommand
 		record.stop = previous.stop
 		record.starting = previous.starting
+		record.wol, record.wolAttempt = previous.wol, previous.wolAttempt
+		if record.isRemoved() {
+			record.wol = nil
+		}
 		// A failed health check cannot start a runtime that has already been
 		// ready. A replacement runtime reports a new desktop epoch.
 		if previous.readyEpoch == epoch {

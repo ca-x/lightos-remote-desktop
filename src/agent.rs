@@ -3,6 +3,7 @@ mod instance;
 pub(crate) mod network;
 pub mod power;
 mod runtime;
+mod wol;
 
 use anyhow::{Context, Result, ensure};
 use axum::{

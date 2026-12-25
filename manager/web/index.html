@@ -29,6 +29,83 @@
     <section id="empty" hidden><div class="empty-icon" aria-hidden="true">▣</div><h2 data-text="empty">暂无设备</h2><p data-text="help">在电脑上登录懒猫微服客户端，即可在这里管理。</p></section>
     <footer data-text="footnote">开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。</footer>
   </main>
+  <template id="device-settings-trigger">
+    <button type="button" class="menu-trigger" aria-haspopup="dialog" aria-controls="device-settings">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.35"/><circle cx="10" cy="10" r="1.35"/><circle cx="16" cy="10" r="1.35"/></svg>
+      <svg class="menu-update-mark" viewBox="0 0 16 16" aria-hidden="true" hidden>
+        <circle cx="8" cy="8" r="8" fill="#2563eb"/>
+        <path d="M8 11.5v-7M5.25 7.25 8 4.5l2.75 2.75" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>
+  </template>
+  <dialog id="device-settings" aria-labelledby="device-settings-title" aria-describedby="settings-summary">
+    <div class="device-settings-heading">
+      <div>
+        <h2 id="device-settings-title" tabindex="-1" autofocus></h2>
+        <p id="settings-summary"></p>
+      </div>
+      <button id="settings-close" type="button" class="icon-button" aria-label="关闭">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="settings-issue" class="settings-issue" hidden>
+      <p id="settings-error" class="settings-error" role="status"></p>
+      <div class="settings-issue-actions">
+        <button id="settings-copy-error" class="settings-action" type="button" data-text="copyError">复制</button>
+        <button id="settings-cleanup" type="button" class="settings-action" data-text="cleanupAction" hidden>重试清理</button>
+      </div>
+    </div>
+    <div class="device-settings-scroll">
+      <div class="device-settings-content">
+        <div class="device-settings-body">
+      <p id="settings-managed-note" class="settings-managed-note" hidden></p>
+      <div id="settings-options" class="device-options">
+        <div class="device-option">
+          <div><label for="settings-access" data-text="accessTitle">远程桌面</label><p id="settings-access-description" data-text="accessDescription">在该设备上运行远程桌面服务。</p></div>
+          <div class="device-switch"><input id="settings-access" type="checkbox" role="switch" aria-describedby="settings-access-description" /><span aria-hidden="true"></span></div>
+        </div>
+        <div class="device-option">
+          <div><label for="settings-wol" data-text="wolTitle">WoL 远程唤醒</label><p id="settings-wol-description" data-text="wolDescription">在该设备休眠时，通过同一局域网内的微服唤醒设备。</p><p id="settings-wol-note" class="device-option-note" hidden></p></div>
+          <div class="device-switch"><input id="settings-wol" type="checkbox" role="switch" aria-describedby="settings-wol-description settings-wol-note" /><span aria-hidden="true"></span></div>
+        </div>
+        <div class="device-option">
+          <div><label for="settings-power" data-text="powerTitle">防止休眠</label><p id="settings-power-description" data-text="powerDescription">即使没有远程连接，也让该设备保持唤醒。</p></div>
+          <div class="device-switch"><input id="settings-power" type="checkbox" role="switch" aria-describedby="settings-power-description settings-power-note" /><span aria-hidden="true"></span></div>
+          <p id="settings-power-note" class="device-option-note" role="status" hidden></p>
+          <button id="settings-power-retry" class="settings-action" type="button" data-text="recheck" hidden>刷新状态</button>
+        </div>
+        <div id="settings-permission-row" class="device-option" hidden>
+          <h3 id="settings-permission-title" data-text="permissionRowTitle">设备权限</h3>
+          <button id="settings-permissions" class="settings-action" type="button" aria-describedby="settings-permissions-note" hidden>请求设备权限</button>
+          <p id="settings-permissions-note" class="device-option-note" role="status" hidden></p>
+        </div>
+      </div>
+      <div id="settings-packages" class="device-packages">
+        <div id="settings-install-row" class="device-option" hidden>
+          <div><h3 data-text="install">安装远程桌面</h3><p id="settings-install-description" data-text="installDescription">在这台设备上安装远程桌面程序，以便从其他设备连接。</p></div>
+          <button id="settings-install" class="settings-action" type="button" aria-describedby="settings-install-description" data-text="installAction">安装</button>
+        </div>
+        <div id="settings-update-row" class="device-option" hidden>
+          <div><h3 data-text="update">更新远程桌面</h3><p id="settings-update-description"></p></div>
+          <button id="settings-update" class="settings-action" type="button" aria-describedby="settings-update-description" data-text="updateAction">更新</button>
+        </div>
+        <div id="settings-uninstall-row" class="device-option" hidden>
+          <div><h3 data-text="uninstall">卸载远程桌面</h3><p id="settings-uninstall-description" data-text="uninstallDescription">移除该设备上的远程桌面程序。再次连接需重新安装。</p></div>
+          <button id="settings-uninstall" class="settings-action destructive-action" type="button" aria-describedby="settings-uninstall-description" data-text="uninstallAction">卸载</button>
+        </div>
+        <div id="settings-package-progress" hidden>
+          <div class="deployment-heading"><span id="settings-package-stage" role="status"></span><span id="settings-package-value" class="deployment-value"></span></div>
+          <progress id="settings-package-meter" class="deployment-progress" max="100" aria-labelledby="settings-package-stage"></progress>
+        </div>
+        <div id="settings-package-status" class="settings-package-status" hidden>
+          <p id="settings-package-note" role="status" hidden></p>
+        </div>
+      </div>
+        </div>
+      </div>
+      <div class="device-settings-scrollbar" aria-hidden="true" hidden><div class="device-settings-thumb"></div></div>
+    </div>
+  </dialog>
   <dialog id="update-confirmation" aria-labelledby="update-title" aria-describedby="update-message">
     <form method="dialog">
       <h2 id="update-title" data-text="update">更新远程桌面</h2>

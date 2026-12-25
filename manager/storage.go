@@ -29,6 +29,7 @@ type savedHost struct {
 	AccessEnabled  *bool          `json:"access_enabled,omitempty"`
 	Stop           bool           `json:"stop_requested,omitempty"`
 	ReadyEpoch     string         `json:"ready_epoch,omitempty"`
+	WoL            []wolAdapter   `json:"wol,omitempty"`
 }
 
 func (h *hostRegistry) restore() {
@@ -49,7 +50,7 @@ func (h *hostRegistry) restore() {
 		if host.Managed != nil && !*host.Managed {
 			registration.ControlService = ""
 		}
-		record := hostRecord{owner: host.Owner, registration: registration, manifestDevice: host.ManifestDevice, removal: host.Removal, readyEpoch: host.ReadyEpoch}
+		record := hostRecord{owner: host.Owner, registration: registration, manifestDevice: host.ManifestDevice, removal: host.Removal, readyEpoch: host.ReadyEpoch, wol: host.WoL}
 		if host.AccessDisabled != nil {
 			record.accessDisabled = *host.AccessDisabled
 		} else if runtimeInstalled(host.Agent, false) {
@@ -77,7 +78,7 @@ func (h *hostRegistry) persist() error {
 			continue
 		}
 		managed := r.ControlService != ""
-		hosts = append(hosts, savedHost{ID: id, Owner: record.owner, Name: r.Name, Platform: r.Platform, DeviceID: r.DeviceID, BoxID: r.BoxID, Managed: &managed, Agent: r.Agent, ManifestDevice: record.manifestDevice, Removal: record.removal, AccessDisabled: &record.accessDisabled, Stop: record.stop != nil || record.sessions != nil, ReadyEpoch: record.readyEpoch})
+		hosts = append(hosts, savedHost{ID: id, Owner: record.owner, Name: r.Name, Platform: r.Platform, DeviceID: r.DeviceID, BoxID: r.BoxID, Managed: &managed, Agent: r.Agent, ManifestDevice: record.manifestDevice, Removal: record.removal, AccessDisabled: &record.accessDisabled, Stop: record.stop != nil || record.sessions != nil, ReadyEpoch: record.readyEpoch, WoL: record.wol})
 	}
 	// Stable ordering also avoids needless disk writes on heartbeats.
 	sortSavedHosts(hosts)

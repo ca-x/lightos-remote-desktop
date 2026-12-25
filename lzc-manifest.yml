@@ -4,3 +4,8 @@ application:
     REMOTE_DESKTOP_SOURCES: '[{"app_id":"cloud.lazycat.lightos.entry","name":"容器桌面","path":"/api/list"}]'
   routes:
     - /=exec://8080,/lzcapp/pkg/content/remote-desktop-manager
+services:
+  wol:
+    image: registry.lazycat.cloud/lzc/lzcapp:3.20.3-2
+    network_mode: host
+    command: /lzcapp/pkg/content/remote-desktop-manager wol-sender

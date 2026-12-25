@@ -118,6 +118,16 @@ pub async fn dispatch() -> Result<bool> {
             .error_for_status()?;
         return Ok(false);
     }
+    if work.action == "wol-probe" {
+        ensure!(work.nonce.len() == 64, "invalid Wake-on-LAN request");
+        let adapters = super::wol::probe().await;
+        post("result")
+            .json(&json!({"nonce":work.nonce,"wol":adapters}))
+            .send()
+            .await?
+            .error_for_status()?;
+        return Ok(false);
+    }
     use crate::power::Operation;
     let op = match work.action.as_str() {
         "permissions" => return Ok(true),

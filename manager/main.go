@@ -51,6 +51,8 @@ type desktopTarget struct {
 	WindowsAccessRequest bool               `json:"windows_access_request,omitempty"`
 	WindowsLock          *windowsLockStatus `json:"windows_lock,omitempty"`
 	PowerSupported       bool               `json:"power_supported,omitempty"`
+	WoLSupported         bool               `json:"wol_supported,omitempty"`
+	WoLEnabled           bool               `json:"wol_enabled,omitempty"`
 	PermissionCheck      bool               `json:"permission_check,omitempty"`
 	Preview              string             `json:"preview,omitempty"`
 }
@@ -120,6 +122,9 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"targets": targets, "unavailable": warnings, "viewer_revision": viewer().revision})
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "wol-sender" {
+		log.Fatal(runWoLSender())
+	}
 	web, err := fs.Sub(webAssets, "web")
 	if err != nil {
 		log.Fatal(err)
@@ -146,6 +151,7 @@ func main() {
 	mux.HandleFunc("/api/control-preferences", preferences)
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)
+	mux.HandleFunc("POST /api/wake-on-entry", s.hosts.wakeOnEntry)
 	mux.HandleFunc("/api/windows-consent/{registration}/{mode}", s.hosts.consentPeer)
 	mux.HandleFunc("POST /api/power-worker/{registration}/{phase}", s.hosts.powerWorker)
 	mux.HandleFunc("/api/hosts/{id}/{action}", s.hosts.control)

@@ -5,6 +5,7 @@ use crate::{config::Config, install::HostSettings};
 use std::{io::Read, sync::OnceLock};
 
 pub(super) const SETTINGS: &str = "uac-host.json";
+pub(super) const APPROVAL_TIMED_OUT: u32 = 34;
 const SYSTEM: &str = "S-1-5-18";
 #[cfg(feature = "windows-consent")]
 const PRIVATE_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
@@ -458,6 +459,19 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
     };
     let text = wide(OsStr::new(&text));
     let logon = session_details(session)?.logon_time;
+    // This is a dedicated elevated setup process, not the desktop server.
+    // An unanswered application prompt must exit before changing the profile
+    // or service, so it cannot keep a retired executable mapped indefinitely.
+    let (dismissed, waiting) = std::sync::mpsc::channel();
+    let timeout = std::thread::Builder::new()
+        .name("windows-approval-deadline".into())
+        .spawn(move || {
+            if waiting.recv_timeout(Duration::from_secs(60))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                std::process::exit(APPROVAL_TIMED_OUT as i32);
+            }
+        })?;
     let choice = unsafe {
         MessageBoxW(
             None,
@@ -466,6 +480,10 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
             MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST,
         )
     };
+    let _ = dismissed.send(());
+    timeout
+        .join()
+        .map_err(|_| anyhow::anyhow!("Windows approval deadline stopped"))?;
     if choice != IDYES {
         return Ok(false);
     }

@@ -40,6 +40,11 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		writeFailure(w, 409, "desktop_control_busy")
 		return
 	}
+	if h.windowsLockPending(id, record) {
+		h.mu.Unlock()
+		writeFailure(w, http.StatusConflict, "windows_approval_pending")
+		return
+	}
 	removing := action == "uninstall"
 	updated := record
 	updated.packageCommand = true
@@ -61,7 +66,7 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 			h.observeWindowsLock(id, current)
 		}
 	}()
-	if removing {
+	if removing && !record.isRemoved() {
 		reply, failure := forwardHostControl(r.Context(), record, "stop")
 		state, _ := reply["state"].(map[string]any)
 		if failure != nil {
@@ -72,6 +77,11 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 			writeFailure(w, 409, "control_rejected")
 			return
 		}
+	}
+	if removing {
+		// An earlier attempt may have committed the removal placeholder but
+		// failed to clean an occupied old executable. Keep the removal manifest
+		// selected so a retry cleans files rather than reinstalling the program.
 		action = "install"
 	}
 	// Arm the manifest only after shutdown is confirmed. A failed stop must
@@ -94,6 +104,9 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 		}
 	}
 	current.removal = removing
+	if removing {
+		current.wol = nil
+	}
 	h.hosts[id] = current
 	if err := h.persist(); err != nil {
 		for _, otherID := range superseded {
@@ -101,7 +114,7 @@ func (h *hostRegistry) changeRuntime(w http.ResponseWriter, r *http.Request, id 
 			other.removal = true
 			h.hosts[otherID] = other
 		}
-		current.removal = record.removal
+		current.removal, current.wol = record.removal, record.wol
 		h.hosts[id] = current
 		h.mu.Unlock()
 		writeFailure(w, 500, "desktop_preference_save_failed")

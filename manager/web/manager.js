@@ -1,4 +1,5 @@
 import { enableCardOrder } from "./card-order.js";
+import { settingsScrollbar } from "./overlay-scrollbar.js";
 
 (() => {
   "use strict";
@@ -20,8 +21,17 @@ import { enableCardOrder } from "./card-order.js";
     control_timeout: "等待操作结果超时，请刷新设备状态，确认操作是否已开始。",
     desktop_control_busy: "设备正在处理远程桌面启停，请稍后重试。",
     desktop_preference_save_failed: "微服未能保存这次启停设置，请重试。",
-    count: n => `${n} 台设备`, menu: "设备菜单", start: "开启远程桌面", stop: "关闭远程桌面", uninstall: "卸载远程桌面", removing: "正在卸载远程桌面", working: "处理中…", currentDevice: "当前设备",
-    powerEnable: "申请禁用休眠", powerRestore: "关闭防止休眠", powerPending: "请在被控设备上确认系统授权", power_unknown: "暂时无法读取休眠状态",
+    windows_approval_pending: "请先在被控电脑上完成或取消管理员确认，再安装、更新或卸载。", windowsApprovalTimedOut: "本机确认已超时，未开启远程管理员确认。", windowsApprovalDeclined: "本机未批准，远程管理员确认未开启。",
+    count: n => `${n} 台设备`, menu: "设备设置", updateAvailable: "有可用更新", uninstall: "卸载远程桌面", removing: "正在卸载远程桌面", working: "处理中…", currentDevice: "当前设备",
+    accessTitle: "远程桌面", accessDescription: "在该设备上运行远程桌面服务。",
+    wolTitle: "WoL 远程唤醒", wolDescription: "在该设备休眠时，通过同一局域网内的微服唤醒设备。", wolPaused: "开启远程桌面后生效。",
+    wolChecking: "正在检查设备与微服是否支持唤醒…", wolUpdate: "设备暂不支持此设置。请检查远程桌面更新。", wol_unavailable: "暂时无法设置远程唤醒，请稍后重试。", wol_adapter_unavailable: "未找到已启用 WoL 的有线网卡。", wol_lan_unavailable: "微服与该设备不在同一可唤醒的局域网内。",
+    powerTitle: "防止休眠", powerDescription: "即使没有远程连接，也让该设备保持唤醒。",
+    uninstallAction: "卸载", uninstallDescription: "移除该设备上的远程桌面程序。再次连接需重新安装。", uninstallInterrupt: "卸载会中断当前远程桌面连接。",
+    installAction: "安装", installDescription: "在这台设备上安装远程桌面程序，以便从其他设备连接。", updateAction: "更新", updateDescription: "安装最新构建，保留现有设置。", updateTo: version => `更新至 ${version}，保留现有设置。`,
+    permissionRowTitle: "设备权限", permissionWaiting: "等待确认…", runtimeUnsupported: "当前平台不支持在此安装或更新远程桌面。", unmanagedDevice: "此设备的远程桌面无法在这里管理。",
+    cleanupAction: "重试清理", cleanupFailed: "旧文件未清理。请先在被控电脑关闭管理员确认窗口，再重试。", cleanupProgress: "正在清理旧程序…", windowsApprovalHint: "如需从远程操作 Windows 管理员确认，请先在被控电脑上完成本机授权。", copyError: "复制", errorCopied: "已复制", errorSelect: "请手动复制",
+    powerPending: "请在被控设备上确认系统授权", power_unknown: "暂时无法读取休眠状态",
     power_update_required: "更新远程桌面后可管理休眠", power_busy: "设备正在处理其他请求，请稍后重试。", power_not_applied: "休眠设置未完成，请检查被控设备上的系统授权或电源策略。",
     screen: "屏幕录制", input: "键盘与鼠标", granted: "已授权", denied: "未授权", needs_user_action: "待确认", unknown: "待检查",
     updating: "正在更新", disabled: "已关闭", running: "运行中", starting: "启动中", locked: "已锁屏", temporarily_unavailable: "暂不可连接", permission_required: "待授权", error: "启动失败", offline: "离线",
@@ -53,8 +63,17 @@ import { enableCardOrder } from "./card-order.js";
     control_timeout: "The operation timed out. Refresh the device status to check whether it started.",
     desktop_control_busy: "This device is applying a remote desktop command. Try again shortly.",
     desktop_preference_save_failed: "The microserver could not save this remote desktop setting. Try again.",
-    count: n => `${n} devices`, menu: "Device actions", start: "Enable remote desktop", stop: "Disable remote desktop", uninstall: "Uninstall remote desktop", removing: "Uninstalling remote desktop", working: "Working…", currentDevice: "Current device",
-    powerEnable: "Request sleep prevention", powerRestore: "Turn off sleep prevention", powerPending: "Confirm the system prompt on the device", power_unknown: "Sleep settings unavailable",
+    windows_approval_pending: "Complete or cancel administrator approval on the controlled PC before installing, updating, or uninstalling.", windowsApprovalTimedOut: "Local approval timed out. Remote administrator confirmation was not enabled.", windowsApprovalDeclined: "Local access was not approved. Remote administrator confirmation was not enabled.",
+    count: n => `${n} devices`, menu: "Device settings", updateAvailable: "Update available", uninstall: "Uninstall remote desktop", removing: "Uninstalling remote desktop", working: "Working…", currentDevice: "Current device",
+    accessTitle: "Remote desktop", accessDescription: "Run the remote desktop service on this device.",
+    wolTitle: "Wake-on-LAN", wolDescription: "Wake this device from sleep through a Lazycat microserver on the same local network.", wolPaused: "Takes effect when remote desktop is enabled.",
+    wolChecking: "Checking wake support on the device and microserver…", wolUpdate: "This setting is unavailable on the device. Check for a remote desktop update.", wol_unavailable: "Wake-on-LAN is unavailable right now. Try again shortly.", wol_adapter_unavailable: "No wired network adapter with Wake-on-LAN enabled was found.", wol_lan_unavailable: "The microserver and device do not share a local network that supports wake.",
+    powerTitle: "Prevent sleep", powerDescription: "Keep this device awake even without a remote connection.",
+    uninstallAction: "Uninstall", uninstallDescription: "Remove the remote desktop software. Reinstall it to connect again.", uninstallInterrupt: "Uninstalling will disconnect the current remote desktop session.",
+    installAction: "Install", installDescription: "Install remote desktop software so you can connect from another device.", updateAction: "Update", updateDescription: "Install the latest build and keep your settings.", updateTo: version => `Update to ${version} and keep your settings.`,
+    permissionRowTitle: "Device permissions", permissionWaiting: "Waiting…", runtimeUnsupported: "Remote desktop installation and updates are unavailable on this platform.", unmanagedDevice: "Remote desktop on this device cannot be managed here.",
+    cleanupAction: "Retry cleanup", cleanupFailed: "Old files could not be removed. Close the administrator approval window on the controlled PC before retrying.", cleanupProgress: "Removing old files…", windowsApprovalHint: "To handle Windows administrator prompts remotely, first approve access on the controlled PC itself.", copyError: "Copy", errorCopied: "Copied", errorSelect: "Copy manually",
+    powerPending: "Confirm the system prompt on the device", power_unknown: "Sleep settings unavailable",
     power_update_required: "Update remote desktop to manage sleep", power_busy: "Another request is in progress on this device. Try again shortly.", power_not_applied: "The sleep setting was not applied. Check approval and power policy on the device.",
     screen: "Screen", input: "Input", granted: "Granted", denied: "Not granted", needs_user_action: "Needs approval", unknown: "Not checked",
     updating: "Updating", disabled: "Disabled", running: "Running", starting: "Starting", locked: "Locked", temporarily_unavailable: "Temporarily unavailable", permission_required: "Needs permission", error: "Failed", offline: "Offline",
@@ -77,31 +96,173 @@ import { enableCardOrder } from "./card-order.js";
     "update_confirmation_required", "client_update_required", "device_unavailable",
     "device_authorization_failed", "control_unavailable", "control_rejected",
     "invalid_control_response", "invalid_control_origin", "desktop_control_busy", "desktop_preference_save_failed", "power_busy",
+    "wol_unavailable", "wol_lan_unavailable", "wol_adapter_unavailable", "windows_approval_pending",
   ]);
   document.documentElement.lang = zh ? "zh-CN" : "en";
   document.title = copy.title;
   document.querySelectorAll("[data-text]").forEach(node => { node.textContent = copy[node.dataset.text]; });
   const grid = document.getElementById("desktops"), status = document.getElementById("status"), warning = document.getElementById("warning"), empty = document.getElementById("empty");
   const cards = new Map(), pendingActions = new Map(), pendingPermissions = new Set();
-  let openMenu = null;
-  function closeMenu(restoreFocus = false) {
-    if (!openMenu) return;
-    const { menu, trigger, read, timer } = openMenu;
-    read?.abort();
-    clearTimeout(timer);
-    menu.hidden = true;
-    trigger.setAttribute("aria-expanded", "false");
-    if (restoreFocus) trigger.focus();
+  const settings = document.getElementById("device-settings");
+  if (mobile) settings.dataset.layout = "page";
+  const settingsScroll = settingsScrollbar(settings.querySelector(".device-settings-content"),
+    settings.querySelector(".device-settings-body"), settings.querySelector(".device-settings-scrollbar"));
+  const setting = name => document.getElementById(`settings-${name}`);
+  const accessSwitch = setting("access"), wolSwitch = setting("wol"), powerSwitch = setting("power"), settingsClose = setting("close");
+  settingsClose.ariaLabel = copy.close;
+  let openMenu = null, finishSettingsClose;
+  function closeMenu(restoreFocus = false, animate = false) {
+    if (!openMenu) {
+      if (!animate) finishSettingsClose?.();
+      return;
+    }
+    const { trigger } = openMenu;
     openMenu = null;
+    const finish = () => {
+      if (finishSettingsClose !== finish) return;
+      finishSettingsClose = undefined;
+      if (settings.open) settings.close();
+      settingsScroll.close();
+      settings.inert = false;
+      delete settings.dataset.motion;
+      if (restoreFocus && trigger.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+    };
+    finishSettingsClose = finish;
+    if (!animate || !settings.open || document.hidden) { finish(); return; }
+    // Keep the native modal in the top layer until the fade ends. Its old
+    // controls must not accept input while the panel is leaving.
+    settings.inert = true;
+    settings.dataset.motion = "closing";
+    const transition = settings.getAnimations?.().find(animation => ["opacity", "transform"].includes(animation.transitionProperty));
+    if (transition) void transition.finished.then(finish, finish);
+    else finish();
   }
-  function renderPower(scope) {
-    const { card, power } = scope;
-    power.disabled = !card.target.power_supported || card.parts.toggle.disabled || Boolean(scope.read) || Boolean(card.powerChanging) || typeof scope.enabled !== "boolean";
-    // Previous readings are display hints only. A fresh result enables the action.
-    const enabled = scope.enabled ?? card.lastPowerEnabled;
-    power.textContent = !card.target.power_supported ? copy.power_update_required : card.powerChanging ? copy.powerPending
-      : enabled ? copy.powerRestore : copy.powerEnable;
-    power.title = scope.readFailed ? copy.power_unknown : "";
+  settingsClose.addEventListener("click", () => closeMenu(true, true));
+  let pressedBackdrop = false;
+  function onBackdrop(event) {
+    if (event.target !== settings) return false;
+    const bounds = settings.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX >= bounds.right || event.clientY < bounds.top || event.clientY >= bounds.bottom;
+  }
+  settings.addEventListener("pointerdown", event => { pressedBackdrop = event.isPrimary && event.button === 0 && onBackdrop(event); });
+  settings.addEventListener("pointercancel", () => { pressedBackdrop = false; });
+  settings.addEventListener("click", event => {
+    if (pressedBackdrop && onBackdrop(event)) closeMenu(true, true);
+    pressedBackdrop = false;
+  });
+  settings.addEventListener("cancel", event => { event.preventDefault(); closeMenu(true, true); });
+  settings.addEventListener("close", () => { if (!settings.open) closeMenu(true); });
+  function text(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+  function note(node, value) {
+    node.hidden = !value;
+    text(node, value);
+  }
+  setting("copy-error").addEventListener("click", async () => {
+    const scope = openMenu, message = setting("error"), value = message.textContent;
+    if (!scope || !value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (openMenu === scope && message.textContent === value) {
+        scope.copiedError = value;
+        text(setting("copy-error"), copy.errorCopied);
+      }
+    } catch {
+      if (openMenu !== scope || message.textContent !== value) return;
+      const range = document.createRange();
+      range.selectNodeContents(message);
+      const selection = window.getSelection();
+      selection?.removeAllRanges(); selection?.addRange(range);
+      text(setting("copy-error"), copy.errorSelect);
+    }
+  });
+  function renderIssue(scope, ...messages) {
+    const value = [...new Set(messages.filter(Boolean))].join("\n");
+    if (scope.copiedError !== value) scope.copiedError = undefined;
+    setting("issue").hidden = !value;
+    text(setting("error"), value);
+    text(setting("copy-error"), scope.copiedError ? copy.errorCopied : copy.copyError);
+  }
+  function packageAction(action) {
+    return action === "update-confirmed" ? "update" : ["install", "update", "uninstall"].includes(action) ? action : "";
+  }
+  function renderPackageSettings(card) {
+    const item = card.target, state = card.settingsState, deployment = item.deployment || {};
+    const action = state.packageAction || (item.installed ? "update" : "install");
+    const hasUpdate = item.installed && (item.update_available || state.packageAction === "update");
+    const rows = {install: !item.installed, update: hasUpdate, uninstall: item.installed};
+    for (const [key, visible] of Object.entries(rows)) {
+      setting(`${key}-row`).hidden = !visible;
+      const button = setting(key);
+      button.disabled = state.packageBusy || !item.can_install || key === "uninstall" && !item.can_uninstall;
+      const retry = !state.packageRunning && state.packageError && key === action;
+      text(button, retry ? copy.retryOperation : copy[`${key}Action`]);
+      button.setAttribute("aria-label", retry ? `${copy.retryOperation} · ${copy[key]}` : copy[key]);
+    }
+    text(setting("update-description"), item.available_version && item.available_version !== item.runtime_version
+      ? copy.updateTo(item.available_version) : copy.updateDescription);
+    const status = setting("package-status"), displayedAction = rows[action] ? action : item.installed ? "uninstall" : "install";
+    const row = setting(`${displayedAction}-row`), progressBlock = setting("package-progress");
+    const description = setting(`${displayedAction}-description`);
+    for (const key of Object.keys(rows)) setting(`${key}-description`).hidden = state.packageRunning && key === displayedAction;
+    if (description.nextElementSibling !== progressBlock) description.after(progressBlock);
+    if (row.nextElementSibling !== status) row.after(status);
+    status.hidden = !state.packageNote;
+    progressBlock.hidden = !state.packageRunning;
+    if (state.packageRunning) {
+      const stage = state.cleanup ? copy.cleanupProgress : state.deploymentActive ? copy[deployment.stage] || copy.working : copy.preparing;
+      text(setting("package-stage"), stage);
+      const progress = setting("package-meter");
+      if (state.deploymentActive && Number.isFinite(deployment.progress)) {
+        const value = Math.max(0, Math.min(100, deployment.progress));
+        if (progress.value !== value || !progress.hasAttribute("value")) progress.value = value;
+        const bytes = deployment.stage === "downloading" && deployment.total > 0
+          ? ` · ${((deployment.received || 0) / 1048576).toFixed(1)} / ${(deployment.total / 1048576).toFixed(1)} MiB` : "";
+        text(setting("package-value"), `${value}%${bytes}`);
+      } else {
+        progress.removeAttribute("value");
+        text(setting("package-value"), "");
+      }
+    }
+    const cleanup = setting("cleanup");
+    cleanup.hidden = !state.cleanup || state.packageRunning || !state.packageError;
+    cleanup.disabled = state.packageBusy || !item.can_install || !item.can_uninstall;
+    note(setting("package-note"), state.packageNote);
+  }
+  function renderSettings(scope) {
+    const { card } = scope, item = card.target, state = card.settingsState;
+    text(document.getElementById("device-settings-title"), item.name);
+    text(setting("summary"), deviceSummary(item));
+    const managed = item.kind === "device" && item.managed;
+    setting("options").hidden = !managed;
+    const options = setting("options"), packages = setting("packages");
+    packages.hidden = !managed;
+    packages.classList.toggle("device-packages-first", !item.installed);
+    if (item.installed && options.nextElementSibling !== packages) options.after(packages);
+    if (!item.installed && packages.nextElementSibling !== options) options.before(packages);
+    note(setting("managed-note"), !managed && item.kind !== "instance" ? copy.unmanagedDevice : "");
+    renderIssue(scope, state.packageError, state.error, state.permissionError, card.powerError);
+    if (!managed) return;
+    accessSwitch.checked = item.installed && item.access_enabled;
+    accessSwitch.disabled = !item.installed || state.busy;
+    wolSwitch.checked = item.installed && item.wol_enabled === true;
+    wolSwitch.disabled = !item.installed || state.busy || !item.access_enabled || (!item.wol_supported && !item.wol_enabled);
+    note(setting("wol-note"), !item.installed ? "" : pendingActions.get(item.id)?.action === "wol-enable" ? copy.wolChecking
+      : !item.access_enabled ? copy.wolPaused : !item.wol_supported && !item.wol_enabled ? copy.wolUpdate : "");
+    powerSwitch.checked = item.installed && card.lastPowerEnabled === true;
+    powerSwitch.disabled = !item.installed || !item.power_supported || state.busy || Boolean(card.powerRead) || Boolean(card.powerChanging) ||
+      Boolean(card.powerError) || typeof card.lastPowerEnabled !== "boolean";
+    note(setting("power-note"), !item.installed ? "" : !item.power_supported ? copy.power_update_required : card.powerChanging ? copy.powerPending : "");
+    setting("power-retry").hidden = !item.installed || !item.power_supported || !card.powerError || !!card.powerRead;
+    setting("power-retry").disabled = state.busy || Boolean(card.powerChanging);
+    const permission = setting("permissions");
+    setting("permission-row").hidden = !item.installed || !state.permissionAction && !state.permissionNote;
+    permission.hidden = !state.permissionAction;
+    permission.disabled = state.busy || state.permissionWaiting;
+    text(permission, state.permissionWaiting ? copy.permissionWaiting : state.permissionAction === "details" ? copy.details : copy.permissions);
+    note(setting("permissions-note"), state.permissionNote);
+    renderPackageSettings(card);
   }
   async function requestPower(id, action, signal) {
     const response = await fetch(`/api/hosts/${encodeURIComponent(id)}/power-${action}`, {
@@ -112,75 +273,86 @@ import { enableCardOrder } from "./card-order.js";
     if (!response.ok || typeof body.enabled !== "boolean") throw Error(body.error || "power_unknown");
     return body.enabled;
   }
-  async function readPower(scope) {
-    if (openMenu !== scope || document.hidden || scope.read || scope.card.powerChanging) {
-      if (openMenu === scope) renderPower(scope);
-      return;
-    }
-    clearTimeout(scope.timer);
-    let nextCheck = 10000;
-    if (scope.card.target.power_supported && !scope.card.parts.toggle.disabled) {
-      const controller = new AbortController();
-      scope.read = controller;
-      renderPower(scope);
-      try {
-        const enabled = await requestPower(scope.card.target.id, "read", controller.signal);
-        if (!controller.signal.aborted) {
-          scope.enabled = enabled;
-          scope.card.lastPowerEnabled = enabled;
-          scope.readFailed = false;
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          scope.enabled = undefined;
-          scope.readFailed = true;
-        }
-        if (error.message === "power_busy") nextCheck = 3000;
-      } finally {
-        if (scope.read === controller) scope.read = null;
+  async function readPower(scope, retry = false) {
+    const { card } = scope;
+    if (openMenu !== scope || document.hidden || card.powerRead || card.powerChanging || !card.target.installed ||
+        !card.target.power_supported || card.settingsState.busy || card.powerProbed && !retry) return;
+    const controller = new AbortController();
+    card.powerRead = controller;
+    renderSettings(scope);
+    try {
+      const enabled = await requestPower(card.target.id, "read", controller.signal);
+      if (!controller.signal.aborted) {
+        card.lastPowerEnabled = enabled;
+        card.powerError = "";
+        card.powerProbed = true;
       }
-    } else { scope.enabled = undefined; }
-    if (openMenu !== scope || document.hidden || scope.card.powerChanging) return;
-    renderPower(scope);
-    scope.timer = setTimeout(() => void readPower(scope), nextCheck);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        card.powerError = copy[error.message] || copy.power_unknown;
+        card.powerProbed = true;
+      }
+    } finally {
+      card.powerRead = null;
+      if (openMenu?.card === card) renderSettings(openMenu);
+    }
   }
   async function changePower(card) {
     const scope = openMenu;
-    if (scope?.card !== card || scope.power.disabled) return;
-    scope.read?.abort();
-    clearTimeout(scope.timer);
-    const action = scope.enabled ? "restore" : "enable";
-    scope.enabled = undefined;
+    if (scope?.card !== card || powerSwitch.disabled) return;
+    const action = card.lastPowerEnabled ? "restore" : "enable";
     card.powerChanging = true;
-    card.actionError = "";
-    updateCard(card, card.target);
-    let confirmed;
+    card.powerError = "";
+    renderSettings(scope);
     try {
-      confirmed = await requestPower(card.target.id, action, AbortSignal.timeout(115000));
+      card.lastPowerEnabled = await requestPower(card.target.id, action, AbortSignal.timeout(115000));
     } catch (error) {
-      card.actionError = copy[error.message] || copy.power_not_applied;
+      card.powerError = copy[error.message] || copy.power_not_applied;
     } finally {
       card.powerChanging = false;
-      if (typeof confirmed === "boolean") card.lastPowerEnabled = confirmed;
-      if (card.isConnected) updateCard(card, card.target);
-      const current = openMenu;
-      if (current?.card === card && !document.hidden) {
-        if (typeof confirmed === "boolean") {
-          current.enabled = confirmed;
-          renderPower(current);
-          current.timer = setTimeout(() => void readPower(current), 10000);
-        } else { void readPower(current); }
-      }
+      if (openMenu?.card === card) renderSettings(openMenu);
     }
   }
-  document.addEventListener("click", event => {
-    if (openMenu && !openMenu.actions.contains(event.target)) closeMenu();
+  accessSwitch.addEventListener("change", async () => {
+    const scope = openMenu;
+    if (!scope) return;
+    const { card } = scope, action = card.target.access_enabled ? "stop" : "start";
+    const result = await act(card.target.id, action);
+    if (openMenu === scope && action === "start" && result?.access_enabled && canAskMac(card.target)) {
+      showPermissionDetails(card.target, true);
+    }
   });
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape") closeMenu(true);
+  wolSwitch.addEventListener("change", async () => {
+    const scope = openMenu;
+    if (!scope) return;
+    const { card } = scope;
+    await act(card.target.id, card.target.wol_enabled ? "wol-disable" : "wol-enable");
+    if (openMenu === scope) void readPower(scope);
   });
-  document.addEventListener("focusin", event => {
-    if (openMenu && !openMenu.actions.contains(event.target)) closeMenu();
+  powerSwitch.addEventListener("change", () => { if (openMenu) void changePower(openMenu.card); });
+  setting("power-retry").addEventListener("click", () => { if (openMenu) void readPower(openMenu, true); });
+  setting("permissions").addEventListener("click", () => {
+    if (!openMenu) return;
+    const { card } = openMenu, item = card.target;
+    const action = card.settingsState.permissionAction;
+    if (action === "details") showPermissionDetails(item);
+    else if (action === "authorize") showPermissionDetails(item, true);
+    else if (action) void act(item.id, "permissions");
+  });
+  setting("install").addEventListener("click", () => { if (openMenu) void act(openMenu.card.target.id, "install"); });
+  setting("update").addEventListener("click", async () => {
+    const scope = openMenu;
+    if (!scope) return;
+    const { id, enabled } = scope.card.target;
+    if (enabled && !(await confirmUpdate())) return;
+    if (openMenu === scope) void act(id, enabled ? "update-confirmed" : "update");
+  });
+  setting("cleanup").addEventListener("click", () => { if (openMenu) void act(openMenu.card.target.id, "uninstall"); });
+  setting("uninstall").addEventListener("click", async () => {
+    const scope = openMenu;
+    if (!scope) return;
+    const item = scope.card.target;
+    if (await confirmUpdate(true, item.ready) && openMenu === scope) void act(item.id, "uninstall");
   });
   const permissionDialog = document.getElementById("permission-dialog");
   let permissionDevice = null;
@@ -340,9 +512,15 @@ import { enableCardOrder } from "./card-order.js";
     if (text) node.textContent = text;
     return node;
   }
-  function confirmUpdate() {
+  function confirmUpdate(uninstall = false, connected = false) {
     const dialog = document.getElementById("update-confirmation");
     if (dialog.open) return Promise.resolve(false);
+    document.getElementById("update-title").textContent = uninstall ? copy.uninstall : copy.update;
+    document.getElementById("update-message").textContent = uninstall
+      ? [copy.uninstallDescription, connected ? copy.uninstallInterrupt : ""].filter(Boolean).join(" ") : copy.interruptNotice;
+    const confirm = dialog.querySelector('[value="confirm"]');
+    confirm.textContent = uninstall ? copy.uninstallAction : copy.confirm;
+    confirm.classList.toggle("destructive-action", uninstall);
     dialog.returnValue = "cancel";
     return new Promise(resolve => {
       dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true });
@@ -368,6 +546,14 @@ import { enableCardOrder } from "./card-order.js";
     if (source) image.src = source;
     else image.removeAttribute("src");
   }
+  function deviceSummary(item) {
+    if (item.kind === "instance") {
+      return item.runtime_version
+        ? `${copy.runtime} v${String(item.runtime_version).replace(/^v/, "")} · ${copy.instanceManaged}`
+        : copy.instanceManagedFallback;
+    }
+    return `${copy.runtime} · ${item.installed ? item.runtime_version || copy.installedUnknown : copy.not_installed}`;
+  }
   function createCard(item) {
     const card = element("article", "device-card"), cover = element("div", "cover"), image = element("img", "cover-image");
     image.alt = ""; image.loading = "lazy";
@@ -383,66 +569,33 @@ import { enableCardOrder } from "./card-order.js";
     connect.hidden = true;
     if (!mobile) { connect.target = "_blank"; connect.rel = "noopener noreferrer"; }
     connect.append(connectLabel);
-    const notices = element("div", "preview-notices"), badge = element("span", "badge"), error = element("p", "device-error");
+    const notices = element("div", "preview-notices"), badge = element("span", "badge");
     badge.setAttribute("role", "status");
-    error.id = `device-error-${item.id}`; error.hidden = true; error.tabIndex = 0; error.setAttribute("role", "status");
-    notices.append(badge, error);
-    const operation = element("div", "deployment"), operationLabel = element("span", "deployment-label"), operationValue = element("span", "deployment-value"), operationHeading = element("div", "deployment-heading"), progress = element("progress", "deployment-progress");
-    operation.hidden = true; progress.max = 100; operationHeading.append(operationLabel, operationValue); operation.append(operationHeading, progress);
-    cover.append(image, connect, notices, operation);
+    notices.append(badge);
+    cover.append(image, connect, notices);
 
-    const body = element("div", "card-body"), heading = element("div", "device-heading"), identity = element("div", "device-identity"), icon = element("img", "platform-icon"), name = element("h2", "device-name"), actions = element("div", "device-actions");
-    const trigger = element("button", "menu-trigger"), menu = element("div", "device-menu");
-    const toggle = element("button"), power = element("button"), requestWindowsAccess = element("button"), uninstall = element("button");
-    menu.hidden = true;
-    menu.id = `device-menu-${item.id}`;
-    trigger.type = power.type = requestWindowsAccess.type = uninstall.type = "button";
-    requestWindowsAccess.textContent = copy.permissions;
-    requestWindowsAccess.hidden = true;
-    trigger.textContent = "⋯";
-    trigger.setAttribute("aria-expanded", "false");
-    trigger.setAttribute("aria-controls", menu.id);
-    uninstall.textContent = copy.uninstall;
-    menu.append(toggle, requestWindowsAccess, power, uninstall);
-    actions.append(trigger, menu);
+    const body = element("div", "card-body"), identity = element("div", "device-identity"), icon = element("img", "platform-icon"), name = element("h2", "device-name");
+    const trigger = document.getElementById("device-settings-trigger").content.firstElementChild.cloneNode(true);
+    const updateMark = trigger.querySelector(".menu-update-mark");
     identity.setAttribute("role", "group");
     identity.setAttribute("aria-describedby", "order-hint");
     identity.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown");
     icon.draggable = false;
     icon.alt = ""; identity.append(icon, name);
-    const request = element("button", "text-action request-permissions");
-    const versionRow = element("div", "version-row"), version = element("p", "runtime-version"), install = element("button", "text-action install-runtime");
-    toggle.type = request.type = install.type = "button";
-    heading.append(identity, actions); versionRow.append(version, install, request);
-    body.append(heading, versionRow); card.append(cover, body);
-    card.parts = { identity, version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, requestWindowsAccess, error };
-    install.addEventListener("click", async () => {
-      const { id, installed, enabled } = card.target;
-      if (card.target.removing && card.target.deployment?.stage === "failed") {
-        void act(id, "uninstall");
-        return;
-      }
-      if (installed && enabled && !(await confirmUpdate())) return;
-      void act(id, installed ? enabled ? "update-confirmed" : "update" : "install");
-    });
+    body.append(identity, trigger); card.append(cover, body);
+    card.parts = { identity, cover, image, name, icon, badge, connect, connectLabel, trigger, updateMark };
     trigger.addEventListener("click", () => {
-      const opening = menu.hidden;
-      closeMenu();
-      if (opening) {
-        openMenu = { actions, menu, trigger, card, power };
-        menu.hidden = false;
-        trigger.setAttribute("aria-expanded", "true");
-        toggle.focus();
-        void readPower(openMenu);
-      }
-    });
-    toggle.addEventListener("click", async () => {
-      closeMenu(true);
-      const action = toggleAction(card.target);
-      const result = await act(card.target.id, action);
-      if (action === "start" && result?.access_enabled && canAskMac(card.target)) {
-        showPermissionDetails(card.target, true);
-      }
+      if (settings.open) return;
+      openMenu = { trigger, card };
+      renderSettings(openMenu);
+      settings.dataset.motion = "opening";
+      settings.showModal();
+      settingsScroll.open();
+      // Commit the initial pose before removing it, including in WebViews
+      // that don't yet animate the dialog's display and overlay properties.
+      settings.getBoundingClientRect();
+      delete settings.dataset.motion;
+      void readPower(openMenu);
     });
     connect.addEventListener("click", event => {
       if (canAskMac(card.target)) {
@@ -454,17 +607,18 @@ import { enableCardOrder } from "./card-order.js";
         void enterMobileDesktop(card.target).catch(() => location.replace(connect.href));
       }
     });
-    power.addEventListener("click", () => void changePower(card));
-    requestWindowsAccess.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "permissions"); });
-    uninstall.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "uninstall"); });
-    request.addEventListener("click", () => (linuxDevice(card.target) || canAskMac(card.target)) ? showPermissionDetails(card.target, card.target.permissions?.request_mode === "system" || connectionConsent(card.target)) : act(card.target.id, "permissions"));
     grid.append(card); return card;
   }
-  const toggleAction = item => item.access_enabled ? "stop" : "start";
   function updateCard(card, item) {
+    if (card.target && card.target.installed && !item.installed) {
+      card.powerRead?.abort();
+      card.powerProbed = false;
+      card.lastPowerEnabled = undefined;
+      card.powerError = "";
+    }
     card.target = item;
     const p = card.parts, permissions = item.permissions || {}, deployment = item.deployment || { stage: "idle" };
-    const active = !["idle", "completed", "failed"].includes(deployment.stage || "idle"), switching = active;
+    const active = !["idle", "completed", "failed"].includes(deployment.stage || "idle");
     const stopping = item.status === "stopping", stopPending = item.status === "stop_pending";
     let pending = pendingActions.get(item.id);
     if (pending && (Date.now() > pending.until || pending.action === "start" && item.access_enabled || pending.action === "stop" && !item.access_enabled)) {
@@ -486,9 +640,8 @@ import { enableCardOrder } from "./card-order.js";
     const recoveringLock = item.windows_lock?.kind === "recover" && item.windows_lock.phase !== "done";
     const windowsPermissionMessage = lockUnavailable
       ? (recoveringLock || permissions.lock_screen_status === "starting" ? copy.lockStarting : copy.lockHelperUnavailable) : "";
-    const runtimeAction = item.kind === "device" && item.managed &&
-      (!item.installed || item.update_available || active || deployment.stage === "failed");
-    const canRequest = item.kind === "device" && item.managed && item.installed && !runtimeAction;
+    const managed = item.kind === "device" && item.managed;
+    const canRequest = managed && item.installed && !item.update_available && !active;
     const state = item.status || (item.ready ? "running" : "disabled");
     const canEnter = item.can_connect ?? (item.managed ? item.access_enabled && item.can_launch === true : item.ready === true);
     const requestOnConnect = canRequest && canAskMac(item) && item.access_enabled && !permissions.requesting;
@@ -497,7 +650,6 @@ import { enableCardOrder } from "./card-order.js";
     let badge = state;
     if (pending?.action === "start") badge = "starting";
     else if (pending?.action === "stop") badge = "stopping";
-    else if (active || processing) badge = item.removing || pending?.action === "uninstall" ? "removing" : item.installed ? "updating" : "installing";
     else if (item.kind === "device" && !item.installed) badge = "not_installed";
     else if (item.managed && !stopping && !stopPending) {
       if (!item.access_enabled) badge = "disabled";
@@ -512,51 +664,51 @@ import { enableCardOrder } from "./card-order.js";
     const badgeText = copy[badge] || copy.disabled;
     if (p.badge.textContent !== badgeText) p.badge.textContent = badgeText;
     p.badge.dataset.state = badge;
-    if (item.kind === "instance") {
-      p.version.textContent = item.runtime_version ? `${copy.runtime} v${String(item.runtime_version).replace(/^v/, "")} · ${copy.instanceManaged}` : copy.instanceManagedFallback;
-    } else {
-      p.version.textContent = `${copy.runtime} · ${item.installed ? item.runtime_version || copy.installedUnknown : copy.not_installed}`;
-      if ((!item.installed || item.update_available) && item.available_version) p.version.textContent += ` · ${copy.latest} ${item.available_version}`;
-    }
-    p.version.title = p.version.textContent;
-    p.operation.hidden = !active;
-    p.operationLabel.textContent = item.removing ? copy.removing : copy[deployment.stage] || copy.working;
-    const value = Number.isFinite(deployment.progress) ? Math.max(0, Math.min(100, deployment.progress)) : 0;
-    p.progress.value = value; p.progress.setAttribute("aria-label", p.operationLabel.textContent);
-    p.operationValue.textContent = `${value}%`;
-    if (deployment.stage === "downloading" && deployment.total > 0) p.operationValue.textContent += ` · ${(deployment.received / 1048576).toFixed(1)} / ${(deployment.total / 1048576).toFixed(1)} MiB`;
-    p.install.hidden = !runtimeAction;
-    p.install.textContent = item.installed ? copy.update : copy.install;
-    if (active) p.install.textContent = copy.working;
-    else if (deployment.stage === "failed" && item.removing) p.install.textContent = copy.retryRemoval;
-    else if (deployment.stage === "failed" && item.installed) p.install.textContent = copy.retryOperation;
-    p.install.disabled = item.online === false || !item.can_install || active || processing || stopping || stopPending;
-    const clientUpdateRequired = item.kind === "device" && item.online && !p.install.hidden
-      && !item.can_install && !(item.controller_protocol >= 2) && !active && !processing;
-    p.install.title = clientUpdateRequired ? copy.client_update_required : item.available_version ? `${copy.latest} ${item.available_version}` : "";
-    if (clientUpdateRequired) p.install.setAttribute("aria-describedby", p.error.id);
-    else p.install.removeAttribute("aria-describedby");
-    p.actions.hidden = !item.managed || !item.installed;
-    p.trigger.ariaLabel = `${copy.menu}: ${item.name}`;
-    if (p.actions.hidden && openMenu?.trigger === p.trigger) closeMenu();
-    const toggleLabel = copy[toggleAction(item)];
-    p.toggle.textContent = toggleLabel;
-    p.toggle.disabled = item.online === false || processing || switching;
-    if (openMenu?.card === card) renderPower(openMenu);
-    p.toggle.ariaLabel = `${toggleLabel}: ${item.name}`;
+    const updateAvailable = managed && item.installed && item.update_available === true;
+    p.updateMark.toggleAttribute("hidden", !updateAvailable);
+    p.trigger.ariaLabel = `${copy.menu}: ${item.name}${updateAvailable ? ` · ${copy.updateAvailable}` : ""}`;
+    p.trigger.title = updateAvailable ? copy.updateAvailable : copy.menu;
+    const windowsAccess = canRequest && item.windows_access_request === true;
     const windowsAccessPending = ["access", "refresh"].includes(item.windows_lock?.kind) && item.windows_lock.phase !== "done";
-    p.requestWindowsAccess.hidden = !canRequest || item.windows_access_request !== true;
-    p.requestWindowsAccess.disabled = item.online === false || windowsAccessPending;
-    p.requestWindowsAccess.textContent = windowsAccessPending ? copy.requesting : copy.permissions;
-    p.uninstall.disabled = p.toggle.disabled || stopping || stopPending || !item.can_install || !item.can_uninstall;
     const linuxRequest = linux && (permissions.request_mode === "system" || deferred);
     const linuxDetails = linux && !linuxRequest && (unavailable || physicalUnavailable);
-    const waiting = !mac && (permissions.requesting || pendingPermissions.has(item.id));
     const windowsCanRequest = !windows || ["system", "settings"].includes(permissions.request_mode);
-    p.request.hidden = !canRequest || !windowsCanRequest || lockUnavailable || permissionApproved || (linux && !linuxRequest && !linuxDetails);
-    p.request.textContent = waiting ? copy.requesting : linuxDetails ? copy.details : copy.permissions;
-    p.request.disabled = item.online === false || waiting || processing || stopping || stopPending;
-    p.request.title = linux ? permissionHelp(item) : windowsPermissionMessage;
+    const needsPermission = canRequest && windowsCanRequest && !lockUnavailable && !permissionApproved && (!linux || linuxRequest || linuxDetails);
+    const permissionAction = windowsAccess || windowsAccessPending ? "request" : needsPermission
+      ? linuxDetails ? "details" : linuxRequest || canAskMac(item) ? "authorize" : "request" : "";
+    const permissionWaiting = permissions.requesting === true || pendingPermissions.has(item.id) || windowsAccessPending;
+    const windowsApprovalResult = windows && !item.windows_consent && item.windows_lock?.kind === "access" && item.windows_lock.phase === "done"
+      ? ({timed_out: copy.windowsApprovalTimedOut, declined: copy.windowsApprovalDeclined})[item.windows_lock.result] : "";
+    const permissionError = (card.actionErrorAction === "permissions" ? card.actionError : "") || windowsApprovalResult || "";
+    const permissionNote = lockUnavailable ? windowsPermissionMessage
+      : linux && unavailable && !deferred ? permissions.reason || permissionHelp(item)
+      : (windowsAccess || windowsAccessPending) && !item.windows_consent && !permissionError ? copy.windowsApprovalHint : "";
+    const pendingPackage = packageAction(pending?.action);
+    const failed = deployment.stage === "failed";
+    const localPackageError = packageAction(card.actionErrorAction);
+    const currentPackage = pendingPackage || (localPackageError && !active ? localPackageError : "") ||
+      (active || failed ? item.removing ? "uninstall" : item.installed ? "update" : "install" : "");
+    const packageRunning = active || !!pendingPackage;
+    const settingsBusy = item.online === false || processing || active;
+    const packageBusy = settingsBusy || stopping || stopPending || Boolean(card.powerChanging) || windows && permissionWaiting;
+    const cleanup = managed && !item.installed && currentPackage === "uninstall";
+    const failure = (localPackageError ? card.actionError : "") ||
+      (failed ? deployment.error || (item.removing ? copy.failed : copy.failedInstall) : "");
+    const packageError = packageRunning ? "" : cleanup && failure ? `${copy.cleanupFailed}\n${failure}` : failure;
+    const packageNote = managed && (!item.installed || item.update_available) && !item.can_install && !packageBusy && !packageError
+      ? item.controller_protocol < 2 || !item.controller_protocol ? copy.client_update_required : copy.runtimeUnsupported : "";
+    const serviceError = card.actionErrorAction && !localPackageError && card.actionErrorAction !== "permissions" ? card.actionError : "";
+    const runtimeMessage = !failed && !(windows && item.runtime_error === "permission_check_failed")
+      ? item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "" : "";
+    card.settingsState = {
+      busy: settingsBusy, packageBusy, packageAction: currentPackage, packageRunning, packageError, packageNote, cleanup, deploymentActive: active,
+      permissionAction, permissionWaiting, permissionNote, permissionError,
+      error: [...new Set([serviceError, stopPending ? copy.stopRetrying : "", runtimeMessage].filter(Boolean))].join("\n"),
+    };
+    if (openMenu?.card === card) {
+      renderSettings(openMenu);
+      void readPower(openMenu);
+    }
     p.connect.hidden = !canConnect;
     if (canConnect) {
       const enter = requestOnConnect ? (zh ? "授权并连接" : "Allow and connect") : state === "locked" && permissions.reason_code === "lock_screen_ready" ? copy.enterLocked : copy.enterDesktop;
@@ -568,22 +720,6 @@ import { enableCardOrder } from "./card-order.js";
     } else {
       p.connect.removeAttribute("href");
     }
-    const runtimeMessage = deployment.stage === "failed" ? deployment.error || copy.failedInstall
-      : windows && item.runtime_error === "permission_check_failed" ? ""
-      : item.runtime_error === "desktop_process_stopped" ? copy.stopped : item.runtime_error || "";
-    const macHint = mac && canRequest && !permissionApproved;
-    if (macHint || windowsPermissionMessage) p.request.setAttribute("aria-describedby", p.error.id);
-    else p.request.removeAttribute("aria-describedby");
-    const message = [...new Set([card.actionError || "", stopPending ? copy.stopRetrying : "", runtimeAction ? "" : windowsPermissionMessage,
-      runtimeMessage, clientUpdateRequired ? copy.client_update_required : "", macHint ? macPermissionsHelp(item) : "",
-      runtimeAction ? "" : unavailable ? permissions.reason || permissionHelp(item) : deferred ? permissionHelp(item) : ""].filter(Boolean))].join("\n");
-    const showWindowsNotice = !!windowsPermissionMessage && !runtimeAction;
-    card.classList.toggle("lock-setup", showWindowsNotice);
-    if (p.error.textContent !== message) {
-      p.error.textContent = message;
-      if (showWindowsNotice) p.error.scrollTop = 0;
-    }
-    p.error.hidden = !message;
     updatePermissionDialog(item);
   }
   const order = enableCardOrder(grid, copy, closeMenu, () => {
@@ -606,7 +742,7 @@ import { enableCardOrder } from "./card-order.js";
   }
   async function act(id, action) {
     const card = cards.get(id);
-    const timeout = action === "uninstall" ? 28000 : 16000;
+    const timeout = action === "uninstall" ? 28000 : action === "wol-enable" ? 22000 : 16000;
     const repeatable = action === "permissions" && macDevice(card?.target);
     if (action === "permissions") {
       if (!repeatable && pendingPermissions.has(id)) return;
@@ -616,7 +752,7 @@ import { enableCardOrder } from "./card-order.js";
       pendingActions.set(id, { action, until: Date.now() + timeout });
     }
     try {
-      if (card) { card.actionError = ""; updateCard(card, card.target); }
+      if (card) { card.actionError = ""; card.actionErrorAction = ""; updateCard(card, card.target); }
       const response = await fetch(`/api/hosts/${encodeURIComponent(id)}/${action}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(timeout) });
       if (response.redirected || response.status === 401) throw Error("login_required");
       if (!response.ok) {
@@ -629,6 +765,10 @@ import { enableCardOrder } from "./card-order.js";
       if (["install", "update", "update-confirmed", "uninstall"].includes(action)) pendingActions.delete(id);
       const state = reply?.state;
       controlRevision += 1;
+      if (card && typeof reply.wol_enabled === "boolean") {
+        pendingActions.delete(id);
+        updateCard(card, { ...card.target, wol_enabled: reply.wol_enabled });
+      }
       // The toggle reply only acknowledges intent. Keep the transition visible
       // until the device list returns the new setting and connection eligibility together.
       if (card && state && typeof state.ready === "boolean" && typeof state.enabled === "boolean") {
@@ -646,8 +786,8 @@ import { enableCardOrder } from "./card-order.js";
         return;
       }
       const message = error.name === "TimeoutError" ? copy.control_timeout : copy[error.message] || copy.failed;
+      if (card?.isConnected) { card.actionError = message; card.actionErrorAction = action; }
       if (!card?.isConnected || error.message === "login_required") { warning.textContent = message; warning.hidden = false; }
-      else card.actionError = message;
       if (action === "permissions" && permissionDevice === id) document.getElementById("permission-feedback").textContent = message;
       if (card) updateCard(card, card.target);
     } finally {
@@ -793,8 +933,16 @@ import { enableCardOrder } from "./card-order.js";
     try { await import(viewer.href); }
     finally { stop(); document.documentElement.classList.remove("entering-desktop"); }
   }
+  let wakeRequested = false;
   function startRefresh() {
-    if (entering || document.hidden || timer !== undefined) return;
+    if (entering || document.hidden || document.prerendering || timer !== undefined) return;
+    if (!wakeRequested) {
+      wakeRequested = true;
+      void fetch("/api/wake-on-entry", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: "{}", signal: AbortSignal.timeout(5000),
+      }).catch(() => {});
+    }
     permissionRefresh = { controller: new AbortController(), pending: new Set(), nextCheck: 0 };
     timer = setInterval(refresh, 250);
     void load(true);
@@ -809,7 +957,11 @@ import { enableCardOrder } from "./card-order.js";
     timer = undefined;
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) stopRefresh(); else startRefresh(); });
+  document.addEventListener("prerenderingchange", startRefresh, { once: true });
   window.addEventListener("pagehide", stopRefresh);
-  window.addEventListener("pageshow", startRefresh);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) wakeRequested = false;
+    startRefresh();
+  });
   startRefresh();
 })();
