@@ -359,10 +359,10 @@ pub(in crate::platform) fn authorized() -> bool {
 // Lock authorization must not depend on it. Keep it stable across
 // desktop-only updates and invalidate it if the helper binary changes.
 const RECEIPT: &str = "lock-screen.protocol";
-#[cfg(not(feature = "experimental-windows-consent"))]
+#[cfg(not(feature = "windows-consent"))]
 const INSTALL_PROTOCOL: u8 = 7;
-#[cfg(feature = "experimental-windows-consent")]
-const INSTALL_PROTOCOL: u8 = 10;
+#[cfg(feature = "windows-consent")]
+const INSTALL_PROTOCOL: u8 = 17;
 
 fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
@@ -394,7 +394,7 @@ fn installed_protocol(dir: &Path, sid: &str) -> Result<Option<u8>> {
     Ok((installed == receipt(dir, sid, protocol)?).then_some(protocol))
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 pub(in crate::platform) fn supports_consent_settings() -> bool {
     matches!(
         executable_dir().and_then(|dir| installed_protocol(&dir, &current_user_sid()?)),
@@ -517,14 +517,17 @@ fn legacy_setup_result(session: u32, logon: i64, owner: &str) -> Option<&'static
     }
 }
 
-pub(in crate::platform) fn request_setup(already_requested: bool) -> Result<&'static str> {
+pub(in crate::platform) fn request_setup(unified: bool) -> Result<&'static str> {
     let state = state();
     let updating = state == LockState::Running && update_available();
     let repairing = state == LockState::Stopped;
-    if repairing && let Ok(result) = recovery::recover() {
+    if !unified
+        && repairing
+        && let Ok(result) = recovery::recover()
+    {
         return Ok(result);
     }
-    if !(updating || repairing || state == LockState::NotApproved) {
+    if !(unified || updating || repairing || state == LockState::NotApproved) {
         return Ok(if state == LockState::Running {
             "authorized"
         } else {
@@ -536,7 +539,10 @@ pub(in crate::platform) fn request_setup(already_requested: bool) -> Result<&'st
     let Ok(logon) = setup_logon(session, &owner) else {
         return Ok("console_required");
     };
-    if !already_requested && let Some(result) = legacy_setup_result(session, logon, &owner) {
+    if !unified
+        && !updating
+        && let Some(result) = legacy_setup_result(session, logon, &owner)
+    {
         return Ok(result);
     }
     if setup_logon(session, &owner).ok() != Some(logon)
@@ -547,12 +553,16 @@ pub(in crate::platform) fn request_setup(already_requested: bool) -> Result<&'st
     let source = std::env::current_exe()?;
     let file = wide(source.as_os_str());
     let operation = wide(OsStr::new("runas"));
-    let command = command_line(&[
+    let mut args = vec![
         "install-lock-screen-service".into(),
         owner.into(),
         session.to_string().into(),
         logon.to_string().into(),
-    ]);
+    ];
+    if unified {
+        args.push("--authorize-managed-access".into());
+    }
+    let command = command_line(&args);
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -577,15 +587,18 @@ pub(in crate::platform) fn request_setup(already_requested: bool) -> Result<&'st
         "Windows did not return the installer process"
     );
     let installer = OwnedHandle::new(launch.hProcess);
-    match unsafe { WaitForSingleObject(installer.raw(), 30_000) } {
+    match unsafe { WaitForSingleObject(installer.raw(), if unified { 90_000 } else { 30_000 }) } {
         WAIT_OBJECT_0 => {}
         WAIT_TIMEOUT => return Ok("submitted"),
         _ => bail!("could not wait for the Windows lock-screen installer"),
     }
     let mut exit_code = 0;
     unsafe { GetExitCodeProcess(installer.raw(), &mut exit_code)? };
+    if unified && exit_code == 33 {
+        return Ok("declined");
+    }
     if exit_code != 0 {
-        tracing::warn!(exit_code, "Windows lock-screen installer failed");
+        tracing::warn!(exit_code, "Windows remote desktop permission setup failed");
         return Ok("install_failed");
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -917,11 +930,7 @@ fn startup_warning(step: &'static str, error: &anyhow::Error) {
     );
 }
 
-pub(in crate::platform) fn event_warning(
-    source: PCWSTR,
-    step: &'static str,
-    error: &anyhow::Error,
-) {
+pub(in crate::platform) fn event_warning(source: PCWSTR, step: &str, error: &anyhow::Error) {
     use windows::Win32::System::EventLog::{
         DeregisterEventSource, EVENTLOG_WARNING_TYPE, RegisterEventSourceW, ReportEventW,
     };

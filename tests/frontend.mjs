@@ -586,6 +586,47 @@ test("physical desktop cannot resize, monitor switches are encoded and virtual r
   for (const id of ["width", "height", "apply-size"]) assert.equal(app.nodes[id].disabled, false);
 });
 
+test("two quick virtual output replacements recover, then repeated flapping stops with its own reason", async () => {
+  const app = harness();
+  let socket = app.ready();
+  desktopReady(socket);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    app.advance(1300);
+    socket.json({ type: "virtual_output_changed" });
+    assert.equal(app.nodes.desktop.hidden, true);
+    socket.finishClose();
+    assert.equal(app.sockets.length, attempt + 1);
+    socket = app.sockets.at(-1);
+    assert.equal(new URL(socket.url).searchParams.get("desktop"), "virtual");
+    socket.open();
+    desktopReady(socket);
+  }
+  app.advance(1300);
+  socket.json({ type: "virtual_output_changed" });
+  socket.finishClose();
+  await flush();
+  assert.equal(app.sockets.length, 3);
+  assert.equal(app.nodes.state.textContent, "Disconnected");
+  assert.match(app.nodes["desktop-status"].textContent, /virtual display changed again/);
+  assert.equal(app.nodes.desktop.hidden, true);
+});
+
+test("virtual output recovery gets a fresh budget after a stable desktop", () => {
+  const app = harness();
+  let socket = app.ready();
+  desktopReady(socket);
+  for (const delay of [1300, 1300, 10001]) {
+    app.advance(delay);
+    socket.json({ type: "virtual_output_changed" });
+    socket.finishClose();
+    socket = app.sockets.at(-1);
+    socket.open();
+    desktopReady(socket);
+  }
+  assert.equal(app.sockets.length, 4);
+  assert.equal(app.nodes.state.textContent, "Connected");
+});
+
 test("failed physical connection can return virtual without enabling unconfirmed input", () => {
   const app = harness();
   const socket = app.ready();

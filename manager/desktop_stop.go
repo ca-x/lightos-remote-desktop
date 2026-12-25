@@ -108,7 +108,7 @@ func (h *hostRegistry) scheduleDesktopStop(id string, record hostRecord) {
 	if stop == nil || stop.running || record.starting || record.packageCommand || record.switchingRuntime() || !record.until.After(time.Now()) || time.Now().Before(stop.retryAt) || record.stopStatus() == "disabled" {
 		return
 	}
-	if record.registration.ControlService == "" || h.windowsLockPending(id, record) {
+	if record.registration.ControlService == "" {
 		return
 	}
 	stop.running = true

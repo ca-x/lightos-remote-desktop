@@ -11,20 +11,21 @@ enigo = { path = "crates/enigo" }
 [package]
 name = "lightos-remote-desktop"
 license = "PolyForm-Noncommercial-1.0.0"
-version = "0.1.31-test.1"
+version = "0.1.31-test.36"
 edition = "2024"
 rust-version = "1.91"
 description = "A cross-platform Rust remote desktop host for browser clients"
+default-run = "lightos-remoted"
 
 [[bin]]
 name = "lightos-remoted"
 path = "src/main.rs"
 
 [features]
+default = ["windows-consent"]
 portal = ["dep:ashpd", "dep:pipewire", "dep:configparser", "dep:wayland-protocols-plasma"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
-# Service-backed Windows consent requires separate isolated acceptance.
-experimental-windows-consent = ["dep:tokio-tungstenite"]
+windows-consent = ["dep:tokio-tungstenite"]
 
 [dependencies]
 lzc-rtc = { git = "https://github.com/ponzS/lzc-rtc.git", rev = "13543249c6f7bd49a3db87834f52ca35790a18a9", features = ["data-channel"] }

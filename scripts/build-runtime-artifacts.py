@@ -21,7 +21,6 @@ repo = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--config", type=Path, default=repo / ".local/runtime-build.json")
 parser.add_argument("--output", type=Path, default=repo / "content/runtimes")
-parser.add_argument("--experimental-windows-consent", action="store_true", help="Package service-backed Windows consent for isolated validation only")
 parser.add_argument("--experimental-linux-virtual-desktop", action="store_true", help="Package the shared installed-session adapter for Linux PC validation (not release-accepted)")
 args = parser.parse_args()
 configuration = json.loads(args.config.read_text()) if args.config.exists() else {}
@@ -46,8 +45,8 @@ if cursor:
 for path in sorted(sources):
     digest.update(str(path.relative_to(repo)).encode()); digest.update(path.read_bytes())
 digest.update(b"linux-session-support=" + str(args.experimental_linux_virtual_desktop).encode())
-digest.update(b"windows-consent=" + str(args.experimental_windows_consent).encode())
-windows_features = "bundled-jpeg,experimental-windows-consent" if args.experimental_windows_consent else "bundled-jpeg"
+windows_features = "bundled-jpeg,windows-consent"
+digest.update(windows_features.encode())
 fingerprint = digest.hexdigest()
 
 def run(command, *, environment=None, cwd=repo, capture=False):
@@ -95,7 +94,7 @@ def build_linux():
     record("linux-x64")
 
 def build_windows():
-    if cached("win32-x64"): return
+    if cached("win32-x64") and (native / "removed/win32-x64.tar.gz").is_file() and (native / "removed/win32-x64.json").is_file(): return
     environment = dict(os.environ)
     environment.update(TURBOJPEG_SOURCE="vendor", TURBOJPEG_STATIC="1", RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:msvcrt -C link-arg=/NODEFAULTLIB:vcruntime -C link-arg=/DEFAULTLIB:libcmt -C link-arg=/DEFAULTLIB:libvcruntime")
     tools = configuration.get("windows", {}).get("compiler_directory")
@@ -104,11 +103,14 @@ def build_windows():
         environment["LD_LIBRARY_PATH"] = str(Path(tools) / "lib") + os.pathsep + environment.get("LD_LIBRARY_PATH", "")
     environment["CARGO_TARGET_DIR"] = str(cache / "windows-target")
     command = ["cargo", "build"] if platform.system() == "Windows" else ["cargo", "xwin", "build"]
-    run(command + ["--release", "--locked", "--target", triples["win32-x64"], "--features", windows_features, "--bin", "lightos-remoted"], environment=environment)
+    run(command + ["--release", "--locked", "--target", triples["win32-x64"], "--features", windows_features, "--bin", "lightos-remoted", "--bin", "lightos-vdd-uninstalled"], environment=environment)
     directory = native / "win32-x64"
     if directory.exists(): shutil.rmtree(directory)
     directory.mkdir()
-    shutil.copy2(cache / "windows-target/x86_64-pc-windows-msvc/release/lightos-remoted.exe", directory / "lightos-remoted.exe")
+    products = cache / "windows-target/x86_64-pc-windows-msvc/release"
+    shutil.copy2(products / "lightos-remoted.exe", directory / "lightos-remoted.exe")
+    shutil.copy2(repo / "native/mttvdd/LICENSE", directory / "NOTICE.MttVDD.txt")
+    build_removal(repo, native / "removed", "win32-x64", windows_binary=products / "lightos-vdd-uninstalled.exe")
     run([sys.executable, str(repo / "scripts/build-viewer-input.py"), "--target", "win32-x64", "--output", str(directory / "lightos-input-capture.exe")], environment=environment)
     record("win32-x64")
 
@@ -158,7 +160,7 @@ index = {"version": version, "source_fingerprint": fingerprint, "targets": {}, "
 for target, triple in triples.items():
     directory = native / target
     removed = native / "removed"
-    if not target.startswith("darwin"):
+    if target == "linux-x64":
         build_removal(repo, removed, target)
     index["removed"][target] = json.loads((removed / (target + ".json")).read_text())
     shutil.copy2(removed / (target + ".tar.gz"), args.output / ("removed-" + target + ".tar.gz"))

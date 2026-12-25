@@ -127,10 +127,10 @@ impl HostPlatform for NativeHost {
     fn primary_displays(&self) -> Option<PrimaryDisplays> {
         let status = viewport::status();
         #[cfg(windows)]
-        let status = if super::windows::consent_host_enabled() {
+        let status = if super::windows_vdd::setup_state() == "pending" {
             PrimaryDisplays {
                 virtual_supported: false,
-                unavailable_reason: "The service-backed host controls the Windows console only",
+                virtual_setup: Some("pending"),
                 ..status
             }
         } else {

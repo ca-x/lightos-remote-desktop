@@ -28,10 +28,11 @@ const consentKeyHeader = "X-LightOS-Consent-Key"
 const consentAuthHeader = "X-LightOS-Consent-Host-Auth"
 
 type consentEnrollment struct {
-	Owner    string   `json:"owner"`
-	Device   string   `json:"device"`
-	Box      string   `json:"box"`
-	Verifier [32]byte `json:"verifier"`
+	Owner       string   `json:"owner"`
+	Device      string   `json:"device"`
+	Box         string   `json:"box"`
+	Verifier    [32]byte `json:"verifier"`
+	EmbeddedVDD bool     `json:"allow_embedded_vdd,omitempty"`
 }
 
 type consentBinding struct {
@@ -130,6 +131,14 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 			writeFailure(w, http.StatusConflict, "consent_already_paired")
 			return
 		}
+		var setup struct {
+			EmbeddedVDD bool `json:"allow_embedded_vdd"`
+		}
+		if json.NewDecoder(io.LimitReader(req.Body, 256)).Decode(&setup) != nil {
+			h.mu.Unlock()
+			writeFailure(w, http.StatusBadRequest, "invalid_consent_scope")
+			return
+		}
 		if !verified {
 			binding = &consentBinding{consentEnrollment: consentEnrollment{Owner: record.owner, Device: record.registration.DeviceID, Box: record.registration.BoxID, Verifier: verifier}, streams: make(map[*consentStream]bool)}
 			h.consent[id] = binding
@@ -149,6 +158,15 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 					writeFailure(w, http.StatusConflict, "consent_unavailable")
 					return
 				}
+			}
+		}
+		if setup.EmbeddedVDD && !binding.EmbeddedVDD {
+			binding.EmbeddedVDD = true
+			if err := h.saveConsent(); err != nil {
+				binding.EmbeddedVDD = false
+				h.mu.Unlock()
+				writeFailure(w, http.StatusInternalServerError, "consent_unavailable")
+				return
 			}
 		}
 		h.mu.Unlock()

@@ -96,7 +96,7 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
     <section className="settings-section"><h3>{t("deviceAndAudio")}</h3>
       {!!controls.choices.length && <label className="touch-option">{t("source")}
         <select value={controls.desktopMode} disabled={controls.switchingDesktop} onChange={e=>choose("desktop-source",e.target.value)}>
-          {controls.choices.map(c=><option key={c.mode} value={c.mode} disabled={!c.available}>{translateClient(c.label)}</option>)}
+          {controls.choices.map(c=><option key={c.mode} value={c.mode} disabled={!c.available && !c.setup}>{translateClient(c.label)}</option>)}
         </select></label>}
       {controls.desktopMode==="physical" && controls.outputs.length>0 && <label className="touch-option">{t("monitor")}
         <select value={view.output} disabled={controls.switchingDesktop} onChange={e=>choose("monitor-source",e.target.value)}>

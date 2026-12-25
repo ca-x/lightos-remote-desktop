@@ -41,7 +41,7 @@ Use **Display → Desktop source** to switch between physical and virtual deskto
 | Host | Virtual desktop behavior |
 | --- | --- |
 | macOS | Shares your current login session, including open windows and files. A physical display may mirror the remote view. |
-| Windows | Shares your current login session. A virtual primary display requires the signed MttVDD driver and temporarily blanks the physical screen. Physical desktop access works without that driver. |
+| Windows | Shares your current login session. The x64 host includes a signed virtual display driver and sets it up on first use if needed, with local administrator approval when required. Switching to the virtual primary temporarily blanks the physical screen. Physical desktop access does not require installing the driver. |
 | Linux | LightOS containers use independent graphical sessions. Supported Linux computers can also [attach to an existing desktop](docs/desktop-switching.md). |
 
 ## Everyday controls

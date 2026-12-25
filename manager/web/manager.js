@@ -27,11 +27,8 @@ import { enableCardOrder } from "./card-order.js";
     updating: "正在更新", disabled: "已关闭", running: "运行中", starting: "启动中", locked: "已锁屏", temporarily_unavailable: "暂不可连接", permission_required: "待授权", error: "启动失败", offline: "离线",
     permissions: "请求设备权限", requesting: "等待设备确认", instanceManagedFallback: "版本和状态由 LightOS 管理", footnote: "开启后允许连接。进入桌面时启动服务，最后一个连接断开后停止服务。",
     enterDesktop: "点击进入桌面", enterLocked: "点击进入锁屏界面",
-    lockHelperUnavailable: "这台电脑暂时无法在锁屏时连接。请先在 Windows 上解锁。",
-    lockStarting: "正在恢复锁屏时的连接，无需重新授权。",
-    lockPolicy: "Windows 不允许在锁屏时连接。请在这台电脑上解锁后再连接。",
-    lockSetupPending: "如果 Windows 显示管理员确认，请在这台电脑上完成。",
-    lockSetupIncomplete: "锁屏时暂不能连接。解锁后仍可使用远程桌面。",
+    lockHelperUnavailable: "请在被控电脑上解锁后再连接。",
+    lockStarting: "正在尝试恢复连接…",
     stopped: "桌面进程已退出，请重新进入桌面。", runtime: "懒猫远程", not_installed: "未安装", installedUnknown: "已安装（版本未知）", latest: "最新", install: "安装远程桌面", update: "更新远程桌面", instanceManaged: "由 LightOS 管理",
     client_update_required: "请先更新并重启这台设备上的懒猫 PC 客户端，再安装或更新远程桌面。",
     interruptNotice: "更新会中断当前远程桌面连接。确认后将自动关闭服务并更新，完成后恢复服务。", cancel: "取消", confirm: "确认", stopping: "关闭中",
@@ -63,11 +60,8 @@ import { enableCardOrder } from "./card-order.js";
     updating: "Updating", disabled: "Disabled", running: "Running", starting: "Starting", locked: "Locked", temporarily_unavailable: "Temporarily unavailable", permission_required: "Needs permission", error: "Failed", offline: "Offline",
     permissions: "Request access", requesting: "Waiting for approval", instanceManagedFallback: "Version and status managed by LightOS", footnote: "Enable a device to allow connections. Opening its desktop starts the service. The service stops after the last connection closes.",
     enterDesktop: "Open desktop", enterLocked: "Open lock screen",
-    lockHelperUnavailable: "This PC is temporarily unavailable while locked. Unlock it in Windows to connect.",
-    lockStarting: "Restoring access while locked. No new approval is needed.",
-    lockPolicy: "Windows does not allow connections while locked. Unlock the PC to connect.",
-    lockSetupPending: "If Windows asks for administrator approval, respond on this PC.",
-    lockSetupIncomplete: "This PC cannot be reached while locked yet. You can still connect after unlocking it.",
+    lockHelperUnavailable: "Unlock the remote computer to connect.",
+    lockStarting: "Restoring the connection…",
     stopped: "The desktop process exited. Open the desktop again.", runtime: "Lazycat Remote", not_installed: "Not installed", installedUnknown: "Installed (version unknown)", latest: "Latest", install: "Install remote desktop", update: "Update remote desktop", instanceManaged: "Managed by LightOS",
     client_update_required: "Update and restart the Lazycat PC client on this device before installing or updating remote desktop.",
     interruptNotice: "Updating will disconnect the current remote desktop session. Confirm to stop the service and update it. The service will resume when the update finishes.", cancel: "Cancel", confirm: "Confirm", stopping: "Stopping",
@@ -399,15 +393,17 @@ import { enableCardOrder } from "./card-order.js";
 
     const body = element("div", "card-body"), heading = element("div", "device-heading"), identity = element("div", "device-identity"), icon = element("img", "platform-icon"), name = element("h2", "device-name"), actions = element("div", "device-actions");
     const trigger = element("button", "menu-trigger"), menu = element("div", "device-menu");
-    const toggle = element("button"), power = element("button"), uninstall = element("button");
+    const toggle = element("button"), power = element("button"), requestWindowsAccess = element("button"), uninstall = element("button");
     menu.hidden = true;
     menu.id = `device-menu-${item.id}`;
-    trigger.type = power.type = uninstall.type = "button";
+    trigger.type = power.type = requestWindowsAccess.type = uninstall.type = "button";
+    requestWindowsAccess.textContent = copy.permissions;
+    requestWindowsAccess.hidden = true;
     trigger.textContent = "⋯";
     trigger.setAttribute("aria-expanded", "false");
     trigger.setAttribute("aria-controls", menu.id);
     uninstall.textContent = copy.uninstall;
-    menu.append(toggle, power, uninstall);
+    menu.append(toggle, requestWindowsAccess, power, uninstall);
     actions.append(trigger, menu);
     identity.setAttribute("role", "group");
     identity.setAttribute("aria-describedby", "order-hint");
@@ -419,7 +415,7 @@ import { enableCardOrder } from "./card-order.js";
     toggle.type = request.type = install.type = "button";
     heading.append(identity, actions); versionRow.append(version, install, request);
     body.append(heading, versionRow); card.append(cover, body);
-    card.parts = { identity, version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, error };
+    card.parts = { identity, version, install, operation, operationLabel, operationValue, progress, cover, image, name, icon, badge, connect, connectLabel, actions, trigger, toggle, uninstall, request, requestWindowsAccess, error };
     install.addEventListener("click", async () => {
       const { id, installed, enabled } = card.target;
       if (card.target.removing && card.target.deployment?.stage === "failed") {
@@ -459,6 +455,7 @@ import { enableCardOrder } from "./card-order.js";
       }
     });
     power.addEventListener("click", () => void changePower(card));
+    requestWindowsAccess.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "permissions"); });
     uninstall.addEventListener("click", () => { closeMenu(true); void act(card.target.id, "uninstall"); });
     request.addEventListener("click", () => (linuxDevice(card.target) || canAskMac(card.target)) ? showPermissionDetails(card.target, card.target.permissions?.request_mode === "system" || connectionConsent(card.target)) : act(card.target.id, "permissions"));
     grid.append(card); return card;
@@ -486,15 +483,9 @@ import { enableCardOrder } from "./card-order.js";
     const permissionApproved = permissions.screen === "granted" && permissions.input === "granted";
     const windows = icon === "windows" && item.installed;
     const lockUnavailable = windows && permissions.reason_code === "session_locked" && permissions.can_start === false;
-    const lockJob = windows ? item.windows_lock : null;
-    const lockWorking = !!lockJob && lockJob.phase !== "done";
-    const windowsPermissionMessage = lockWorking && lockJob.kind === "configure" ? copy.lockSetupPending
-      : lockUnavailable && (lockWorking || permissions.lock_screen_status === "starting") ? copy.lockStarting
-      : lockUnavailable && permissions.lock_screen_status === "disabled" ? copy.lockPolicy
-      : lockUnavailable ? copy.lockHelperUnavailable
-      : lockJob?.kind === "configure" && lockJob.phase === "done" &&
-        !["authorized", "no_action"].includes(lockJob.result) && permissions.lock_screen_status !== "running"
-        ? copy.lockSetupIncomplete : "";
+    const recoveringLock = item.windows_lock?.kind === "recover" && item.windows_lock.phase !== "done";
+    const windowsPermissionMessage = lockUnavailable
+      ? (recoveringLock || permissions.lock_screen_status === "starting" ? copy.lockStarting : copy.lockHelperUnavailable) : "";
     const runtimeAction = item.kind === "device" && item.managed &&
       (!item.installed || item.update_available || active || deployment.stage === "failed");
     const canRequest = item.kind === "device" && item.managed && item.installed && !runtimeAction;
@@ -553,6 +544,10 @@ import { enableCardOrder } from "./card-order.js";
     p.toggle.disabled = item.online === false || processing || switching;
     if (openMenu?.card === card) renderPower(openMenu);
     p.toggle.ariaLabel = `${toggleLabel}: ${item.name}`;
+    const windowsAccessPending = ["access", "refresh"].includes(item.windows_lock?.kind) && item.windows_lock.phase !== "done";
+    p.requestWindowsAccess.hidden = !canRequest || item.windows_access_request !== true;
+    p.requestWindowsAccess.disabled = item.online === false || windowsAccessPending;
+    p.requestWindowsAccess.textContent = windowsAccessPending ? copy.requesting : copy.permissions;
     p.uninstall.disabled = p.toggle.disabled || stopping || stopPending || !item.can_install || !item.can_uninstall;
     const linuxRequest = linux && (permissions.request_mode === "system" || deferred);
     const linuxDetails = linux && !linuxRequest && (unavailable || physicalUnavailable);

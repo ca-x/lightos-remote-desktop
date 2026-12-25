@@ -135,6 +135,7 @@ async fn announce(
     {
         manifest["security_options"] = extras.into();
         manifest["windows_consent"] = state.backend.windows_consent().into();
+        manifest["virtual_display_setup"] = crate::platform::windows_vdd::supported().into();
         manifest["preview_allowed"] = extras.into();
         if !extras {
             manifest["desktop_epoch"] = state.backend.privacy_epoch().into();
@@ -317,6 +318,7 @@ impl Stream<'_> {
             }
         }
         match kind {
+            Some("virtual_display_setup") => Ok(Some(text(value))),
             Some("video_scale") => Ok(self
                 .video
                 .scale(&value)
@@ -348,7 +350,8 @@ impl Stream<'_> {
         let mut qos_ticks = tokio::time::interval(Duration::from_millis(250));
         qos_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let removed = desktop::wait_for_output_removal(self.state);
-        tokio::pin!(removed);
+        let replaced = desktop::wait_for_virtual_replacement(self.state);
+        tokio::pin!(removed, replaced);
         loop {
             let gate = self.video.schedule(writer).await?;
             let outgoing = tokio::select! {
@@ -360,6 +363,10 @@ impl Stream<'_> {
                 outputs=&mut removed=>{
                     self.video.retire_peer();
                     return write(writer,text(json!({"type":"output_removed","outputs":outputs}))).await;
+                }
+                _=&mut replaced=>{
+                    self.video.retire_peer();
+                    return write(writer,text(json!({"type":"virtual_output_changed"}))).await;
                 }
                 changed=desktop::wait_for_capture(&mut self.video.frames,gate.refresh,gate.deadline,gate.refine_at), if gate.enabled=>{
                     let first=!self.video.first_sent;

@@ -301,6 +301,33 @@ pub(super) async fn receive_commands(
                     }
                     match value.get("type").and_then(|kind| kind.as_str()) {
                         Some("disconnect") => return true,
+                        // Server-generated response; do not echo one supplied by the viewer.
+                        Some("virtual_display_setup") => continue,
+                        #[cfg(windows)]
+                        Some("prepare_virtual_display") => {
+                            let Some(scope) = &clipboard else { continue };
+                            let backend = scope.backend.as_ref();
+                            let epoch = backend.privacy_epoch();
+                            let scoped = !crate::platform::windows::consent_host_enabled()
+                                || value["epoch"].as_u64() == Some(epoch);
+                            let permitted = scoped
+                                && !scope.stop.is_cancelled()
+                                && backend.kind() == BackendKind::Windows
+                                && backend.lock_screen_epoch().is_none()
+                                && frame_privacy_current(backend, epoch)
+                                && crate::platform::windows_vdd::supported();
+                            let needs_access = permitted
+                                && crate::platform::windows::consent_host_enabled()
+                                && !crate::platform::windows_vdd::relay_can_install();
+                            let accepted = permitted
+                                && !needs_access
+                                && crate::platform::windows_vdd::request(Some(scope.stop.clone()));
+                            let response = json!({"type":"virtual_display_setup", "accepted": accepted, "needs_access": needs_access});
+                            if controls.send(response.to_string().into()).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         #[cfg(windows)]
                         Some("security_options") => {
                             let Some(scope) = &clipboard else { continue };

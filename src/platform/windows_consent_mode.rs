@@ -6,24 +6,28 @@ use std::{io::Read, sync::OnceLock};
 
 pub(super) const SETTINGS: &str = "uac-host.json";
 const SYSTEM: &str = "S-1-5-18";
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 const PRIVATE_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
-const EXPERIMENTAL: bool = cfg!(feature = "experimental-windows-consent");
-#[cfg(feature = "experimental-windows-consent")]
+const AVAILABLE: bool = cfg!(feature = "windows-consent");
+#[cfg(feature = "windows-consent")]
 #[path = "windows_consent_relay.rs"]
 mod relay;
 
 static CONSENT_CONSOLE: OnceLock<(u32, i64)> = OnceLock::new();
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 static MANAGED: OnceLock<relay::Authority> = OnceLock::new();
+#[cfg(feature = "windows-consent")]
+static MANAGED_VDD: OnceLock<bool> = OnceLock::new();
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
 enum Profile {
-    #[cfg(feature = "experimental-windows-consent")]
+    #[cfg(feature = "windows-consent")]
     Managed {
         host: HostSettings,
         authority: relay::Authority,
+        #[serde(default)]
+        allow_embedded_vdd: bool,
     },
     Direct(HostSettings),
 }
@@ -31,7 +35,7 @@ enum Profile {
 impl Profile {
     fn config(&self) -> Result<Config> {
         let settings = match self {
-            #[cfg(feature = "experimental-windows-consent")]
+            #[cfg(feature = "windows-consent")]
             Self::Managed { host, .. } => host,
             Self::Direct(host) => host,
         };
@@ -50,7 +54,7 @@ impl Profile {
         Ok(config)
     }
 
-    #[cfg(feature = "experimental-windows-consent")]
+    #[cfg(feature = "windows-consent")]
     fn authority(&self) -> Option<&relay::Authority> {
         match self {
             Self::Managed { authority, .. } => Some(authority),
@@ -59,12 +63,17 @@ impl Profile {
     }
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 pub fn managed_enabled() -> bool {
     MANAGED.get().is_some()
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
+pub(in crate::platform) fn can_setup_virtual_display() -> bool {
+    current_console() && MANAGED.get().is_some() && MANAGED_VDD.get() == Some(&true)
+}
+
+#[cfg(feature = "windows-consent")]
 pub fn start_relay(password: String) -> (relay::Listener, tokio_util::sync::DropGuard) {
     let (incoming, listener) = tokio::sync::mpsc::channel(8);
     let stop = tokio_util::sync::CancellationToken::new();
@@ -83,7 +92,7 @@ pub fn start_relay(password: String) -> (relay::Listener, tokio_util::sync::Drop
 
 // An interactive user's config may lie behind a junction, UNC path, or
 // replaced file. The SYSTEM relay must only read it with that user's access.
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 pub(in crate::platform) fn install_user_settings_link() -> Result<()> {
     use windows::Win32::UI::Shell::{FOLDERID_Programs, IsUserAnAdmin};
     // Never follow the console user's Start Menu path from an elevated
@@ -106,7 +115,7 @@ pub(in crate::platform) fn install_user_settings_link() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Windows settings shortcut worker stopped"))?
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 fn create_settings_link(executable: &Path, programs: &Path, shortcut: &Path) -> Result<()> {
     use windows::Win32::{
         System::Com::{
@@ -149,7 +158,7 @@ fn create_settings_link(executable: &Path, programs: &Path, shortcut: &Path) -> 
     result
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 pub async fn show_settings() -> Result<()> {
     use windows::Win32::UI::{
         Shell::{IsUserAnAdmin, ShellExecuteW},
@@ -203,7 +212,7 @@ pub async fn show_settings() -> Result<()> {
     result
 }
 
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 fn read_console_client_config(path: &Path) -> Result<Vec<u8>> {
     use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
     ensure!(current_console(), "approved Windows console ended");
@@ -259,8 +268,8 @@ pub(super) fn supervisor_settings(dir: &Path, owner: &str) -> Result<Option<Path
         return Ok(None);
     }
     ensure!(
-        EXPERIMENTAL,
-        "this build does not support the experimental Windows consent profile"
+        AVAILABLE,
+        "this build does not support the Windows consent profile"
     );
     ensure!(
         current_user_sid()? == SYSTEM && current_session_id()? == 0,
@@ -280,8 +289,8 @@ pub fn host_settings(path: &Path, stop_event: Option<&str>) -> Result<Config> {
         return HostSettings::load(path)?.config();
     }
     ensure!(
-        EXPERIMENTAL,
-        "this build does not support the experimental Windows consent profile"
+        AVAILABLE,
+        "this build does not support the Windows consent profile"
     );
     let session = current_session_id()?;
     ensure!(
@@ -314,11 +323,19 @@ pub fn host_settings(path: &Path, stop_event: Option<&str>) -> Result<Config> {
     ensure!(logon > 0, "no active Windows user logon");
     let profile = read_profile(path)?;
     let config = profile.config()?;
-    #[cfg(feature = "experimental-windows-consent")]
-    if let Some(authority) = profile.authority() {
+    #[cfg(feature = "windows-consent")]
+    if let Profile::Managed {
+        authority,
+        allow_embedded_vdd,
+        ..
+    } = &profile
+    {
         MANAGED
             .set(authority.clone())
             .map_err(|_| anyhow::anyhow!("administrator confirmation relay already configured"))?;
+        MANAGED_VDD
+            .set(*allow_embedded_vdd)
+            .map_err(|_| anyhow::anyhow!("driver setup scope already configured"))?;
     }
     CONSENT_CONSOLE
         .set((session, logon))
@@ -328,8 +345,18 @@ pub fn host_settings(path: &Path, stop_event: Option<&str>) -> Result<Config> {
 
 /// Local, explicit option on an already installed Windows service. Nothing in
 /// a remote viewer or a normal user agent can enable this profile.
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
 pub async fn configure(disable: bool, managed: bool) -> Result<()> {
+    configure_mode(disable, managed).await.map(|_| ())
+}
+
+#[cfg(feature = "windows-consent")]
+pub async fn configure_first_access() -> Result<bool> {
+    configure_mode(false, true).await
+}
+
+#[cfg(feature = "windows-consent")]
+async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
     use windows::Win32::{
         Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
         UI::WindowsAndMessaging::{
@@ -389,7 +416,7 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         validate_private_service_file(&path)?;
     }
     if disable && !existed {
-        return Ok(());
+        return Ok(true);
     }
     let previous = existed.then(|| read_profile(&path)).transpose()?;
     let old_authority = previous.as_ref().and_then(Profile::authority);
@@ -423,7 +450,7 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         "关闭此电脑的远程 Windows 管理员确认？".into()
     } else if let Some(scope) = &authority {
         format!(
-            "允许 {} 上已获得控制权的远程操作者查看和操作此电脑上的 Windows 管理员确认？此设置不改变 Windows 的提权策略。",
+            "允许懒猫远程在锁屏时连接、由远程操作者确认 Windows 管理员提示，并按需安装随包签名的虚拟显示驱动？\n\n仅限 {} 上取得当前控制权的连接。不改变 Windows 的安全策略。若 Windows 首次要求确认驱动发布者，请在此电脑上决定；拒绝驱动不影响其他已批准的权限。",
             scope.manager
         )
     } else {
@@ -440,7 +467,7 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         )
     };
     if choice != IDYES {
-        return Ok(());
+        return Ok(false);
     }
     ensure!(
         active_console_session_id() == Some(session)
@@ -449,6 +476,30 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
                 .is_ok_and(|s| s.active && s.unlocked && s.logon_time == logon),
         "Windows logon changed during approval"
     );
+    // Finish Windows' publisher decision before publishing the driver scope
+    // or switching the viewer to the protected host. An open viewer can
+    // reconnect on its own and start headless preparation as soon as that
+    // host is reachable.
+    let mut driver_prepared = false;
+    if authority.is_some() {
+        match crate::platform::windows_vdd::prepare_during_first_approval() {
+            Ok(()) => driver_prepared = true,
+            Err(error) => {
+                lock_screen::event_warning(
+                    windows::core::w!("LightOSRemoteDesktop"),
+                    "Prepare signed virtual display driver",
+                    &error,
+                );
+                tracing::warn!(%error, "Windows driver preparation was not completed");
+            }
+        }
+        ensure!(
+            active_console_session_id() == Some(session)
+                && session_details(session)
+                    .is_ok_and(|s| s.active && s.unlocked && s.logon_time == logon),
+            "Windows logon changed during driver approval"
+        );
+    }
     let settings = if disable {
         None
     } else if let Some(scope) = authority.as_ref() {
@@ -467,6 +518,7 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         Some(Profile::Managed {
             host,
             authority: scope.clone(),
+            allow_embedded_vdd: driver_prepared,
         })
     } else {
         Some(Profile::Direct(HostSettings::from_environment()?))
@@ -490,7 +542,7 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         .context("write administrator confirmation profile")?;
     }
     if let Some(scope) = &authority
-        && let Err(error) = scope.enrollment(true).await
+        && let Err(error) = scope.enrollment(true, false).await
     {
         let _ = fs::remove_file(&staged);
         return Err(error);
@@ -543,12 +595,12 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
         if old_authority.is_none()
             && let Some(scope) = &authority
         {
-            let _ = scope.enrollment(false).await;
+            let _ = scope.enrollment(false, false).await;
         }
         return Err(error);
     }
     if disable && let Some(scope) = old_authority {
-        if scope.enrollment(false).await.is_err() && moved {
+        if scope.enrollment(false, false).await.is_err() && moved {
             fs::rename(&backup, &revoked)?;
             moved = false;
         }
@@ -558,5 +610,8 @@ pub async fn configure(disable: bool, managed: bool) -> Result<()> {
     if moved {
         fs::remove_file(&backup)?;
     }
-    Ok(())
+    if driver_prepared && let Some(scope) = authority {
+        scope.enrollment(true, true).await?;
+    }
+    Ok(true)
 }

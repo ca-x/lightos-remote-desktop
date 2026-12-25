@@ -298,6 +298,12 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardRequest: "native" | "browser" | null = null;
   let keyboardToken = 0;
   let desktopMode: DisplaySource = "virtual";
+  let virtualDisplayRequest: AbortController | undefined;
+  let virtualDisplayNotice = "";
+  let lastVirtualReplacement = -Infinity;
+  let virtualReplacementRetries = 0;
+  let virtualDisplaySocketSetup = false;
+  let virtualDisplayReply: ((result: "accepted" | "needs_access" | "failed") => void) | undefined;
   let remoteMac = false;
   let macCursor = readPreference(macCursorKey, macCursorModes, "always");
   let remoteWindows = false;
@@ -405,12 +411,12 @@ export function createClient(options: ClientOptions = {}) {
       const option = document.createElement("option");
       option.value = desktop.mode;
       option.textContent = translate(desktop.label);
-      option.disabled = desktop.available !== true;
-      option.setAttribute("title", translate(desktop.available === true ? desktop.label : desktop.reason || "桌面不可用"));
+      option.disabled = desktop.available !== true && !desktop.setup;
+      option.setAttribute("title", translate(desktop.available === true || desktop.setup ? desktop.label : desktop.reason || "桌面不可用"));
       select.appendChild(option);
     }
     select.value = desktopMode;
-    const unavailable = desktopChoices.filter((desktop) => desktop.available !== true)
+    const unavailable = desktopChoices.filter((desktop) => desktop.available !== true && !desktop.setup)
       .map((desktop) => `${desktop.label}：${desktop.reason || "不可用"}`);
     select.setAttribute("title", translate(["切换桌面来源", ...unavailable].join("；")));
     desktopOutputs = Array.isArray(value.outputs) ? value.outputs.filter((output) =>
@@ -430,15 +436,104 @@ export function createClient(options: ClientOptions = {}) {
     const connected = ready ? `已连接${desktopLabel()}${selected ? ` · ${outputSummary(selected)}` : selectedOutput ? ` · ${selectedOutput}` : ""}。` : "";
     const reason = value.reason || unavailable.join("；");
     if (lockScreenEpoch !== null) desktopStatus(windowsConsent ? "Windows administrator confirmation" : "Enter your password on the system lock screen to unlock.");
+    else if (!ready && connection.failure) desktopStatus(connection.failure);
     else if (connected || reason) desktopStatus([connected, reason].filter(Boolean).join("；"));
     updateControls();
     layoutTools();
   }
 
+  function cancelVirtualDisplayWait() {
+    virtualDisplayRequest?.abort();
+    virtualDisplayRequest = undefined;
+    virtualDisplayNotice = "";
+  }
+
+  function startVirtualDisplayOverSocket(signal: AbortSignal) {
+    return new Promise<"accepted" | "needs_access" | "failed">(resolve => {
+      if (signal.aborted) { resolve("failed"); return; }
+      const finish = (result: "accepted" | "needs_access" | "failed") => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        if (virtualDisplayReply === finish) virtualDisplayReply = undefined;
+        resolve(result);
+      };
+      const abort = () => finish("failed");
+      const timer = setTimeout(abort, 8000);
+      signal.addEventListener("abort", abort, {once:true});
+      virtualDisplayReply = finish;
+      if (!send({type:"prepare_virtual_display", epoch:desktopEpoch})) finish("failed");
+    });
+  }
+
+  async function prepareVirtualDisplay(nextStandby: boolean) {
+    if (virtualDisplayRequest) return;
+    const request = new AbortController();
+    virtualDisplayRequest = request;
+    const signal = AbortSignal.any([request.signal, listeners.signal]);
+    const url = new URL("./desktops", location.href);
+    const report = (value: string) => {
+      if (signal.aborted) return;
+      virtualDisplayNotice = translate(value);
+      updateControls();
+    };
+    report(strictDesktopEpoch ? "Preparing the virtual display…" : "Confirm the virtual display driver on the Windows computer if prompted.");
+    try {
+      if (virtualDisplaySocketSetup && ready) {
+        const result = await startVirtualDisplayOverSocket(signal);
+        if (result === "needs_access") return report("Request access from this computer's device menu first, then reopen the desktop.");
+        if (result !== "accepted") throw new Error("Driver setup request failed");
+      } else {
+        const response = await fetch(url, {
+          method: "POST", credentials: "same-origin", headers: {"X-LightOS-Virtual-Display": "prepare"},
+          signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        });
+        if (!response.ok) throw new Error("Driver setup request failed");
+      }
+      const deadline = Date.now() + 90000;
+      while (!signal.aborted && Date.now() < deadline) {
+        const status = await fetch(url, {
+          credentials: "same-origin", cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        });
+        if (!status.ok) throw new Error("Driver setup status unavailable");
+        const value = await status.json();
+        if (signal.aborted) return;
+        const virtual = (value.desktops as DesktopChoice[] | undefined)?.find(choice => choice.mode === "virtual");
+        if (virtual?.available === true) {
+          populateDesktops(value);
+          report("");
+          pendingSelection = {source: nextStandby ? undefined : "virtual", standby: nextStandby};
+          standby = nextStandby;
+          reopenDesktop("virtual");
+          return;
+        }
+        if (virtual?.setup === "declined") return report("Driver installation was cancelled. Select Virtual Desktop to try again.");
+        if (virtual?.setup === "restart_required") return report("Restart the Windows computer to finish installing the virtual display driver.");
+        if (virtual?.setup === "console_required") return report("Unlock the Windows computer locally, then select Virtual Desktop again.");
+        if (virtual?.setup === "no_output") return report("Windows accepted the virtual display driver but did not provide a virtual monitor. Check the graphics driver on the Windows computer.");
+        if (virtual?.setup !== "pending") throw new Error("Driver setup did not complete");
+        await new Promise<void>(resolve => setTimeout(resolve, 1500));
+      }
+      report(strictDesktopEpoch ? "The virtual display is still being prepared. Try again in a moment." : "Still waiting for Windows. Select Virtual Desktop again after approving the request locally.");
+    } catch {
+      report("Could not enable the virtual display. Keep using the physical desktop, or try again.");
+    } finally {
+      if (virtualDisplayRequest === request) virtualDisplayRequest = undefined;
+    }
+  }
+
   function switchDesktop(mode: string, output: string | null = null, powerChange?: boolean) {
     if (mode !== "virtual" && mode !== "physical") return;
+    if (mode === "physical" && (virtualDisplayRequest || virtualDisplayNotice)) {
+      cancelVirtualDisplayWait();
+      updateControls();
+    }
     const nextStandby = powerChange ?? (standby && mode === "virtual");
     const choice = desktopChoices.find((desktop) => desktop.mode === mode);
+    if (mode === "virtual" && choice?.setup && !choice.available) {
+      element("desktop-source").value = desktopMode;
+      void prepareVirtualDisplay(nextStandby);
+      return;
+    }
     if (!choice || choice.available !== true) {
       element("desktop-source").value = desktopMode;
       desktopStatus(choice?.reason || "桌面不可用");
@@ -1199,7 +1294,7 @@ export function createClient(options: ClientOptions = {}) {
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
-      switchingDesktop: connection.switching, refreshingDesktops, choices: desktopChoices, outputs: desktopOutputs });
+      switchingDesktop: connection.switching, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
     for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
@@ -1265,6 +1360,8 @@ export function createClient(options: ClientOptions = {}) {
 
   function resetSession() {
     securityOptionsSupported = false;
+    virtualDisplaySocketSetup = false;
+    virtualDisplayReply?.("failed");
     options.onSecurityNotice?.("");
     pendingChoices = null;
     openingEpoch++;
@@ -1393,6 +1490,9 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function disconnect() {
+    cancelVirtualDisplayWait();
+    lastVirtualReplacement = -Infinity;
+    virtualReplacementRetries = 0;
     connection.stop();
     connection.failure = "";
     release();
@@ -1407,11 +1507,31 @@ export function createClient(options: ClientOptions = {}) {
     let value;
     try { value = JSON.parse(raw); } catch { message("Invalid server JSON."); return; }
     if (!value || typeof value !== "object") return;
+    if (value.type === "virtual_display_setup") {
+      virtualDisplayReply?.(value.accepted === true ? "accepted" : value.needs_access === true ? "needs_access" : "failed");
+      return;
+    }
     if (typeof value.type === "string" && value.type.startsWith("rtc_")) {
       peer?.receive(value);
       return;
     }
     if (transportPreference === "webrtc" && !windowsConsent && (value.type === "frame_id" || value.type === "video_config")) return;
+    if (value.type === "virtual_output_changed" && desktopMode === "virtual" && !connection.switching) {
+      discardPicture();
+      const now = performance.now();
+      if (now - lastVirtualReplacement >= 10000) virtualReplacementRetries = 0;
+      lastVirtualReplacement = now;
+      if (virtualReplacementRetries >= 2) {
+        disconnect();
+        connection.failure = "The virtual display changed again. Reconnect when the display is stable.";
+        message(connection.failure);
+        desktopStatus(connection.failure);
+      } else {
+        virtualReplacementRetries++;
+        reopenDesktop("virtual");
+      }
+      return;
+    }
     if (value.type === "output_removed" && desktopMode === "physical" && !connection.switching) {
       peer?.input?.stop(false);
       preview.invalidate(false);
@@ -1502,6 +1622,7 @@ export function createClient(options: ClientOptions = {}) {
       windowsConsent = value.windows_consent === true && lockScreenEpoch !== null;
       desktopEpoch = lockEpoch(value.desktop_epoch);
       strictDesktopEpoch = desktopEpoch !== null;
+      virtualDisplaySocketSetup = value.virtual_display_setup === true;
       previewAllowed = value.preview_allowed !== false;
       if (!previewAllowed) preview.invalidate(false);
       keyChords = value.key_chords === true;

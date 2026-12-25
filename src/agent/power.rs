@@ -88,17 +88,29 @@ pub async fn dispatch() -> Result<bool> {
     #[cfg(windows)]
     if matches!(
         work.action.as_str(),
-        "windows-lock-configure" | "windows-lock-recover"
+        "windows-lock-configure"
+            | "windows-lock-recover"
+            | "windows-lock-access"
+            | "windows-lock-refresh"
     ) {
         ensure!(
             work.nonce.len() == 64 && work.nonce.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid Windows desktop setup request"
         );
-        let configure = work.action == "windows-lock-configure";
-        let result = tokio::task::spawn_blocking(move || {
-            crate::platform::windows::managed_lock_access(configure)
-        })
-        .await?;
+        let result = match work.action.as_str() {
+            "windows-lock-recover" => {
+                tokio::task::spawn_blocking(crate::platform::windows::recover_lock_access).await?
+            }
+            "windows-lock-access" => {
+                tokio::task::spawn_blocking(crate::platform::windows::request_unified_access)
+                    .await?
+            }
+            "windows-lock-refresh" => {
+                tokio::task::spawn_blocking(crate::platform::windows::refresh_lock_access).await?
+            }
+            // Older managers may still try to configure optional access on installation.
+            _ => "no_action",
+        };
         post("windows-lock-result")
             .json(&json!({"nonce":work.nonce,"result":result}))
             .send()

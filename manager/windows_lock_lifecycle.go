@@ -10,13 +10,8 @@ import (
 	"time"
 )
 
-// A Windows installation may complete after the management page closes.
-// Only an explicit install/update on the same device can prepare its lock
-// access. Routine recovery never opens or asks Windows to approve anything.
-type windowsDesktopSetup struct {
-	host  hostRecord
-	until time.Time
-}
+// The managed path restores only already-approved Windows lock access.
+// Installing or updating the desktop never starts a Windows consent dialog.
 
 type windowsLockJob struct {
 	host             hostRecord
@@ -84,30 +79,17 @@ func (h *hostRegistry) observeWindowsLock(id string, record hostRecord) {
 		delete(h.windowsLockJobs, id)
 		state = nil
 	}
-	kind := ""
-	if setup := h.windowsDesktopSetups[id]; setup != nil {
-		if !now.Before(setup.until) || !record.sameDevice(setup.host) || record.registration.ControlService != setup.host.registration.ControlService {
-			delete(h.windowsDesktopSetups, id)
-		} else if installedNewWindowsRuntime(record, setup.host) && p["lock_screen_console_required"] == false && p["can_start"] == true {
-			// Consume the install intent even if the existing component needs
-			// no action. Polling must never reissue a cancelled system dialog.
-			delete(h.windowsDesktopSetups, id)
-			if needsWindowsLockSetup(p) {
-				kind = "configure"
-			}
-		}
-	}
-	// A finished installation is not a recovery attempt. The first stop
-	// after a successful setup must still trigger unattended startup.
-	if kind == "" && (state == nil || state.Kind != "recover") && p["lock_screen_authorized"] == true && p["lock_screen_status"] == "stopped" {
-		kind = "recover"
-	}
-	if kind == "" || h.powerJobs[id] != nil || (record.stop != nil && record.stop.running) {
+	if (state != nil && state.Kind == "recover") || p["lock_screen_authorized"] != true || p["lock_screen_status"] != "stopped" ||
+		h.powerJobs[id] != nil || (record.stop != nil && record.stop.running) {
 		return
 	}
+	_ = h.startWindowsLockJob(id, record, "recover", now)
+}
+
+func (h *hostRegistry) startWindowsLockJob(id string, record hostRecord, kind string, now time.Time) bool {
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return
+		return false
 	}
 	if h.windowsLockJobs == nil {
 		h.windowsLockJobs = make(map[string]*windowsLockJob)
@@ -115,12 +97,25 @@ func (h *hostRegistry) observeWindowsLock(id string, record hostRecord) {
 	job := &windowsLockJob{host: record, id: hex.EncodeToString(nonce[:]), kind: kind, until: now.Add(windowsLockDelivery)}
 	h.windowsLockJobs[id] = job
 	go h.deliverWindowsLockJob(id, job)
+	return true
 }
 
-func installedNewWindowsRuntime(record, previous hostRecord) bool {
-	hash, _ := record.registration.Agent["binary_sha256"].(string)
-	return len(hash) == 64 && hash != previous.registration.Agent["binary_sha256"] &&
-		runtimeInstalled(record.registration.Agent, record.registration.Desktop.Ready)
+// The worker still needs local approval; no background operation uses this route.
+func (h *hostRegistry) windowsAccessAction(id string, record hostRecord) string {
+	p, _ := record.registration.Agent["permissions"].(map[string]any)
+	if record.registration.Platform != "win32" || !runtimeInstalled(record.registration.Agent, record.registration.Desktop.Ready) ||
+		powerVerifier(record) == "" || p["windows_unified_access"] != true || p["can_start"] != true ||
+		p["reason_code"] == "session_locked" || p["reason_code"] == "lock_screen_ready" || p["reason_code"] == "windows_protected_desktop" {
+		return ""
+	}
+	binding := h.consent[id]
+	if !binding.matches(record) || !binding.EmbeddedVDD {
+		return "access"
+	}
+	if p["lock_screen_update_available"] == true {
+		return "refresh"
+	}
+	return ""
 }
 
 func (h *hostRegistry) deliverWindowsLockJob(id string, job *windowsLockJob) {

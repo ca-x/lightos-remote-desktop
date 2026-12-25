@@ -115,14 +115,14 @@ impl Authority {
             .header(KEY, &self.key)
     }
 
-    pub(super) async fn enrollment(&self, enroll: bool) -> Result<()> {
+    pub(super) async fn enrollment(&self, enroll: bool, allow_embedded_vdd: bool) -> Result<()> {
         let client = client()?;
         let active = Connection::discover(&self.config, &client).await?;
         self.check(&active)?;
         let mode = if enroll { "pair" } else { "unpair" };
         let reply = self
             .request(&client, &active, reqwest::Method::POST, mode)
-            .json(&serde_json::json!({}))
+            .json(&serde_json::json!({"allow_embedded_vdd": allow_embedded_vdd}))
             .send()
             .await?;
         ensure!(

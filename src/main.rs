@@ -46,11 +46,20 @@ enum Action {
     ServiceRun,
     #[cfg(windows)]
     #[command(hide = true)]
+    WindowsVirtualDisplaySetup {
+        parent: u32,
+        created: u64,
+    },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsLockAccess,
+    #[cfg(windows)]
+    #[command(hide = true)]
     WindowsInputRecovery {
         session: u32,
         ticket: String,
     },
-    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[cfg(all(windows, feature = "windows-consent"))]
     #[command(hide = true)]
     WindowsConsent {
         #[arg(
@@ -61,7 +70,7 @@ enum Action {
         #[arg(long, conflicts_with = "disable")]
         managed: bool,
     },
-    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[cfg(all(windows, feature = "windows-consent"))]
     #[command(hide = true)]
     WindowsConsentSettings,
     #[cfg(target_os = "windows")]
@@ -70,6 +79,8 @@ enum Action {
         owner: String,
         session: u32,
         logon: i64,
+        #[arg(long)]
+        authorize_managed_access: bool,
     },
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
@@ -186,12 +197,9 @@ async fn main() -> Result<()> {
             } else {
                 Ok(false)
             };
-            #[cfg(target_os = "windows")]
-            let (request, dispatch_failed) = match dispatch {
-                Ok(prompt) => (prompt, false),
-                // A failed claim must never open a consent prompt.
-                Err(_) => (false, true),
-            };
+            // A failed claim must never open a consent prompt.
+            #[cfg(windows)]
+            let request = dispatch.unwrap_or(false);
             #[cfg(not(target_os = "windows"))]
             let request = dispatch?;
             #[cfg(target_os = "linux")]
@@ -202,19 +210,13 @@ async fn main() -> Result<()> {
             #[cfg(not(target_os = "linux"))]
             let report = lightos_remote_desktop::platform::permissions::report(&config, request)?;
             let mut report = serde_json::to_value(report)?;
-            #[cfg(target_os = "windows")]
-            if dispatch_failed
-                && (report["lock_screen_update_available"] == true
-                    || report["lock_screen_status"] == "stopped"
-                    || report["lock_screen_setup_required"] == true)
-            {
-                report["lock_screen_request_result"] = serde_json::json!("dispatch_failed");
-            }
             if let Some(verifier) = lightos_remote_desktop::agent::power::verifier() {
                 report["power_verifier"] = serde_json::Value::String(verifier);
                 #[cfg(windows)]
                 {
                     report["windows_lock_lifecycle"] = serde_json::json!(true);
+                    report["windows_unified_access"] =
+                        serde_json::json!(cfg!(feature = "windows-consent"));
                 }
             }
             println!("{}", serde_json::to_string(&report)?);
@@ -224,7 +226,15 @@ async fn main() -> Result<()> {
         Action::RollbackService(options) => lightos_remote_desktop::install::service(options, true),
         #[cfg(target_os = "windows")]
         Action::ServiceRun => lightos_remote_desktop::platform::windows::run_service(),
-        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        #[cfg(windows)]
+        Action::WindowsVirtualDisplaySetup { parent, created } => {
+            lightos_remote_desktop::platform::windows_vdd::elevated_setup(parent, created)
+        }
+        #[cfg(windows)]
+        Action::WindowsLockAccess => {
+            lightos_remote_desktop::platform::windows::request_local_lock_access()
+        }
+        #[cfg(all(windows, feature = "windows-consent"))]
         Action::WindowsConsent { disable, managed } => {
             lightos_remote_desktop::platform::windows::configure_consent_host(disable, managed)
                 .await
@@ -233,7 +243,7 @@ async fn main() -> Result<()> {
         Action::WindowsInputRecovery { session, ticket } => {
             lightos_remote_desktop::platform::windows::recover_input_focus(session, ticket)
         }
-        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        #[cfg(all(windows, feature = "windows-consent"))]
         Action::WindowsConsentSettings => {
             lightos_remote_desktop::platform::windows::show_consent_settings().await
         }
@@ -242,9 +252,21 @@ async fn main() -> Result<()> {
             owner,
             session,
             logon,
-        } => lightos_remote_desktop::platform::windows::install_lock_screen_service(
-            &owner, session, logon,
-        ),
+            authorize_managed_access,
+        } => {
+            lightos_remote_desktop::platform::windows::install_lock_screen_service(
+                &owner, session, logon,
+            )?;
+            if authorize_managed_access {
+                #[cfg(feature = "windows-consent")]
+                if !lightos_remote_desktop::platform::windows::configure_first_access().await? {
+                    std::process::exit(33);
+                }
+                #[cfg(not(feature = "windows-consent"))]
+                anyhow::bail!("this build does not support Windows remote approval");
+            }
+            Ok(())
+        }
         #[cfg(target_os = "windows")]
         Action::LockScreenService => {
             lightos_remote_desktop::platform::windows::run_lock_screen_service()
@@ -499,9 +521,9 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
     if std::env::var("LIGHTOS_REMOTE_DESKTOP_ENABLE").as_deref() == Ok("0") {
         return Ok(());
     }
-    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[cfg(all(windows, feature = "windows-consent"))]
     let managed = lightos_remote_desktop::platform::windows::managed_consent_host();
-    #[cfg(not(all(windows, feature = "experimental-windows-consent")))]
+    #[cfg(not(all(windows, feature = "windows-consent")))]
     let managed = false;
     let listener = if managed {
         None
@@ -537,7 +559,7 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
             return Ok(());
         }
     };
-    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[cfg(all(windows, feature = "windows-consent"))]
     let (managed_listener, stop_relay) = if managed {
         let (listener, stop) =
             lightos_remote_desktop::platform::windows::start_consent_relay(config.password.clone());
@@ -566,12 +588,12 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
                 }
             }
         }
-        #[cfg(all(windows, feature = "experimental-windows-consent"))]
+        #[cfg(all(windows, feature = "windows-consent"))]
         drop(stop_relay);
         monitor.backend.stop();
         monitor.shutdown_virtual_desktop();
     };
-    #[cfg(all(windows, feature = "experimental-windows-consent"))]
+    #[cfg(all(windows, feature = "windows-consent"))]
     let result = if let Some(listener) = managed_listener {
         axum::serve(listener, router(state.clone()))
             .with_graceful_shutdown(stop)
@@ -584,7 +606,7 @@ async fn serve_http(config: Config, stop_event: Option<String>) -> Result<()> {
         .with_graceful_shutdown(stop)
         .await
     };
-    #[cfg(not(all(windows, feature = "experimental-windows-consent")))]
+    #[cfg(not(all(windows, feature = "windows-consent")))]
     let result = axum::serve(
         listener.context("missing desktop HTTP listener")?,
         router(state.clone()),

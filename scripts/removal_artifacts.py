@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 VERSION = "0.0.0-uninstalled"
 
 
-def build_removal(source, output, target, identity=None):
+def build_removal(source, output, target, identity=None, *, windows_binary=None):
     system, cpu = target.split("-")
     goos = {"darwin": "darwin", "linux": "linux", "win32": "windows"}[system]
     env = dict(os.environ, GOOS=goos, GOARCH="amd64" if cpu == "x64" else cpu, CGO_ENABLED="0")
@@ -30,8 +31,13 @@ def build_removal(source, output, target, identity=None):
                 "CFBundleExecutable": "uninstalled", "CFBundlePackageType": "APPL",
                 "CFBundleVersion": "1", "LSUIElement": True,
             }))
-        subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,
-                        source / "native/uninstalled/main.go"], env=env, check=True)
+        if system == "win32":
+            if windows_binary is None:
+                raise ValueError("Windows removal requires the native cleanup runtime")
+            shutil.copy2(windows_binary, binary)
+        else:
+            subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", binary,
+                            source / "native/uninstalled/main.go"], env=env, check=True)
         if system == "darwin":
             subprocess.run(["codesign", "--force", "--sign", identity or "-", "--options",
                             "runtime", "--timestamp=none", app], check=True)

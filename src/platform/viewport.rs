@@ -63,15 +63,33 @@ impl Mailbox {
 
 pub(super) fn status() -> super::PrimaryDisplays {
     let flags = unsafe { lrd_virtual_status() };
+    let virtual_supported = flags >= 0 && flags & 1 != 0;
+    #[cfg(windows)]
+    // A captureable Windows placeholder can keep ordinary access working
+    // before the user has approved driver setup. It is not a physical screen
+    // for headless startup, and a lock screen must use the protected route.
+    let fallback = super::windows::locked_console_session()
+        || (flags >= 0
+            && flags & 8 != 0
+            && !virtual_supported
+            && !super::windows_vdd::relay_can_install());
+    #[cfg(not(windows))]
+    let fallback = false;
     super::PrimaryDisplays {
         physical: flags < 0
             || flags & 2 != 0
-            || flags & 4 != 0 && PRIMARY_ACTIVE.load(std::sync::atomic::Ordering::Acquire),
-        virtual_supported: flags >= 0 && flags & 1 != 0,
+            || flags & 4 != 0 && PRIMARY_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+            || fallback,
+        virtual_supported,
+        #[cfg(windows)]
+        virtual_setup: (flags >= 0 && flags & 1 == 0 && super::windows_vdd::supported())
+            .then(super::windows_vdd::setup_state),
+        #[cfg(not(windows))]
+        virtual_setup: None,
         unavailable_reason: if flags < 0 {
             "无法确认当前显示配置，请刷新后重试"
         } else if cfg!(windows) {
-            "需要启用已签名的 MttVDD 虚拟显示驱动"
+            "The Windows virtual display is unavailable."
         } else {
             "当前 macOS 不支持虚拟主屏"
         },
@@ -250,6 +268,7 @@ pub fn display_owner() -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut command = [0u8];
     input.read_exact(&mut command)?;
+    let _layout_lock = super::windows::display_layout_lock()?;
     if command == [2] {
         return own_physical(input);
     }

@@ -290,8 +290,8 @@ impl AppState {
     fn primary_options(displays: crate::platform::PrimaryDisplays) -> serde_json::Value {
         json!([
             {"mode":"virtual", "label":"虚拟桌面", "shared_session":true,
-             "available":displays.virtual_supported,
-             "reason":if displays.virtual_supported { "" } else { displays.unavailable_reason }},
+             "available":displays.virtual_supported, "setup":displays.virtual_setup,
+             "reason":if displays.virtual_supported || displays.virtual_setup.is_some() { "" } else { displays.unavailable_reason }},
             {"mode":"physical", "label":"物理桌面", "available":displays.physical,
              "reason":if displays.physical { "" } else { "未检测到物理显示器" }}
         ])
@@ -342,6 +342,22 @@ impl AppState {
         use anyhow::{Context, ensure};
         let started = Instant::now();
         let primary = self.host.primary_displays();
+        #[cfg(windows)]
+        let (primary, authorization) = if primary.as_ref().is_some_and(|displays| {
+            !displays.physical && !displays.virtual_supported && displays.virtual_setup.is_some()
+        }) && crate::platform::windows_vdd::relay_can_install()
+        {
+            // First frame can require PnP on an authorized headless machine.
+            // Announce startup without opening a new system approval dialog.
+            let _ = authorization.send(false);
+            crate::platform::windows_vdd::prepare_headless(&cancelled)?;
+            (
+                self.host.primary_displays(),
+                tokio::sync::oneshot::channel().0,
+            )
+        } else {
+            (primary, authorization)
+        };
         let mut mode = request.desktop.unwrap_or(self.desktop);
         ensure!(
             !request.standby || (mode == DesktopMode::Virtual && request.output.is_none()),
@@ -536,6 +552,10 @@ pub fn router(state: AppState) -> Router {
         .route("/audio", get(upgrade_audio))
         .route("/cursor", get(upgrade_cursor))
         .route("/desktops", get(desktops));
+    #[cfg(windows)]
+    if !privileged {
+        desktop = desktop.route("/desktops", axum::routing::post(prepare_virtual_display));
+    }
     if !privileged {
         desktop = desktop
             .route("/viewer-input", get(crate::viewer_input::route))
@@ -783,6 +803,29 @@ async fn desktops(State(state): State<AppState>) -> impl IntoResponse {
         ),
     };
     axum::Json(json!({"current":current,"desktops":options,"outputs":outputs,"reason":reason}))
+}
+
+#[cfg(windows)]
+async fn prepare_virtual_display(State(state): State<AppState>, headers: HeaderMap) -> StatusCode {
+    if !origin_allowed(&headers)
+        || headers
+            .get("x-lightos-virtual-display")
+            .is_none_or(|value| value != "prepare")
+    {
+        return StatusCode::FORBIDDEN;
+    }
+    let Ok(displays) = tokio::task::spawn_blocking(move || state.host.primary_displays()).await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match displays {
+        Some(displays) if displays.virtual_supported => StatusCode::NO_CONTENT,
+        Some(displays) if displays.virtual_setup.is_some() => {
+            crate::platform::windows_vdd::request(None);
+            StatusCode::ACCEPTED
+        }
+        _ => StatusCode::CONFLICT,
+    }
 }
 
 pub fn origin_allowed(headers: &HeaderMap) -> bool {

@@ -10,17 +10,21 @@ pub(super) use windows_input_recovery::FocusTicket;
 pub use windows_input_recovery::recover_input_focus;
 #[path = "windows_service.rs"]
 mod windows_service;
-#[cfg(feature = "experimental-windows-consent")]
+#[cfg(feature = "windows-consent")]
+pub(super) use windows_service::consent_mode::can_setup_virtual_display;
+#[cfg(feature = "windows-consent")]
 pub use windows_service::consent_mode::{
-    configure as configure_consent_host, managed_enabled as managed_consent_host,
-    show_settings as show_consent_settings, start_relay as start_consent_relay,
+    configure as configure_consent_host, configure_first_access,
+    managed_enabled as managed_consent_host, show_settings as show_consent_settings,
+    start_relay as start_consent_relay,
 };
 pub use windows_service::consent_mode::{
     enabled as consent_host_enabled, host_settings as service_host_settings,
 };
+pub(super) use windows_service::{display_layout_lock, windows_vdd_stage};
 pub use windows_service::{install_service, run_service, wait_for_stop_event};
 
-pub(crate) fn consent_host_warning(step: &'static str, error: &anyhow::Error) {
+pub(crate) fn consent_host_warning(step: &str, error: &anyhow::Error) {
     if consent_host_enabled() {
         windows_service::lock_screen::event_warning(
             windows::core::w!("LightOSRemoteDesktop"),
@@ -201,7 +205,7 @@ pub use windows_service::lock_screen::{
     run_worker as run_lock_screen_worker,
 };
 
-fn locked_console_session() -> bool {
+pub(super) fn locked_console_session() -> bool {
     current_session_id().is_ok_and(|id| session_details(id).is_ok_and(|s| s.locked_console(id)))
 }
 
@@ -287,45 +291,19 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
     let initial = lock_screen::state();
     let blank_password =
         initial == LockState::NotApproved && lock_screen::current_console_has_blank_password();
-    let update = initial == LockState::Running && lock_screen::update_available();
-    let needs_action = update
-        || initial == LockState::Stopped
-        || (initial == LockState::NotApproved && !blank_password);
-    let setup_result = if request && needs_action {
-        if session_active().unwrap_or(false) {
-            Some(lock_screen::request_setup(false).unwrap_or_else(|error| {
-                tracing::warn!(%error, "Windows lock-screen setup was not completed");
-                "failed"
-            }))
-        } else {
-            Some("unlock_required")
-        }
-    } else {
-        None
-    };
     let mut report = desktop_permission_report(request)?;
-    // An action can finish inside the state cache's polling window.
-    let status = if request {
-        lock_screen::probe_state()
-    } else {
-        initial
-    };
-    #[cfg(feature = "experimental-windows-consent")]
+    let status = initial;
+    #[cfg(feature = "windows-consent")]
     if status.approved() && lock_screen::supports_consent_settings() {
         if let Err(error) = windows_service::consent_mode::install_user_settings_link() {
             tracing::debug!(%error, "Windows administrator confirmation shortcut unavailable");
         }
     }
-    report.lock_screen_request_result = setup_result;
     report.lock_screen_authorized = status.approved();
     report.lock_screen_status = status.code();
     report.lock_screen_setup_required = status == LockState::NotApproved && !blank_password;
-    report.lock_screen_update_available = status == LockState::Running
-        && if request {
-            lock_screen::update_available()
-        } else {
-            update
-        };
+    report.lock_screen_update_available =
+        status == LockState::Running && lock_screen::update_available();
     report.lock_screen_console_required = (report.lock_screen_setup_required
         || report.lock_screen_update_available
         || status == LockState::Stopped)
@@ -333,20 +311,39 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
     Ok(report)
 }
 
-pub(crate) fn managed_lock_access(configure: bool) -> &'static str {
-    if !configure {
-        return lock_screen::recover().unwrap_or("service_not_ready");
-    }
-    let state = lock_screen::state();
-    if state == lock_screen::LockState::NotApproved
-        && lock_screen::current_console_has_blank_password()
-    {
+pub(crate) fn recover_lock_access() -> &'static str {
+    lock_screen::recover().unwrap_or("service_not_ready")
+}
+
+pub(crate) fn refresh_lock_access() -> &'static str {
+    if !lock_screen::update_available() || !session_active().unwrap_or(false) {
         return "no_action";
     }
-    if !session_active().unwrap_or(false) {
+    lock_screen::request_setup(false).unwrap_or_else(|error| {
+        tracing::warn!(%error, "Windows remote desktop service update did not complete");
+        "failed"
+    })
+}
+
+pub(crate) fn request_unified_access() -> &'static str {
+    if !cfg!(feature = "windows-consent") || !session_active().unwrap_or(false) {
         return "unlock_required";
     }
-    lock_screen::request_setup(true).unwrap_or("failed")
+    lock_screen::request_setup(true).unwrap_or_else(|error| {
+        tracing::warn!(%error, "Windows remote desktop authorization did not complete");
+        "failed"
+    })
+}
+
+// Local administrator entry only. Managed install/update and the screen
+// capture permission request must never request optional lock-screen access.
+pub fn request_local_lock_access() -> Result<()> {
+    ensure!(
+        session_active()?,
+        "Unlock Windows and run this on the controlled computer"
+    );
+    println!("{}", lock_screen::request_setup(false)?);
+    Ok(())
 }
 
 fn desktop_permission_report(request: bool) -> Result<super::permissions::PermissionReport> {
@@ -1725,6 +1722,18 @@ fn session_active() -> Result<bool> {
         return Ok(false);
     }
     input_desktop_is_default()
+}
+
+pub(crate) fn virtual_output_replaced(name: &str) -> bool {
+    // A compositor/driver takeover is not a lock or a UAC transition. Only
+    // hand the viewer to another virtual output on the same ordinary desktop.
+    session_active().unwrap_or(false)
+        && WindowsPlatform.displays().is_ok_and(|outputs| {
+            !outputs.iter().any(|output| output.name == name)
+                && outputs
+                    .iter()
+                    .any(|output| super::viewport::is_virtual(&output.name))
+        })
 }
 
 pub(crate) fn current_user_sid() -> Result<String> {

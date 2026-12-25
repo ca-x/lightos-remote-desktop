@@ -2,6 +2,7 @@ import type { ScreenControlMode, StreamStrategy, TouchPreferences, VideoTranspor
 
 export interface DesktopChoice {
   standby_supported?: boolean;
+  setup?: "required" | "pending" | "declined" | "failed" | "restart_required" | "console_required" | "no_output";
   shared_session?: boolean;
   mode: string;
   label: string;
@@ -42,6 +43,7 @@ export interface ControlState {
   desktopMode: string;
   switchingDesktop: boolean;
   refreshingDesktops: boolean;
+  virtualDisplayNotice?: string;
   choices: DesktopChoice[];
   outputs: DesktopOutput[];
 }

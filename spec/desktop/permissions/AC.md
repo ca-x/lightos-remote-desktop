@@ -33,17 +33,16 @@ Then 卡片恢复“请求设备权限”入口，不增加权限状态行
 When 用户隐藏管理页后重新打开
 Then 隐藏期间停止管理页的授权检查，恢复可见后读取最新权限状态
 
-# 场景 4：只安装一次远程桌面，之后自动恢复 Windows 锁屏访问
+# 场景 4：普通 Windows 桌面不等待锁屏访问授权
 ID: SC-WINDOWS-LOCK-SERVICE-UPDATE
 Profile: draft
 Gate: required
-Given Windows 设备可安装远程桌面，且 Windows 允许启用锁屏访问
-When 用户选择“安装远程桌面”，并在这台 Windows 电脑完成系统要求的首次管理员确认
-Then 用户不需要另行安装锁屏组件，也不必在管理页点击“修复”或单独更新锁屏组件
-Given Windows 当前账户已批准锁屏访问，服务暂时停止或在远程桌面更新后需要恢复
-When 远程桌面自动恢复，或 Windows 重启后进入系统锁屏
-Then 原有授权仍有效，可连接真实锁屏而不再次申请授权
-And Windows 策略禁止时不绕过策略，也不反复弹出确认；只说明锁屏时暂不可连接，不把普通桌面标为不可用
+Given Windows 已解锁且允许连接普通桌面，但尚未批准锁屏访问
+When 用户安装或更新远程桌面后点击进入桌面
+Then 不因锁屏访问要求管理员确认，也不展示等待提示，用户直接看到普通桌面
+Given Windows 当前账户已批准锁屏访问，服务暂时停止或 Windows 重启
+When 远程桌面尝试恢复已批准的锁屏访问
+Then 不重新申请授权；锁屏时不能连接且无法恢复时提示在被控电脑上解锁
 
 # 场景 5：按 Windows 本机策略请求安全选项
 ID: SC-WINDOWS-SECURITY-OPTIONS

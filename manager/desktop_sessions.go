@@ -15,7 +15,10 @@ func (r hostRecord) canLaunch() bool {
 	}
 	agent := r.registration.Agent
 	permissions, _ := agent["permissions"].(map[string]any)
-	if permissions["requesting"] == true || (!r.desktopReady() && permissions["can_start"] == false) {
+	// A PC can report a Windows permissions worker during silent lock-screen
+	// maintenance. It must not become a prerequisite for an available desktop.
+	windowsAvailable := r.registration.Platform == "win32" && permissions["can_start"] == true
+	if (permissions["requesting"] == true && !windowsAvailable) || (!r.desktopReady() && permissions["can_start"] == false) {
 		return false
 	}
 	if r.registration.Platform == "darwin" && (permissions["screen"] != "granted" || permissions["input"] != "granted") {
@@ -89,7 +92,7 @@ func (h *hostRegistry) stopWhenIdle(id string, sessions *desktopSessions, delay 
 		if current.sessions != sessions || sessions.generation != generation {
 			return
 		}
-		if current.packageCommand || current.switchingRuntime() || h.windowsLockPending(id, current) {
+		if current.packageCommand || current.switchingRuntime() {
 			h.stopWhenIdle(id, sessions, 5*time.Second)
 			return
 		}

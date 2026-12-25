@@ -20,9 +20,14 @@ fn main() {
         Ok("windows") => {
             cc::Build::new()
                 .file("native/viewport.cpp")
+                .file("native/windows-vdd.cpp")
                 .cpp(true)
                 .compile("lrd_viewport");
             println!("cargo:rerun-if-changed=native/viewport.cpp");
+            println!("cargo:rerun-if-changed=native/windows-vdd.cpp");
+            println!("cargo:rustc-link-lib=setupapi");
+            println!("cargo:rustc-link-lib=cfgmgr32");
+            println!("cargo:rustc-link-lib=newdev");
             println!("cargo:rerun-if-changed=native/viewport_nv.h");
             println!("cargo:rustc-link-lib=delayimp");
             println!("cargo:rustc-link-lib=powrprof");

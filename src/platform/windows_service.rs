@@ -823,6 +823,9 @@ fn remove_service(dir: &Path, bin_dir: &Path) -> Result<()> {
             .delete()
             .context("delete Windows desktop supervisor")?;
     }
+    if let Err(error) = super::super::windows_vdd::remove_owned() {
+        eprintln!("Virtual display driver kept or removal pending: {error:#}");
+    }
     for name in [
         PENDING_READY_FILE,
         PENDING_READY_TEMP_FILE,
@@ -1130,6 +1133,40 @@ fn console_user_sid(session: u32) -> Result<String> {
     token_sid(token.raw())
 }
 
+pub(in crate::platform) struct DisplayLayoutLock(OwnedHandle);
+impl Drop for DisplayLayoutLock {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::System::Threading::ReleaseMutex(self.0.raw()) };
+    }
+}
+
+pub(in crate::platform) fn display_layout_lock() -> Result<DisplayLayoutLock> {
+    use windows::Win32::{Foundation::WAIT_ABANDONED, System::Threading::CreateMutexExW};
+    // The ordinary and protected capture transports have separate processes,
+    // but restoring one CCD layout must finish before another takes ownership.
+    let descriptor =
+        SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100001;;;IU)")?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0.0,
+        bInheritHandle: BOOL(0),
+    };
+    let lock = OwnedHandle::new(unsafe {
+        CreateMutexExW(
+            Some(&attributes),
+            windows::core::w!("Local\\LightOSRemoteDesktop.DisplayLayout"),
+            0,
+            0x0010_0001,
+        )?
+    });
+    let wait = unsafe { WaitForSingleObject(lock.raw(), 2_000) };
+    ensure!(
+        wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED,
+        "the previous Windows display is still restoring"
+    );
+    Ok(DisplayLayoutLock(lock))
+}
+
 fn create_kill_on_close_job() -> Result<OwnedHandle> {
     let job = OwnedHandle::new(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -1255,6 +1292,27 @@ fn prepare_directory(path: &Path, sddl: &str, sid: &str) -> Result<()> {
         Err(error) => return Err(error).context("inspect Windows service directory"),
     }
     apply_security(path, sddl, true, sid)
+}
+
+pub(in crate::platform) fn windows_vdd_stage() -> Result<PathBuf> {
+    let directory = known_folder(&FOLDERID_ProgramFiles)?
+        .join(format!("LightOS-VDD-{:032x}", rand::random::<u128>()));
+    validate_root_chain(&directory)?;
+    // Provisioning can run as the protected SYSTEM host. Driver payloads in
+    // staging are only for Windows SetupAPI; no console-user ACE is needed.
+    let descriptor = SecurityDescriptor::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0.0,
+        bInheritHandle: BOOL(0),
+    };
+    let path = wide(directory.as_os_str());
+    unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&attributes))? };
+    if let Err(error) = open_managed_path_policy(&directory, true, None, false) {
+        let _ = fs::remove_dir(&directory);
+        return Err(error).context("verify private Windows driver staging");
+    }
+    Ok(directory)
 }
 
 fn secure_path(path: &Path, sid: &str, directory: bool) -> Result<()> {

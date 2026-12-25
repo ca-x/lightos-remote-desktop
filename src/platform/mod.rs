@@ -27,6 +27,9 @@ mod viewport;
 pub use viewport::display_owner;
 #[cfg(target_os = "windows")]
 pub mod windows;
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod windows_vdd;
 
 pub mod permissions;
 
@@ -50,6 +53,7 @@ pub struct PrimaryDisplays {
     pub physical: bool,
     pub virtual_supported: bool,
     pub unavailable_reason: &'static str,
+    pub virtual_setup: Option<&'static str>,
 }
 
 pub trait HostPlatform: Send + Sync {

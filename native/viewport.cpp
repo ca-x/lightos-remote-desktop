@@ -269,6 +269,21 @@ bool sourceName(const Path &path, DISPLAYCONFIG_SOURCE_DEVICE_NAME &source) {
   return DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS;
 }
 
+bool targetName(const Path &path, DISPLAYCONFIG_TARGET_DEVICE_NAME &target) {
+  target.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+  target.header.size = sizeof(target);
+  target.header.adapterId = path.targetInfo.adapterId;
+  target.header.id = path.targetInfo.id;
+  return DisplayConfigGetDeviceInfo(&target.header) == ERROR_SUCCESS;
+}
+
+bool unpluggedPlaceholder(const Path &path) {
+  DISPLAYCONFIG_TARGET_DEVICE_NAME target = {};
+  // Microsoft defines this bit as a forced target with no detectable monitor
+  // attached. Its adapter can be an ordinary GPU and still have an active path.
+  return targetName(path, target) && target.flags.friendlyNameForced;
+}
+
 std::vector<DISPLAY_DEVICEW> virtualDevices() {
   std::vector<DISPLAY_DEVICEW> result;
   DISPLAY_DEVICEW d = {};
@@ -284,14 +299,46 @@ std::vector<DISPLAY_DEVICEW> virtualDevices() {
   return result;
 }
 
+extern "C" int lrd_vdd_adapter_kind(const wchar_t *interfacePath);
+
+bool adapterName(const Path &path, DISPLAYCONFIG_ADAPTER_NAME &adapter) {
+  adapter.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
+  adapter.header.size = sizeof(adapter);
+  adapter.header.adapterId = path.targetInfo.adapterId;
+  return DisplayConfigGetDeviceInfo(&adapter.header) == ERROR_SUCCESS;
+}
+
+int adapterKind(const Path &path) {
+  DISPLAYCONFIG_ADAPTER_NAME adapter = {};
+  return adapterName(path, adapter) ? lrd_vdd_adapter_kind(adapter.adapterDevicePath) : 0;
+}
+
+bool knownExternalVirtual(const Path &path) { return adapterKind(path) == 2; }
+
+bool nonPhysicalOutput(const Path &path) {
+  return unpluggedPlaceholder(path) ||
+         path.targetInfo.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL ||
+         knownExternalVirtual(path);
+}
+
+bool onHardwareAdapter(const Path &path) {
+  DISPLAYCONFIG_ADAPTER_NAME adapter = {};
+  // An indirect driver can report HDMI and its own EDID. Only remove our
+  // driver once an active monitor on an actual hardware adapter is confirmed.
+  return adapterName(path, adapter) && !_wcsnicmp(adapter.adapterDevicePath, L"\\\\?\\PCI#", 8);
+}
+
 bool isVirtual(const Path &path, const std::vector<DISPLAY_DEVICEW> &devices) {
   DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
-  if (devices.empty() || !sourceName(path, name))
-    return false;
-  for (const auto &d : devices)
-    if (!_wcsicmp(d.DeviceName, name.viewGdiDeviceName))
-      return true;
-  return false;
+  if (!devices.empty() && sourceName(path, name)) {
+    for (const auto &d : devices)
+      if (!_wcsicmp(d.DeviceName, name.viewGdiDeviceName))
+        return true;
+  }
+  // A valid but inactive CCD path need not have a GDI source name yet.
+  // Identify its PnP adapter by exact hardware ID rather than guessing from
+  // output technology, which could match an RDP or other indirect display.
+  return adapterKind(path) == 1;
 }
 
 bool apply(Layout &layout) {
@@ -489,6 +536,15 @@ extern "C" bool lrd_virtual_output(const char *name) {
   for (const auto &d : virtualDevices())
     if (!_wcsicmp(d.DeviceName, device))
       return true;
+  Layout active;
+  if (readLayout(QDC_ONLY_ACTIVE_PATHS, active)) {
+    for (const auto &path : active.paths) {
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+      if (sourceName(path, source) && !_wcsicmp(source.viewGdiDeviceName, device) &&
+          (isVirtual(path, {}) || knownExternalVirtual(path)))
+        return true;
+    }
+  }
   return false;
 }
 
@@ -497,6 +553,8 @@ extern "C" int lrd_virtual_status() {
   if (!readLayout(QDC_ALL_PATHS, layout))
     return -1;
   const auto devices = virtualDevices();
+  const auto activeCount = std::count_if(layout.paths.begin(), layout.paths.end(),
+      [](const auto &path) { return (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0; });
   int flags = 0;
   for (const auto &path : layout.paths) {
     const bool active = (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0;
@@ -504,10 +562,98 @@ extern "C" int lrd_virtual_status() {
       continue;
     if (isVirtual(path, devices))
       flags |= 1;
+    else if (active && activeCount == 1 && knownExternalVirtual(path))
+      flags |= 1;
+    else if (nonPhysicalOutput(path))
+      flags |= active ? 8 : 0;
     else
       flags |= active ? 2 : 4;
   }
   return flags;
+}
+
+extern "C" void lrd_vdd_display_counts(unsigned *counts) {
+  Layout layout;
+  if (!readLayout(QDC_ALL_PATHS, layout)) return;
+  const auto devices = virtualDevices();
+  counts[0] = static_cast<unsigned>(layout.paths.size());
+  counts[1] = static_cast<unsigned>(devices.size());
+  for (const auto &path : layout.paths) {
+    if (!isVirtual(path, devices)) continue;
+    ++counts[2];
+    if (path.targetInfo.targetAvailable || (path.flags & DISPLAYCONFIG_PATH_ACTIVE)) ++counts[3];
+  }
+}
+
+extern "C" void *lrd_vdd_save_layout() {
+  auto layout = new Layout;
+  if (!readLayout(QDC_ONLY_ACTIVE_PATHS, *layout) || layout->paths.empty()) {
+    delete layout;
+    return nullptr;
+  }
+  const auto devices = virtualDevices();
+  if (std::any_of(layout->paths.begin(), layout->paths.end(),
+                  [&](const auto &path) { return isVirtual(path, devices); }) ||
+      std::all_of(layout->paths.begin(), layout->paths.end(), nonPhysicalOutput)) {
+    delete layout;
+    return nullptr;
+  }
+  return layout;
+}
+
+extern "C" bool lrd_vdd_restore_layout(void *snapshot) {
+  if (!snapshot) return true;
+  auto savedLayout = static_cast<Layout *>(snapshot);
+  Layout now;
+  bool restored = true;
+  if (readLayout(QDC_ONLY_ACTIVE_PATHS, now)) {
+    const auto devices = virtualDevices();
+    auto first = std::remove_if(now.paths.begin(), now.paths.end(),
+                 [&](const auto &path) { return isVirtual(path, devices); });
+    if (first != now.paths.end()) {
+      now.paths.erase(first, now.paths.end());
+      // Only undo a virtual output added by PnP. Do not undo a user hotplug
+      // or apply a saved layout if any original physical target disappeared.
+      if (now.paths.size() == savedLayout->paths.size() &&
+          std::all_of(now.paths.begin(), now.paths.end(), [&](const auto &path) {
+            return !nonPhysicalOutput(path) &&
+                   std::any_of(savedLayout->paths.begin(), savedLayout->paths.end(),
+                               [&](const auto &old) { return sameTarget(path, old); });
+          }))
+        restored = apply(*savedLayout);
+    }
+  }
+  delete savedLayout;
+  return restored;
+}
+
+extern "C" bool lrd_vdd_can_remove() {
+  Layout now;
+  if (!readLayout(QDC_ONLY_ACTIVE_PATHS, now)) return false;
+  const auto devices = virtualDevices();
+  bool physical = false;
+  for (const auto &path : now.paths) {
+    if (isVirtual(path, devices)) return false;
+    DISPLAYCONFIG_TARGET_DEVICE_NAME target = {};
+    if (!path.targetInfo.targetAvailable || !targetName(path, target) ||
+        target.flags.friendlyNameForced || !onHardwareAdapter(path)) continue;
+    switch (path.targetInfo.outputTechnology) {
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EXTERNAL:
+    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED:
+      physical = true;
+      break;
+    default:
+      break;
+    }
+  }
+  return physical;
 }
 
 extern "C" int lrd_virtual_stop() {
@@ -536,6 +682,14 @@ extern "C" int lrd_virtual_start(char *target, size_t capacity,
                                  unsigned maxHz, bool standby) {
   if (changed || !readLayout(QDC_ONLY_ACTIVE_PATHS, saved))
     return -1;
+  // Borrow an already active external virtual screen only when it is the
+  // whole console. Never attach, enable, or remove another app's driver.
+  if (saved.paths.size() == 1 && knownExternalVirtual(saved.paths[0])) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
+    return sourceName(saved.paths[0], source) &&
+           WideCharToMultiByte(CP_UTF8, 0, source.viewGdiDeviceName, -1, target,
+                               static_cast<int>(capacity), nullptr, nullptr) ? 0 : -2;
+  }
   Layout candidates;
   if (!readLayout(QDC_ALL_PATHS, candidates))
     return -1;
@@ -566,30 +720,27 @@ extern "C" int lrd_virtual_start(char *target, size_t capacity,
       DISPLAYCONFIG_SOURCE_DEVICE_NAME source = {};
       if (readLayout(QDC_ONLY_ACTIVE_PATHS, current) &&
           current.paths.size() == 1 && sameTarget(current.paths[0], attached) &&
-          sourceName(current.paths[0], source)) {
-        for (const auto &d : virtualDevices()) {
-          if (!_wcsicmp(source.viewGdiDeviceName, d.DeviceName) &&
-              (d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) &&
-              WideCharToMultiByte(CP_UTF8, 0, d.DeviceName, -1, target,
-                                  static_cast<int>(capacity), nullptr, nullptr)) {
-            // Use a tested mode before starting WGC. Old clients and a
-            // refused hint retain the existing safe MttVDD startup.
-            DEVMODEW initial;
-            char selected[128] = {};
-            if (readMode(d.DeviceName, initial)) {
-              if (width && height &&
-                  (initial.dmPelsWidth != width || initial.dmPelsHeight != height ||
-                   initial.dmDisplayFrequency < maxHz) &&
-                  !lrd_viewport_apply(target, width, height, 1, selected,
-                                      sizeof(selected), maxHz))
-                return 0;
-              if (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)
-                lrd_viewport_apply(target, 1600, 900, 1, selected,
-                                   sizeof(selected), maxHz);
-            }
+          sourceName(current.paths[0], source) &&
+          isVirtual(current.paths[0], virtualDevices()) &&
+          WideCharToMultiByte(CP_UTF8, 0, source.viewGdiDeviceName, -1, target,
+                              static_cast<int>(capacity), nullptr, nullptr)) {
+        // CCD confirms this is the only active path and belongs to MttVDD.
+        // Use a tested mode before starting WGC. Old clients and a refused
+        // hint retain the existing safe MttVDD startup.
+        DEVMODEW initial;
+        char selected[128] = {};
+        if (readMode(source.viewGdiDeviceName, initial)) {
+          if (width && height &&
+              (initial.dmPelsWidth != width || initial.dmPelsHeight != height ||
+               initial.dmDisplayFrequency < maxHz) &&
+              !lrd_viewport_apply(target, width, height, 1, selected,
+                                  sizeof(selected), maxHz))
             return 0;
-          }
+          if (initial.dmPelsWidth < 1024 || initial.dmPelsHeight < 720)
+            lrd_viewport_apply(target, 1600, 900, 1, selected,
+                               sizeof(selected), maxHz);
         }
+        return 0;
       }
       Sleep(50);
     }

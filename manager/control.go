@@ -52,6 +52,26 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		h.powerControl(w, r, id, record, strings.TrimPrefix(action, "power-"))
 		return
 	}
+	if kind := h.windowsAccessAction(id, record); action == "permissions" && kind != "" {
+		h.cancelPowerRead(id)
+		if job := h.windowsLockJobs[id].snapshot(record, time.Now()); job != nil && job.Phase != "done" {
+			h.mu.Unlock()
+			if job.Kind != kind {
+				writeFailure(w, http.StatusConflict, "desktop_control_busy")
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
+			return
+		}
+		if h.powerJobs[id] != nil || !h.startWindowsLockJob(id, record, kind, time.Now()) {
+			h.mu.Unlock()
+			writeFailure(w, http.StatusConflict, "desktop_control_busy")
+			return
+		}
+		h.mu.Unlock()
+		writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
+		return
+	}
 	if job := h.powerJobs[id]; job != nil && (action == "update" || action == "update-confirmed" || action == "permissions" || action == "uninstall" && job.action != "read") {
 		h.mu.Unlock()
 		writeFailure(w, 409, "power_busy")
@@ -150,8 +170,8 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, _ := reply["state"].(map[string]any)
-	if action == "permissions" && needsWindowsLockAuthorization(state) {
-		h.deliverWindowsLockRequest(ctx, id, record, promptUntil, reply)
+	if action == "permissions" && needsWindowsCaptureAuthorization(state) {
+		h.deliverWindowsCaptureRequest(ctx, id, record, promptUntil, reply)
 		state, _ = reply["state"].(map[string]any)
 	}
 	if state != nil {
@@ -177,17 +197,10 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, reply)
 }
 
-func needsWindowsLockAuthorization(state map[string]any) bool {
+func needsWindowsCaptureAuthorization(state map[string]any) bool {
 	permissions, _ := state["permissions"].(map[string]any)
-	return state["target"] == "win32-x64" && permissions["can_start"] == true &&
-		needsWindowsLockSetup(permissions)
-}
-
-func needsWindowsLockSetup(permissions map[string]any) bool {
-	if permissions["lock_screen_authorized"] == true {
-		return permissions["lock_screen_update_available"] == true || permissions["lock_screen_status"] == "stopped"
-	}
-	return permissions["lock_screen_authorized"] == false && permissions["lock_screen_setup_required"] != false
+	return state["target"] == "win32-x64" && permissions["request_mode"] == "system" &&
+		permissions["screen"] != "granted"
 }
 
 // Only the authenticated power worker consumes a live one-use prompt.
@@ -215,7 +228,7 @@ func (h *hostRegistry) windowsPromptPending(id string, record hostRecord, until 
 
 // A controller acknowledges the wake even when a read-only probe occupies
 // its worker. With the managed runtime, the claim confirms actual delivery.
-func (h *hostRegistry) deliverWindowsLockRequest(parent context.Context, id string, record hostRecord, until time.Time, reply map[string]any) {
+func (h *hostRegistry) deliverWindowsCaptureRequest(parent context.Context, id string, record hostRecord, until time.Time, reply map[string]any) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -224,7 +237,7 @@ func (h *hostRegistry) deliverWindowsLockRequest(parent context.Context, id stri
 	for h.windowsPromptPending(id, record, until, reply, ctx.Err() != nil) {
 		state, _ := reply["state"].(map[string]any)
 		p, _ := state["permissions"].(map[string]any)
-		if !needsWindowsLockAuthorization(state) ||
+		if !needsWindowsCaptureAuthorization(state) ||
 			(powerVerifier(record) == "" && p["requesting"] == true) {
 			return
 		}

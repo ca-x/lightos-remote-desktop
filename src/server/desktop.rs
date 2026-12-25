@@ -75,6 +75,33 @@ pub(super) async fn wait_for_output_removal(state: &AppState) -> Vec<DisplayOutp
     }
 }
 
+pub(super) async fn wait_for_virtual_replacement(_state: &AppState) {
+    #[cfg(windows)]
+    if _state.desktop == DesktopMode::Virtual
+        && let Some(name) = &_state.output
+    {
+        let mut missing = false;
+        loop {
+            tokio::time::sleep(Duration::from_millis(if missing { 300 } else { 1200 })).await;
+            if _state.backend.lock_screen_epoch().is_some() {
+                missing = false;
+                continue;
+            }
+            let name = name.clone();
+            let replaced = tokio::task::spawn_blocking(move || {
+                crate::platform::windows::virtual_output_replaced(&name)
+            })
+            .await
+            .unwrap_or(false);
+            if missing && replaced {
+                return;
+            }
+            missing = replaced;
+        }
+    }
+    std::future::pending().await
+}
+
 pub(super) fn frame_privacy_current(backend: &dyn DesktopBackend, epoch: u64) -> bool {
     !backend.paused() && !backend.is_stopped() && backend.privacy_epoch() == epoch
 }

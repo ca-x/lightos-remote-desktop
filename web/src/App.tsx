@@ -386,7 +386,7 @@ function Workspace({opening}: AppProps) {
   const canReturn = !ownership && controls.desktopMode === "virtual"
     && controls.choices.some(choice => choice.mode === "physical" && choice.available);
   const canUseVirtual = !ownership && controls.desktopMode !== "virtual"
-    && controls.choices.some((choice) => choice.mode === "virtual" && choice.available);
+    && controls.choices.some((choice) => choice.mode === "virtual" && (choice.available || choice.setup));
   const entry = new URL(window.location.href);
   const managerEntry = /^\/desktop\/[a-f0-9]{32}\//.test(entry.pathname);
   const viaLightOS = managerEntry && entry.searchParams.get("from") === "lightos";
@@ -418,9 +418,11 @@ function Workspace({opening}: AppProps) {
       }
     }}
     onKeyDownCapture={(event) => { event.currentTarget.dataset.input = "keyboard"; document.documentElement.dataset.input = "keyboard"; }}>
-    {!leaving && controls.ready && controls.windowsInputRestricted
-      ? <span className="security-notice" role="status">{t("windowsElevatedInputHint")}</span>
-      : !leaving && securityNotice && <span className="security-notice" role="status">{securityNotice.text}</span>}
+    {!leaving && (controls.virtualDisplayNotice
+      ? <span className="security-notice" role="status">{controls.virtualDisplayNotice}</span>
+      : controls.ready && controls.windowsInputRestricted
+        ? <span className="security-notice" role="status">{t("windowsElevatedInputHint")}</span>
+        : securityNotice && <span className="security-notice" role="status">{securityNotice.text}</span>)}
     <div id="upload-stack" className="upload-stack" />
     <div id="upload-drop" className="upload-drop" hidden>{t("dropUpload")}</div>
     <input type="file" id="upload-files" multiple hidden /><input type="file" id="upload-directory" multiple hidden />
@@ -516,9 +518,9 @@ function Workspace({opening}: AppProps) {
               </Menubar.RadioGroup>
               {controls.choices.length > 0 && <><Menubar.Separator className="session-menu-separator" /><Submenu label={t("source")} disabled={controls.switchingDesktop}>
                 <Menubar.RadioGroup value={controls.desktopMode} onValueChange={(value) => choose("desktop-source", value)}>
-                  {controls.choices.map((choice) => <Menubar.RadioItem className="session-menu-item" key={choice.mode} value={choice.mode} disabled={!choice.available} title={translateClient(choice.reason ?? "")}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{translateClient(choice.label)}</Menubar.RadioItem>)}
+                  {controls.choices.map((choice) => <Menubar.RadioItem className="session-menu-item" key={choice.mode} value={choice.mode} disabled={!choice.available && !choice.setup} title={translateClient(choice.reason ?? "")}><span className="menu-indicator"><Menubar.ItemIndicator><Check size={15} aria-hidden="true" /></Menubar.ItemIndicator></span>{translateClient(choice.label)}</Menubar.RadioItem>)}
                 </Menubar.RadioGroup>
-                {sharedPrimary && <Menubar.Label className="session-menu-label primary-display-hint">{sharedPrimary.available
+                {sharedPrimary && (sharedPrimary.available || sharedPrimary.setup || sharedPrimary.reason) && <Menubar.Label className="session-menu-label primary-display-hint">{sharedPrimary.available || sharedPrimary.setup
                   ? t("sharedDesktopHint") : translateClient(sharedPrimary.reason ?? "")}</Menubar.Label>}
               </Submenu></>}
               {controls.desktopMode === "physical" && controls.outputs.length > 0 && <Submenu label={t("monitor")} disabled={controls.switchingDesktop}>
