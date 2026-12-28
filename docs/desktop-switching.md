@@ -25,6 +25,15 @@ launcher, which publishes validated coordinates instead of another HTTP listener
 Only locally owned processes/displays are admitted; browser requests cannot
 supply process IDs, sockets, authority files or session commands.
 
+At the start of a virtual X11 session, the launcher reads `/etc/xprofile` and
+then `~/.xprofile` as the desktop user. Each file runs in a separate `/bin/sh`
+with a four-second timeout. Use `export` for settings such as `GTK_IM_MODULE`,
+`QT_IM_MODULE` and `XMODIFIERS`. Changed values reach the desktop and its private
+D-Bus and systemd activation environments. LightOS retains its display, authority,
+runtime and audio settings. Failed profiles are logged in `session.log` and
+skipped. Start a new X11 session to pick up edits. Reconnecting to an existing
+session, starting Wayland and sharing a physical desktop skip this step.
+
 A validation artifact includes `session-support` beside the runtime. Its presence
 allows older PC controllers, which already identify the physical desktop, to
 start a selection service without new controller flags. Explicit

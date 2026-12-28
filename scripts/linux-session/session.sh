@@ -384,7 +384,57 @@ fi
 wireplumber=$child
 
 # Desktop and application processes retain the instance's loader, libraries and PATH.
-start session.log env PATH="$desktop_path" /bin/sh -c "$command"
+set -- /bin/sh -c "$command"
+if [ "$XDG_SESSION_TYPE" = x11 ] && { [ -f /etc/xprofile ] || [ -f "$HOME/.xprofile" ]; }; then
+  # We bypass the display manager's Xsession. Load profiles in the desktop
+  # child only, keeping the supervisor and the media server independent.
+  set -- /usr/bin/python3 -I -c "$(cat <<'PY_XPROFILE'
+import os, re, shutil, subprocess, sys, tempfile
+
+protected = set("""
+    HOME USER LOGNAME SHELL PWD OLDPWD SHLVL _ DISPLAY WAYLAND_DISPLAY XAUTHORITY
+    WAYLAND_SOCKET SESSION_MANAGER DESKTOP_SESSION XDG_RUNTIME_DIR XDG_SEAT XDG_VTNR
+    XDG_CURRENT_DESKTOP XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME
+""".split())
+prefixes = ('LIGHTOS_', 'DBUS_', 'SYSTEMD_', 'PULSE_', 'PIPEWIRE_', 'LD_', 'XDG_SESSION_')
+desktop = os.environ.copy()
+for path in ('/etc/xprofile', os.path.join(desktop['HOME'], '.xprofile')):
+    if not os.path.isfile(path) or not os.access(path, os.R_OK):
+        continue
+    # A profile can exit, hang, print text or start background applications.
+    # Only consume a completed NUL-delimited export, never evaluate its text.
+    try:
+        with tempfile.TemporaryFile(dir=desktop['XDG_RUNTIME_DIR']) as output:
+            subprocess.run(['/usr/bin/timeout', '-k', '1', '4', '/bin/sh', '-c',
+                            '. "$1" >&2 && exec /usr/bin/env -0', 'xprofile', path],
+                           cwd=desktop['HOME'], env=desktop, stdin=subprocess.DEVNULL,
+                           stdout=output, check=True)
+            output.seek(0)
+            data = output.read()
+        if not data.endswith(b'\0'):
+            raise ValueError()
+        exported = dict(item.split('=', 1) for item in os.fsdecode(data[:-1]).split('\0'))
+        if not shutil.which('env', path=exported.get('PATH', '')):
+            exported['PATH'] = desktop['PATH']
+        desktop = os.environ.copy()
+        desktop.update({key: value for key, value in exported.items()
+                        if re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', key)
+                        and key not in protected and not key.startswith(prefixes)})
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        print(f'Skipping failed X11 profile: {path}', file=sys.stderr)
+
+changed = [key for key in desktop if desktop[key] != os.environ.get(key)]
+if changed:
+    try:
+        subprocess.run(['/usr/bin/dbus-update-activation-environment', '--systemd', *changed],
+                       env=desktop, timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print('Could not publish X11 profile to private activation services', file=sys.stderr)
+os.execve(sys.argv[1], sys.argv[1:], desktop)
+PY_XPROFILE
+)" "$@"
+fi
+start session.log env PATH="$desktop_path" "$@"
 desktop=$child
 if [ "$XDG_SESSION_TYPE" = wayland ]; then
   command -v gdbus >/dev/null 2>&1 || { echo 'The private desktop readiness helper gdbus is missing; reinstall the remote desktop runtime.' >&2; exit 1; }
