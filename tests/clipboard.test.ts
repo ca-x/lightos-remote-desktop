@@ -79,9 +79,11 @@ function localAuthority(writeError=false) {
   const h=harness();let local="Search stale local clipboard";
   vi.stubGlobal("Blob",NativeBlob);
   vi.stubGlobal("ClipboardItem",class {constructor(public data:Record<string,Blob|Promise<Blob>>) {}});
+  let opened: {onopen?:()=>void} = {};
   vi.stubGlobal("WebSocket",class {
+    onopen?:()=>void;
     static OPEN=1;readyState=1;bufferedAmount=0;close=vi.fn();
-    constructor(public url:URL){}
+    constructor(public url:URL){opened=this;}
     send=vi.fn();
   });
   const write=vi.fn(async(items:{data:Record<string,Blob|Promise<Blob>>}[])=>{
@@ -91,6 +93,8 @@ function localAuthority(writeError=false) {
   });
   vi.stubGlobal("navigator",{clipboard:{write,writeText:async(text:string)=>{if(writeError)throw new Error("NotAllowedError");local=text;},readText:async()=>local}});
   h.clipboard.connect('a'.repeat(32),true);
+  opened.onopen?.();
+  h.clipboard.setSharing(true);
   return {...h,write,getLocal:()=>local,setLocal:(text:string)=>{local=text;}};
 }
 

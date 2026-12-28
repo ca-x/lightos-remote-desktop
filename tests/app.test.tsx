@@ -27,7 +27,7 @@ beforeEach(async () => {
       mode: "fit", fullscreen: false, strategy: "auto", transport: "auto", width: 1280, height: 720,
       keyboardCaptured: false, remoteInput: value, version: "", output: "",
     }));
-    return { destroy, disconnect: vi.fn(), refreshLanguage, prepareTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput, setMacCursor() {}, setScreenControl() {}, toggleLandscape, switchLightBookPanel() {}, showSystemKeyboard, layoutMobile() {} };
+    return { destroy, disconnect: vi.fn(), refreshLanguage, prepareTools, refreshDesktops: async () => {}, setLightBook: vi.fn(), setRemoteInput, setClipboardSync() {}, setMacCursor() {}, setScreenControl() {}, toggleLandscape, switchLightBookPanel() {}, showSystemKeyboard, layoutMobile() {} };
   });
 });
 

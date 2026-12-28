@@ -39,7 +39,7 @@ function Action({ id, label, onClick, disabled, trailing, opens }: {
   </button>;
 }
 
-function Toggle({ label, checked, disabled, onClick }: { label: string; checked: boolean; disabled?: boolean; onClick: () => void }) {
+export function Toggle({ label, checked, disabled, onClick }: { label: string; checked: boolean; disabled?: boolean; onClick: () => void }) {
   return <button type="button" className="desktop-drawer-row desktop-drawer-action" role="switch" aria-checked={checked} disabled={disabled} onClick={onClick}>
     <span className="desktop-drawer-label">{label}</span><span className="desktop-drawer-switch" aria-hidden="true" />
   </button>;

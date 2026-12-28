@@ -73,6 +73,7 @@ export interface ClientOptions {
   onSessionView?: (view: SessionView) => void;
   translate?: (text: string) => string;
   onControls?: (state: ControlState) => void;
+  onClipboardState?: (state: import("./clipboard-relay").ClipboardState) => void;
   onSecurityNotice?: (text: string) => void;
   onOwnership?: (state: "busy" | "replaced" | "unavailable" | null) => void;
   onToolsOpen?: (open: boolean, focus: boolean) => void;

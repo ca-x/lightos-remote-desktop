@@ -150,6 +150,8 @@ func main() {
 	mux.HandleFunc("/api/targets", s.targets)
 	mux.HandleFunc("/api/target-order", s.hosts.targetOrder)
 	mux.HandleFunc("/api/control-preferences", preferences)
+	relay := &clipboardRelay{}
+	mux.HandleFunc("GET /api/clipboard-sync", relay.serve)
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)
 	mux.HandleFunc("POST /api/wake-on-entry", s.hosts.wakeOnEntry)

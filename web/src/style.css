@@ -246,6 +246,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 .session-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; background: #000; }
 .session-loading canvas { width: 84px; height: 84px; }
+#clipboard-section .clipboard-notice { margin: 0; padding: 6px 12px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 #settings-section :is(p, #restore-display) { margin: 0 0 12px; }
 #settings-section #restore-display { width: 100%; }
 

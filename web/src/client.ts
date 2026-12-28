@@ -379,7 +379,7 @@ export function createClient(options: ClientOptions = {}) {
       return 0;
     }
   });
-  const clipboard = createClipboard({ send, ready: () => ready && !desktopPaused && !adjustingDisplay() && lockScreenEpoch === null && !destroyed, session: () => generation,
+  const clipboard = createClipboard({ send, onState: options.onClipboardState, ready: () => ready && !desktopPaused && !adjustingDisplay() && lockScreenEpoch === null && !destroyed, session: () => generation,
     images: () => imageClipboard, rich:()=>richClipboard, binary:()=>binaryClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
 
   function desktopLabel() {
@@ -3065,6 +3065,7 @@ export function createClient(options: ClientOptions = {}) {
       savePreference(macCursorKey, mode);
       applyMacCursor(mode);
     },
+    setClipboardSync(enabled: boolean) { clipboard.setSharing(enabled); },
     setRemoteInput(enabled: boolean) {
       if ((mobilePlatform && !mobileLandscape) || enabled === remoteInput) return;
       release();

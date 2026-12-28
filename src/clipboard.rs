@@ -129,6 +129,7 @@ pub(crate) async fn connection(
         let mut audio = None;
         let mut observed: Option<crate::backend::ClipboardRevision> = None;
         let mut mirror: Option<(u64, crate::backend::ClipboardRevision)> = None;
+        let mut watch = false;
         let mut passive_id = 4_000_000_000_000_000_u64;
         let mut poll = tokio::time::interval(Duration::from_millis(125));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -151,6 +152,12 @@ pub(crate) async fn connection(
                     let epoch = state.backend.privacy_epoch();
                     let command: serde_json::Value = serde_json::from_str(&text)?;
                     let kind=command["type"].as_str().unwrap_or_default();
+                    if kind=="clipboard_watch" {
+                        watch=command["enabled"]==true && state.backend.supports_clipboard_sync();
+                        observed=None;
+                        if !watch && mirror.take().is_some() {upload=None;}
+                        continue;
+                    }
                     let id=command["id"].as_u64().unwrap_or(0);
                     let order=command["order"].as_u64().unwrap_or(id);
                     let mutating=matches!(kind,"clipboard_set"|"clipboard_paste_text"|"clipboard_image_paste"|"clipboard_image_set");
@@ -223,7 +230,7 @@ pub(crate) async fn connection(
                     }
                     continue;
                 }
-                _ = poll.tick(), if state.backend.supports_clipboard_sync() => {
+                _ = poll.tick(), if watch => {
                     // An ordered text paste runs on the input connection. Wait
                     // until its selection revision is recorded before observing
                     // it, so our own write cannot start a spurious remote copy

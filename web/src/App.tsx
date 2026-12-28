@@ -1,4 +1,4 @@
-import { DesktopToolbar, type DesktopToolTab } from "./DesktopToolbar";
+import { DesktopToolbar, Toggle, type DesktopToolTab } from "./DesktopToolbar";
 import { flushSync } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle } from "@headlessui/react";
@@ -15,6 +15,7 @@ import { defaultWindowMode, isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { Scrollbars, ScrollTextarea } from "./ScrollArea";
+import type { ClipboardState } from "./clipboard-relay";
 import type { ClientOptions, ControlState, SessionView } from "./types";
 import i18n, { translateClient } from "./i18n";
 import { videoTransports, streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, savePreference, screenControlKey, screenControlModes, type LanguagePreference, type ScreenControlMode } from "./preferences";
@@ -74,6 +75,8 @@ function Workspace({opening}: AppProps) {
   const close = (focusable?: HTMLElement) => { setOpen(false); setEditingShortcuts(false); focusable?.focus({ preventScroll: true }); };
   const { t } = useTranslation();
   const [controls, setControls] = useState(initialControls);
+  const [clipboardState, setClipboardState] = useState<ClipboardState>({enabled:false, available:false});
+  const toggleClipboard = () => lifecycle.current?.setClipboardSync(!clipboardState.enabled);
   const [leaving, setLeaving] = useState(false);
   const [showProtectedNotice, setShowProtectedNotice] = useState(false);
   const [ownership, setOwnership] = useState<"busy" | "replaced" | "unavailable" | null>(null);
@@ -191,6 +194,7 @@ function Workspace({opening}: AppProps) {
           setEditingShortcuts(false);
         },
         onControls: setControls,
+        onClipboardState: setClipboardState,
         onSecurityNotice: text => setSecurityNotice(text ? { text } : undefined),
         onOwnership(state) {
           setOwnership(state);
@@ -496,6 +500,10 @@ function Workspace({opening}: AppProps) {
     {clipboardFields.render(
       <div hidden={!drawerMode && utility !== "clipboard"}>
         <SettingsGroup mobile={!drawerMode} id="clipboard-section" title={drawerMode ? t("clipboard") : undefined}>
+          {drawerMode
+            ? <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={!clipboardState.available} onClick={toggleClipboard} />
+            : <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={!clipboardState.available} onChange={toggleClipboard} />}
+          {clipboardState.permissionNeeded && <p role="status" className="clipboard-notice">{t("clipboardPermission")} <button type="button" onClick={() => lifecycle.current?.setClipboardSync(true)}>{t("clipboardAllow")}</button></p>}
           <div className="text-controls"><label htmlFor="text" className={drawerMode ? "desktop-drawer-visually-hidden" : undefined}>{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" placeholder={drawerMode ? t("clipboardPlaceholder") : undefined} />
             <div className="clipboard-actions"><button id="send-text" type="button" disabled={!controls.ready}>{t("sendText")}</button><button id="clipboard-get" type="button" disabled={!controls.ready}>{t("getClipboard")}</button><button id="clipboard-set" type="button" disabled={!controls.ready}>{t("setClipboard")}</button><button id="paste-local" type="button" disabled={!controls.ready}>{t("pasteLocal")}</button></div>
           </div>
