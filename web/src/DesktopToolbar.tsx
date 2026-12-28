@@ -128,8 +128,7 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
                 </div>
               </section>}
               <DrawerGroup title={t("picture")}>
-                <Toggle label={t("adaptPicture")} checked={view.mode === "fit"}
-                  onClick={() => invoke(view.mode === "fit" ? "mode-actual" : "mode-fit")} />
+                <Toggle label={t("adaptPicture")} checked={view.mode === "fit"} onClick={() => invoke("mode-fit")} />
                 <Action label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} onClick={() => invoke("fullscreen")}
                   trailing={view.fullscreen ? <Shrink size={16} aria-hidden="true" /> : <Expand size={16} aria-hidden="true" />} />
                 <Toggle label={t("remoteAudio")} checked={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable} onClick={() => invoke("audio")} />

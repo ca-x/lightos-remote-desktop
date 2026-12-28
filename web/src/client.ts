@@ -2540,18 +2540,17 @@ export function createClient(options: ClientOptions = {}) {
     setText("display-mode", mode === "actual" && !containCanvas() ? "原始大小 · 按设定分辨率 1:1 显示" : mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : mode !== "fit" ? translate("当前桌面") + " · " + sourceWidth + " × " + sourceHeight : "适应窗口");
     for (const attribute of ["aria-label", "title", "data-tip"]) element("fullscreen").setAttribute(attribute, translate(mode === "fullscreen" ? "退出全屏" : "全屏"));
   }
-  function selectWindowMode(mode: "fit" | "actual") {
-    // On PC either option can be unchecked. With both off, contain the
-    // entire desktop locally without requesting a new host resolution.
-    const selected = followsWindow() ? "fit" : windowMode;
-    if (!isMobilePlatform() && selected === mode) {
-      void displayMode("original", mode === "fit");
-    } else {
-      void displayMode(mode, mode === "actual");
-    }
+  function restoreOriginalDisplay() {
+    void displayMode(mobile?.isTouch() ? "actual" : "original", true);
   }
-  listen(element("mode-fit"), "click", () => selectWindowMode("fit"));
-  listen(element("mode-actual"), "click", () => selectWindowMode("actual"));
+  listen(element("mode-fit"), "click", () => {
+    if (followsWindow()) restoreOriginalDisplay();
+    else void displayMode("fit");
+  });
+  listen(element("mode-actual"), "click", () => {
+    if (!isMobilePlatform() && !followsWindow() && windowMode === "actual") void displayMode("original");
+    else void displayMode("actual", true);
+  });
   function finishViewport() {
     cancelTimer(viewportTimeout);
     viewportTimeout = null;
@@ -2615,7 +2614,7 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     publishSessionView();
   }
-  listen(element("restore-display"), "click", () => { void displayMode(mobile?.isTouch() ? "actual" : "original", true); });
+  listen(element("restore-display"), "click", restoreOriginalDisplay);
   function canAutoResize() {
     return ready && resizeAvailable && !desktopPaused && !enteringFullscreen && lockScreenEpoch === null &&
       !adjustingDisplay() && !mobile?.keyboardActive() && followsWindow() &&
