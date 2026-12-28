@@ -78,7 +78,7 @@
   width: min(430px, 100%);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  border-radius: 16px 0 0 16px;
+  border-radius: 0;
   background: var(--page);
   box-shadow: var(--shadow);
   overflow: hidden;
