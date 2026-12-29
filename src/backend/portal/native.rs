@@ -677,6 +677,7 @@ async fn apply_input(
         return Ok(());
     }
     match command {
+        InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
         InputCommand::Move { x, y } => {
             ensure!(
                 x.is_finite()

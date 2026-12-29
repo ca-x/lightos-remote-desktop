@@ -4,6 +4,7 @@ interface PointerHooks {
   canvas: HTMLCanvasElement;
   listen<Name extends keyof WindowEventMap>(target: EventTarget, name: Name, handler: (event: WindowEventMap[Name]) => void, config?: AddEventListenerOptions): void;
   ready(): boolean;
+  pen?(): boolean;
   unorderedMotion(): boolean;
   paused(): boolean;
   adjustingDisplay(): boolean;
@@ -28,6 +29,40 @@ export function createPointerInput(hooks: PointerHooks) {
   let lastMotion = -Infinity;
   let pendingMove: Pick<PointerEvent, "clientX" | "clientY"> | null = null;
   const capturedPointers = new Set<number>();
+  let stylus: number | null = null;
+  let eraser = false;
+
+  function pen(event: PointerEvent, action: "down" | "move" | "up" | "leave") {
+    if (event.pointerType !== "pen" || !hooks.pen?.()) return false;
+    if (!hooks.ready() || hooks.paused() || (stylus !== null && stylus !== event.pointerId)) return true;
+    event.preventDefault();
+    const leave = action === "leave";
+    if (leave && stylus === null) return true;
+    if (action === "down") {
+      cancelMove();
+      clearTrackpadMove();
+      hooks.focus(event);
+      canvas.setPointerCapture(event.pointerId);
+      capturedPointers.add(event.pointerId);
+    }
+    if (event.button === 5 || event.buttons & 32) eraser = true;
+    else if (action === "down" || action === "move") eraser = false;
+    stylus = leave ? null : event.pointerId;
+    const point = leave ? null : hooks.point(event.clientX, event.clientY, canvas.getBoundingClientRect());
+    const contact = !leave && action !== "up" && !!(event.buttons & 33);
+    const [tx,ty] = hooks.rotated() ? [event.tiltY,-event.tiltX] : [event.tiltX,event.tiltY];
+    if (point || leave || action === "up") {
+      send({type:"pen",sample:{...(point ?? {x:0,y:0}), pressure:contact ? event.pressure : 0,
+        tilt_x:Math.round(tx || 0), tilt_y:Math.round(ty || 0), contact, eraser,
+        barrel:!!(event.buttons & 2), leave:leave || !point}});
+    }
+    if (action === "up" || leave) {
+      capturedPointers.delete(event.pointerId);
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      if (leave) eraser = false;
+    }
+    return true;
+  }
 
   function cancelMove() {
     if (moveFrame !== null) cancelAnimationFrame(moveFrame);
@@ -37,6 +72,7 @@ export function createPointerInput(hooks: PointerHooks) {
 
   function reset() {
     cancelMove();
+    stylus = null; eraser = false;
     lastMotion = -Infinity;
     buttons.clear();
     const pointers = [...capturedPointers];
@@ -73,7 +109,7 @@ export function createPointerInput(hooks: PointerHooks) {
 
   listen(canvas, "pointerdown", (event) => {
     if (adjustingDisplay()) { event.preventDefault(); return; }
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "down")) return;
+    if (pen(event, "down") || (event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "down")) return;
     if (!hooks.ready() || event.button < 0 || event.button > 2) return;
     event.preventDefault();
     hooks.focus(event);
@@ -85,7 +121,7 @@ export function createPointerInput(hooks: PointerHooks) {
   });
   listen(canvas, "pointermove", (event) => {
     if (adjustingDisplay()) return;
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "move")) return;
+    if (pen(event, "move") || (event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "move")) return;
     if (!hooks.ready()) return;
     const last = event.getCoalescedEvents?.().at(-1) ?? event;
     pendingMove = { clientX: last.clientX, clientY: last.clientY };
@@ -102,7 +138,7 @@ export function createPointerInput(hooks: PointerHooks) {
     if (moveFrame === null) moveFrame = requestAnimationFrame(flushMove);
   });
   listen(canvas, "pointerup", (event) => {
-    if ((event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "up")) return;
+    if (pen(event, "up") || (event.pointerType === "touch" && screenTrackpadEnabled()) || hooks.handlePointer(event, "up")) return;
     if (buttons.has(event.button) && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
       pendingMove = { clientX: event.clientX, clientY: event.clientY };
     }
@@ -113,7 +149,11 @@ export function createPointerInput(hooks: PointerHooks) {
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     }
   });
+  listen(canvas, "pointerleave", (event) => {
+    if (stylus === event.pointerId && !capturedPointers.has(event.pointerId)) pen(event, "leave");
+  });
   listen(canvas, "pointercancel", (event) => {
+    if (pen(event, "leave")) return;
     if (event.pointerType === "touch" && screenTrackpadEnabled()) return;
     if (!hooks.handlePointer(event, "cancel")) release();
   });

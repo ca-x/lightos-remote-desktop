@@ -108,6 +108,13 @@ pub(super) async fn receive_commands(
         };
         match message {
             Incoming::Input(command) => {
+                if matches!(command, InputCommand::Pen { .. })
+                    && !clipboard.as_ref().is_some_and(|scope| {
+                        scope.backend.pen_supported() && crate::focus::allowed(&*scope.backend)
+                    })
+                {
+                    continue;
+                }
                 let command = if let InputCommand::Move { x, y } = command {
                     // One queued position per uninterrupted run of moves.
                     // The backend takes it closest to actual input injection.

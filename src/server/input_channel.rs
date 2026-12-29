@@ -98,6 +98,7 @@ impl Receiver {
             || !matches!(
                 packet.command,
                 InputCommand::Move { .. }
+                    | InputCommand::Pen { .. }
                     | InputCommand::Button { .. }
                     | InputCommand::Key { .. }
                     | InputCommand::Scroll { .. }

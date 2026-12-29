@@ -60,6 +60,7 @@ export function createClient(options: ClientOptions = {}) {
   const appleClipboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
   let ready = false;
   let desktopPaused = false;
+  let penInput = false;
   let focusProbe = false, focusSequence = 0;
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
   let focusRefresh: ReturnType<typeof setTimeout> | undefined;
@@ -1289,11 +1290,11 @@ export function createClient(options: ClientOptions = {}) {
     // the old coordinate space must never land on the new desktop, including
     // via SCTP, and must not be queued for replay. Releases still pass.
     if ((desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
-        ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
+        ["move", "pen", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
     if (focusProbe && command.pressed === false && (command.type === "button" ||
         (command.type === "key" && [15, 28, 1].includes(Number(command.code))))) probeRemoteFocus();
-    if (strictDesktopEpoch && ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) {
+    if (strictDesktopEpoch && ["move", "pen", "button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) {
       if (desktopEpoch === null || canvas.hidden) return false;
       if (command.type === "lock_screen_text") command = {type:"text", text:command.text};
       command = {type:"windows_desktop_input", epoch:desktopEpoch, command};
@@ -1334,6 +1335,7 @@ export function createClient(options: ClientOptions = {}) {
 
   let unlockDialog:HTMLDialogElement|null=null;
   function resetSession() {
+    penInput = false;
     focusProbe = false;
     setRemoteFocus("none");
     unlockDialog?.remove();unlockDialog=null;
@@ -1597,6 +1599,7 @@ export function createClient(options: ClientOptions = {}) {
       if (focusProbe && ready && value.id === focusSequence && lockScreenEpoch === null && !desktopPaused)
         setRemoteFocus(value.kind === "password" || value.kind === "text" ? value.kind : "none", value.rect);
     } else if (value.type === "ready") {
+      penInput = value.pen_input === true;
       focusProbe = value.focus_probe === true;
       // A proxy or an older host may have discarded a source request. Do not
       // display or control the physical screen under a virtual desktop label.
@@ -2275,6 +2278,7 @@ export function createClient(options: ClientOptions = {}) {
 
   const pointer = createPointerInput({
     canvas, listen, ready: () => ready, paused: () => desktopPaused,
+    pen: () => penInput && lockScreenEpoch === null && !windowsInputRestricted,
     unorderedMotion: () => !!(peer?.playing && peer.input?.active && lockScreenEpoch === null && !connection.switching),
     adjustingDisplay, screenTrackpadEnabled, send, release, clearTrackpadMove,
     flushTrackpadMove: () => { if (pendingTrackpadMove) flushTrackpadMove(); },

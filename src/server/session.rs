@@ -127,6 +127,7 @@ async fn announce(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["pen_input"] = json!(extras && state.backend.pen_supported());
     manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);
     manifest["stream_strategies_v2"] = json!(true);

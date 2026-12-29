@@ -511,6 +511,7 @@ fn run(
                     continue;
                 };
                 match command {
+                    InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
                     InputCommand::Move { x, y } => {
                         let o = state
                             .outputs

@@ -1693,6 +1693,7 @@ fn process_input(
             }
             result?;
         }
+        InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
         InputCommand::Move { x, y } => {
             let rect = *shared.rect.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(rect) = rect {

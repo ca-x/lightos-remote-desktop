@@ -1195,6 +1195,7 @@ impl Devices {
             InputCommand::ReleaseSync { .. } => {
                 bail!("input release barrier requires a compositor roundtrip")
             }
+            InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
             InputCommand::Move { x, y } => {
                 ensure!(
                     x.is_finite() && y.is_finite(),

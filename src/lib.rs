@@ -19,6 +19,7 @@ mod input_method;
 pub mod install;
 #[cfg(target_os = "linux")]
 mod owned_wayland;
+pub mod pen;
 mod power;
 pub mod server;
 #[cfg(target_os = "linux")]

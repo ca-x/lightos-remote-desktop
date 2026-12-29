@@ -7,7 +7,7 @@ type Packet = {
   position?: [number, number];
 };
 
-const reliable = new Set(["button", "key", "scroll", "chord", "release"]);
+const reliable = new Set(["pen", "button", "key", "scroll", "chord", "release"]);
 const barrier = new Set(["text", "lock_screen_text", "resize", "restore_display", "rtc_stop"]);
 
 // Channel IDs are negotiated out of band. Only input travels on SCTP. The

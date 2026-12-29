@@ -381,10 +381,37 @@ fn display_number(display: &str) -> &str {
 }
 
 trait LockMonitor: Send + Sync {
+    fn local_seat_active(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
     fn locked(&self) -> BoxFuture<'_, Result<bool>>;
 }
 
 impl LockMonitor for SessionLock {
+    fn local_seat_active(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async {
+            let Ok(proxy) = zbus::Proxy::new(
+                &self.connection,
+                "org.freedesktop.login1",
+                self.path.as_str(),
+                "org.freedesktop.login1.Session",
+            )
+            .await
+            else {
+                return false;
+            };
+            proxy.get_property::<bool>("Active").await.unwrap_or(false)
+                && proxy
+                    .get_property::<String>("Class")
+                    .await
+                    .is_ok_and(|c| c == "user")
+                && proxy
+                    .get_property::<(String, OwnedObjectPath)>("Seat")
+                    .await
+                    .is_ok_and(|(seat, _)| seat == "seat0")
+                && self.locked().await.is_ok_and(|locked| !locked)
+        })
+    }
     fn locked(&self) -> BoxFuture<'_, Result<bool>> {
         Box::pin(SessionLock::locked(self))
     }
@@ -408,6 +435,7 @@ fn supports_lock_screen(backend: BackendKind) -> bool {
 }
 
 pub struct GuardedBackend {
+    pen: Arc<AtomicBool>,
     bus: Option<String>,
     inner: Arc<dyn DesktopBackend>,
     frames: watch::Receiver<Option<Arc<Frame>>>,
@@ -479,6 +507,8 @@ fn attach_with_source(
     let stopped = Arc::new(AtomicBool::new(false));
     let generation = Arc::new(AtomicU64::new(0));
     let worker_generation = generation.clone();
+    let pen = Arc::new(AtomicBool::new(false));
+    let pen_enabled = pen.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let worker_inner = inner.clone();
     let worker_stopped = stopped.clone();
@@ -493,6 +523,13 @@ fn attach_with_source(
                     #[cfg(test)]
                     LockSource::Known(monitor) => monitor,
                 };
+                // uinput targets the local seat. Never offer it for a virtual
+                // session, a Portal grant or a different user's active seat.
+                let mut tablet=crate::pen::Device::default();
+                if worker_inner.kind()!=BackendKind::Portal && crate::pen::supported()
+                    && let Some(monitor)=&authority {
+                    pen_enabled.store(tokio::time::timeout(Duration::from_millis(500),monitor.local_seat_active()).await.unwrap_or(false),Ordering::Release);
+                }
                 let initial = match &authority {
                     Some(authority) => tokio::time::timeout(Duration::from_secs(1), authority.locked()).await.context("lock-state query timed out")??,
                     None => false,
@@ -515,7 +552,22 @@ fn attach_with_source(
                     tokio::select! {
                         command = commands.recv() => {
                             let Some(command) = command else { break; };
+                            if let InputCommand::Pen { sample } = &command {
+                                if current_access == Access::Desktop && pen_enabled.load(Ordering::Acquire)
+                                    && let Some(monitor)=&authority
+                                    && tokio::time::timeout(Duration::from_millis(300),monitor.local_seat_active()).await.unwrap_or(false) {
+                                    if let Err(error)=tablet.apply(sample,(0,0),(65536.,65536.)) {
+                                        tracing::warn!(%error,"tablet unavailable");
+                                        tablet=crate::pen::Device::default();
+                                        pen_enabled.store(false,Ordering::Release);
+                                    }
+                                } else {
+                                    tablet=crate::pen::Device::default();
+                                }
+                                continue;
+                            }
                             if release_command(&command) {
+                                tablet.release()?;
                                 tokio::time::timeout(Duration::from_millis(500), worker_inner.input().send(unwrapped_release(command))).await.context("input queue timed out")??;
                             } else if allow_input(&command, current_access, worker_generation.load(Ordering::Acquire)) {
                                 let command = match command {
@@ -541,6 +593,7 @@ fn attach_with_source(
                                 };
                                 if next_access != current_access {
                                     access_tx.send_replace(Access::Blocked);
+                                    tablet=crate::pen::Device::default();
                                     input_gate.cancel();
                                     worker_generation.fetch_add(1, Ordering::AcqRel);
                                     // Drop queued input and cached pixels before exposing the
@@ -590,6 +643,7 @@ fn attach_with_source(
     })?;
     match ready_rx.recv_timeout(Duration::from_secs(4)) {
         Ok(Ok(())) => Ok(Arc::new(GuardedBackend {
+            pen,
             bus,
             inner,
             frames,
@@ -640,6 +694,9 @@ fn unwrapped_release(command: InputCommand) -> InputCommand {
     }
 }
 impl DesktopBackend for GuardedBackend {
+    fn pen_supported(&self) -> bool {
+        self.pen.load(Ordering::Acquire)
+    }
     fn accessibility_bus(&self) -> Option<&str> {
         self.bus.as_deref()
     }

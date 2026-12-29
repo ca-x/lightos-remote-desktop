@@ -655,6 +655,7 @@ async fn apply_input(
     buttons: &mut BTreeSet<i32>,
 ) -> Result<()> {
     match command {
+        InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
         InputCommand::Move { x, y } => {
             let coordinates = (
                 stream.as_str(),

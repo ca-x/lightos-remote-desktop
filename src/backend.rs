@@ -73,6 +73,9 @@ pub struct ClipboardRevision {
 
 pub trait DesktopBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
+    fn pen_supported(&self) -> bool {
+        false
+    }
     #[cfg(target_os = "linux")]
     fn accessibility_bus(&self) -> Option<&str> {
         None
@@ -510,6 +513,9 @@ impl PendingPointerMove {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputCommand {
+    Pen {
+        sample: crate::pen::Sample,
+    },
     Move {
         x: f64,
         y: f64,
@@ -570,6 +576,7 @@ impl InputCommand {
     }
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Pen { sample } => sample.validate()?,
             Self::Move { x, y } => ensure!(
                 x.is_finite()
                     && y.is_finite()
