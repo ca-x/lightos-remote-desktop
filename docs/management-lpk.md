@@ -154,6 +154,10 @@ Windows 和 macOS 的原生主机构建用 `cargo build --release --locked --fea
 人工验证未安装及关闭时设备可见、匹配平台下载、安装进度、版本差异、取消或确认运行中的更新、已关闭时直接更新、切换后的旧版本清理，以及权限申请、启停、实际画面和封面保留。macOS 和 Windows 分别记录真实交互会话；桌面浏览器的移动视口只能验证布局，不能算物理手机验证。不新增自动真机场景，也不把编译、HTTP 成功或只出现 Canvas 当作完整画面与输入验收通过。
 
 
-打包支持独立 Linux 桌面时使用 `--experimental-linux-virtual-desktop`。Hyprland 的光标扩展依赖合成器 ABI。在目标发行版运行 `scripts/build-hyprland-cursor.sh`，将产物的本地路径写入构建配置 `linux.hyprland_cursor`。不同版本需要重新编译。若容器没有渲染节点权限，先修正容器设备映射。运行包不修改设备权限。
+Linux x64 运行包默认支持独立 X11 虚拟桌面。管理页更新被控电脑的运行包后，连接桌面并在「显示 → 桌面来源」选择「虚拟桌面」。程序优先使用与当前桌面匹配的已安装 X11 会话。物理桌面可以使用 X11 或 Wayland。两者共用用户文件，但窗口、显示、剪贴板和音源相互独立。切回物理桌面或关闭浏览器后，运行中的服务保留虚拟桌面。停止或更新被控端服务会结束该会话，请先保存工作。
+
+被控电脑需有可用的 systemd 用户会话、已安装的 X11 桌面（例如 Xfce）、Xvfb、xauth、xdpyinfo、xrandr、D-Bus、PipeWire、WirePlumber、pactl 和可用的 PulseAudio 服务程序。GNOME X11 还需要 Xephyr。桌面来源不可用时会显示缺少的组件。程序不自动安装系统软件，也不会在物理桌面失败时自动创建新会话。详见[桌面切换和依赖检查](desktop-switching.md#linux-pc-virtual-desktops)。
+
+只有额外验证独立 Wayland 会话时才需要构建参数 `--experimental-linux-virtual-desktop`。Hyprland 的光标扩展依赖合成器 ABI。在目标发行版运行 `scripts/build-hyprland-cursor.sh`，将产物的本地路径写入构建配置 `linux.hyprland_cursor`。不同版本需要重新编译。若容器没有渲染节点权限，先修正容器设备映射。运行包不修改设备权限。
 
 键鼠回归测试需要一台已解锁、可独占焦点的测试设备。在项目根目录运行 `node --test spec-tests/keyboard.cjs`。可指定 `LRD_TEST_BINARY` 与 `LRD_TEST_BROWSER`。macOS 上测试已签名的应用时可复用单独启动的本机测试服务，将 `LRD_TEST_PORT`、`LRD_TEST_USER` 和 `LRD_TEST_PASSWORD` 指向该服务。测试只对回环地址建立连接，在前台专用编辑框验证内容。移动视口和输入法组合事件由浏览器驱动，实体手机输入法需要另测。

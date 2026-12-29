@@ -10,15 +10,17 @@ the existing encoder limits and divide into whole logical pixels at that scale.
 Missing scale retains the legacy scale-1 behavior. Physical sessions reject
 resizing as before.
 
-## Linux PC: reuse installed desktop sessions (validation in progress)
+## Linux PC virtual desktops
 
 The PC adapter reuses the Linux instance launcher, capture/input backends and
 owned-display admission. Shared scripts live in `scripts/linux-session/`; the
 LightOS resource paths link to these same files. The former bare GNOME provider
 was withdrawn. No new compositor is selected merely because a PC runs Linux.
 
-The adapter discovers installed X11/Wayland desktop entries, preserving their
-commands and preferring the current desktop session/family. Omarchy/Hyprland and
+The standard Linux x64 PC runtime discovers installed X11 desktop entries in
+`/usr/local/share/xsessions` and `/usr/share/xsessions`, preferring the current
+desktop session or family. The physical desktop may use X11 or Wayland.
+The experimental build can also select installed Wayland sessions. Omarchy/Hyprland and
 Niri use the existing native desktop owner and `session.json` handoff. Other
 supported desktops use the existing private bus, audio, Xvfb/nested compositor
 launcher, which publishes validated coordinates instead of another HTTP listener.
@@ -34,7 +36,7 @@ runtime and audio settings. Failed profiles are logged in `session.log` and
 skipped. Start a new X11 session to pick up edits. Reconnecting to an existing
 session, starting Wayland and sharing a physical desktop skip this step.
 
-A validation artifact includes `session-support` beside the runtime. Its presence
+The packaged Linux host includes `session-support` beside the runtime. Its presence
 allows older PC controllers, which already identify the physical desktop, to
 start a selection service without new controller flags. Explicit
 `--virtual-fallback` / `LIGHTOS_REMOTE_DESKTOP_VIRTUAL_FALLBACK=true` is also
@@ -70,12 +72,12 @@ Independent owner/transport supervision for PC runtime replacement remains
 unfinished; this is not a claim of persistent-owner upgrade support. A failed
 retained desktop is reported, not silently replaced with an empty desktop.
 
-Ordinary artifacts do not include this unaccepted PC adapter's support payload.
-`--experimental-linux-virtual-desktop` includes the shared scripts and advertises
-`virtual_fallback` for validation builds. `virtual_available` remains distinct
+Linux PC packages advertise `virtual_fallback`. The build flag
+`--experimental-linux-virtual-desktop` additionally includes the Wayland
+helpers and enables Wayland session discovery. `virtual_available` remains distinct
 from physical screen/input grants. `can_start` can permit the selection service
 while physical access is locked/unavailable; neither proves desktop first-frame
-readiness. Windows/macOS independent-session providers remain unimplemented.
+readiness. Windows and macOS virtual displays share the logged-in session.
 
 ## Occupied desktop and confirmed takeover
 
