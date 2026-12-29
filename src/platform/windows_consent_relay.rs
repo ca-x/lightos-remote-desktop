@@ -2,6 +2,7 @@
 //! This bypasses the PC client's local HTTP forwarding plane. Its ordinary
 //! device credential proves the login, but a separately provisioned secret
 //! authorizes the relay itself and never enters the PC's registrations.
+use super::lock_screen::update;
 use crate::agent::network::Connection;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -112,6 +113,7 @@ impl Authority {
             .header("Lzc-Auth-Token", &active.token)
             .header("Cookie", format!("Lzc-Auth-Token={}", active.token))
             .header("X-HC-Device-ID", &active.device)
+            .header("X-LightOS-Service-Revision", update::REVISION.to_string())
             .header(KEY, &self.key)
     }
 
@@ -130,6 +132,43 @@ impl Authority {
             "Windows approval could not be saved on the active microserver ({})",
             reply.status()
         );
+        Ok(())
+    }
+
+    async fn service_update(&self, client: &reqwest::Client, active: &Connection) -> Result<()> {
+        if !update::ready() {
+            return Ok(());
+        }
+        let mut response = self
+            .request(client, active, reqwest::Method::GET, "update")
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Ok(());
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                chunk.len() <= update::LIMIT - data.len(),
+                "oversize Windows update"
+            );
+            data.extend_from_slice(&chunk);
+        }
+        let revision = update::verify(&data)?;
+        if !update::ready() {
+            return Ok(());
+        }
+        // The manager rechecks the paired device, installed runtime and idle
+        // state after the potentially lengthy download, before admitting it.
+        let admission = self
+            .request(client, active, reqwest::Method::POST, "update")
+            .header("X-LightOS-Service-Target", revision.to_string())
+            .send()
+            .await?;
+        if admission.status() == reqwest::StatusCode::ACCEPTED {
+            tokio::task::spawn_blocking(move || update::stage(&data)).await??;
+        }
         Ok(())
     }
 
@@ -158,6 +197,24 @@ impl Authority {
                         workers.abort_all();
                         active_token = active.token.clone();
                         present = true;
+                        if update::enabled() {
+                            let (this, client, active) =
+                                (self.clone(), client.clone(), active.clone());
+                            workers.spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(10)).await;
+                                while update::enabled() {
+                                    if let Err(error) = this.service_update(&client, &active).await
+                                    {
+                                        super::lock_screen::event_warning(
+                                            windows::core::w!("LightOSRemoteDesktopLockScreen"),
+                                            "Check signed Windows service update",
+                                            &error,
+                                        );
+                                    }
+                                    tokio::time::sleep(Duration::from_secs(120)).await;
+                                }
+                            });
+                        }
                         // At most one viewer owns input. The other small slots
                         // carry page assets and cursor requests without TCP mux.
                         for slot in 0..8 {

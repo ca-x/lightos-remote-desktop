@@ -201,6 +201,8 @@ impl Drop for DisplayRequest {
 }
 
 use windows_service::lock_screen;
+#[cfg(feature = "windows-consent")]
+pub use windows_service::lock_screen::apply_service_update;
 pub(crate) use windows_service::lock_screen::request_security_options;
 pub use windows_service::lock_screen::{
     install as install_lock_screen_service, run_service as run_lock_screen_service,

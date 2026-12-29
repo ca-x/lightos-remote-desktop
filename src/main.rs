@@ -97,6 +97,12 @@ enum Action {
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     LockScreenService,
+    #[cfg(all(windows, feature = "windows-consent"))]
+    #[command(hide = true)]
+    ApplyServiceUpdate {
+        session: u32,
+        logon: i64,
+    },
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     LockScreenWorker {
@@ -302,6 +308,10 @@ async fn main() -> Result<()> {
         #[cfg(target_os = "windows")]
         Action::LockScreenService => {
             lightos_remote_desktop::platform::windows::run_lock_screen_service()
+        }
+        #[cfg(all(windows, feature = "windows-consent"))]
+        Action::ApplyServiceUpdate { session, logon } => {
+            lightos_remote_desktop::platform::windows::apply_service_update(session, logon)
         }
         #[cfg(target_os = "windows")]
         Action::LockScreenWorker {

@@ -293,6 +293,11 @@ fn read_profile(path: &Path) -> Result<Profile> {
         .map_err(|_| anyhow::anyhow!("invalid administrator confirmation profile"))
 }
 
+#[cfg(feature = "windows-consent")]
+pub(super) fn managed_profile(dir: &Path) -> Result<bool> {
+    Ok(read_profile(&dir.join(SETTINGS))?.authority().is_some())
+}
+
 pub(super) fn supervisor_settings(dir: &Path, owner: &str) -> Result<Option<PathBuf>> {
     let path = dir.join(SETTINGS);
     if !managed_exists(&path)? {
@@ -497,7 +502,7 @@ async fn configure_mode(disable: bool, managed: bool, driver_only: bool) -> Resu
         "关闭此电脑的远程 Windows 管理员确认？".into()
     } else if let Some(scope) = &authority {
         format!(
-            "允许懒猫远程在锁屏时连接、由远程操作者确认 Windows 管理员提示，并按需安装随包签名的虚拟显示驱动？\n\n仅限 {} 上取得当前控制权的连接。不改变 Windows 的安全策略。若 Windows 首次要求确认驱动发布者，请在此电脑上决定；拒绝驱动不影响其他已批准的权限。",
+            "允许懒猫远程在锁屏时连接、由远程操作者确认 Windows 管理员提示，并按需安装随包签名的虚拟显示驱动？服务可在空闲时自动安装同一发布者签名的更新。\n\n仅限 {} 上取得当前控制权的连接。不改变 Windows 的安全策略。若 Windows 首次要求确认驱动发布者，请在此电脑上决定；拒绝驱动不影响其他已批准的权限。",
             scope.manager
         )
     } else {

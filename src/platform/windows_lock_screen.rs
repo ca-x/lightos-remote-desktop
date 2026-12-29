@@ -1,6 +1,11 @@
 //! Administrator-approved access to the current user's Windows lock screen.
 #[path = "windows_lock_recovery.rs"]
 mod recovery;
+#[cfg(feature = "windows-consent")]
+#[path = "windows_service_update.rs"]
+pub(in crate::platform::windows::windows_service) mod update;
+#[cfg(feature = "windows-consent")]
+pub use update::apply as apply_service_update;
 
 pub(in crate::platform) use recovery::recover;
 pub(super) use recovery::verified_service_config;
@@ -363,8 +368,9 @@ const RECEIPT: &str = "lock-screen.protocol";
 const INSTALL_PROTOCOL: u8 = 7;
 // Service revisions are independent of PC and viewer releases. v18 added
 // console-user clipboard access. v19 changed only the embedded fallback UI.
+// v20 supports signed maintenance, which is optional for existing installs.
 #[cfg(feature = "windows-consent")]
-const INSTALL_PROTOCOL: u8 = 19;
+const INSTALL_PROTOCOL: u8 = include!("../../config/windows-service-revision");
 #[cfg(feature = "windows-consent")]
 const MINIMUM_PROTOCOL: u8 = 18;
 #[cfg(not(feature = "windows-consent"))]
@@ -426,8 +432,8 @@ pub(in crate::platform) fn update_available() -> bool {
     check().unwrap_or(false)
 }
 
-fn record_install(dir: &Path, sid: &str) -> Result<()> {
-    let data = receipt(dir, sid, INSTALL_PROTOCOL)?;
+fn record_install(dir: &Path, sid: &str, revision: u8) -> Result<()> {
+    let data = receipt(dir, sid, revision)?;
     let staged = dir.join(format!("protocol-{:032x}.tmp", rand::random::<u128>()));
     write_secure_staging_file(&staged, &settings_sddl(sid, false), sid, |file| {
         file.write_all(data.as_bytes())?;
@@ -646,6 +652,18 @@ pub fn install(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
     result
 }
 
+fn installation_lock(binaries: &Path) -> Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(binaries.join("install.lock"))
+        .context("lock Windows lock-screen service installation")
+}
+
 fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> {
     ensure!(
         setup_logon(session, owner_sid)? == logon,
@@ -668,15 +686,7 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
     match manager.open_service(NAME, access) {
         Ok(service) => {
             validate_managed_path(&binaries, true, &sid)?;
-            let _install_lock = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
-                .share_mode(0)
-                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(binaries.join("install.lock"))
-                .context("lock Windows lock-screen service installation")?;
+            let _install_lock = installation_lock(&binaries)?;
             let info = recovery::verified_service_config(&service, &executable)?;
             ensure!(
                 existing_service_owner(&binaries, &sid)?,
@@ -688,9 +698,9 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
                 "Windows lock-screen service is disabled"
             );
             configure_recovery(&service)?;
-            refresh_existing_service(&service, &binaries, &executable, &owner, &sid)?;
-            recovery::grant_start(&service, &sid)?;
-            return record_install(&binaries, &sid);
+            let candidate = fs::read(std::env::current_exe()?)?;
+            refresh_existing_service(&service, &binaries, &sid, &candidate, INSTALL_PROTOCOL)?;
+            return recovery::grant_start(&service, &sid);
         }
         Err(windows_service::Error::Winapi(error))
             if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) => {}
@@ -739,7 +749,7 @@ fn install_for_session(owner_sid: &str, session: u32, logon: i64) -> Result<()> 
             let _ = service.delete();
             return Err(error);
         }
-        record_install(&binaries, &sid)
+        record_install(&binaries, &sid, INSTALL_PROTOCOL)
     })();
     for path in [&staged, &staged_owner] {
         let _ = fs::remove_file(path);
@@ -775,18 +785,24 @@ fn configure_recovery(service: &Service) -> Result<()> {
 fn refresh_existing_service(
     service: &Service,
     binaries: &Path,
-    executable: &Path,
-    owner: &Path,
     sid: &str,
+    candidate: &[u8],
+    revision: u8,
 ) -> Result<()> {
+    let owner = &binaries.join(OWNER_FILE);
+    let executable = &binaries.join(BINARY_FILE);
     let migrate_owner = !managed_exists(owner)?;
-    let current = std::env::current_exe()?;
+    let previous_revision = installed_protocol(binaries, sid)?;
+    ensure!(
+        previous_revision.is_none_or(|old| old <= revision),
+        "a newer Windows service is already installed"
+    );
     let installed =
         fs::read(executable).context("read installed Windows lock-screen executable")?;
-    let candidate = fs::read(current).context("read replacement Windows lock-screen executable")?;
     let stale = installed != candidate;
     if !stale && !migrate_owner {
-        return start_lock_screen_service(service);
+        start_lock_screen_service(service)?;
+        return record_install(binaries, sid, revision);
     }
 
     let suffix = rand::random::<u128>();
@@ -803,7 +819,7 @@ fn refresh_existing_service(
     let result = (|| -> Result<()> {
         if stale {
             let sddl = binary_sddl(sid, false);
-            for (path, bytes) in [(&staged, &candidate), (&previous, &installed)] {
+            for (path, bytes) in [(&staged, candidate), (&previous, installed.as_slice())] {
                 write_secure_staging_file(path, &sddl, sid, |file| {
                     file.write_all(bytes)?;
                     Ok(())
@@ -829,7 +845,19 @@ fn refresh_existing_service(
             replace(&staged, executable, sid).context("replace Windows lock-screen executable")?;
             replaced = true;
         }
-        start_lock_screen_service(service)
+        start_lock_screen_service(service)?;
+        if revision > INSTALL_PROTOCOL {
+            let pid = service.query_status()?.process_id;
+            std::thread::sleep(Duration::from_secs(2));
+            let status = service.query_status()?;
+            ensure!(
+                pid.is_some()
+                    && status.process_id == pid
+                    && status.current_state == ServiceState::Running,
+                "updated Windows service stopped during startup"
+            );
+        }
+        record_install(binaries, sid, revision)
     })();
     let rollback = (|| -> Result<()> {
         if result.is_ok() {
@@ -848,6 +876,9 @@ fn refresh_existing_service(
         if stop_attempted && was_running {
             start_lock_screen_service(service)
                 .context("restart previous Windows lock-screen service")?;
+        }
+        if replaced && let Some(previous_revision) = previous_revision {
+            record_install(binaries, sid, previous_revision)?;
         }
         Ok(())
     })();
@@ -994,9 +1025,16 @@ pub(in crate::platform) fn event_warning(source: PCWSTR, step: &str, error: &any
 
 fn supervise() -> Result<()> {
     let (stop_tx, stop_rx) = mpsc::channel();
+    #[cfg(feature = "windows-consent")]
+    let (update_tx, update_rx) = mpsc::sync_channel(1);
     let status = service_control_handler::register(NAME, move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = stop_tx.send(());
+            ServiceControlHandlerResult::NoError
+        }
+        #[cfg(feature = "windows-consent")]
+        ServiceControl::UserEvent(code) if code.to_raw() == update::STAGED => {
+            let _ = update_tx.try_send(());
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::UserEvent(code) if code.to_raw() == SECURITY_OPTIONS => {
@@ -1075,6 +1113,13 @@ fn supervise() -> Result<()> {
                     }
                     host_retry_at = Instant::now() + Duration::from_secs(10);
                 }
+            }
+            #[cfg(feature = "windows-consent")]
+            if update_rx.try_recv().is_ok()
+                && let Some(child) = &host
+                && let Err(error) = update::launch(&dir, &owner, child.session, child.logon_time)
+            {
+                startup_warning("Start Windows service maintenance", &error);
             }
             let locked = active_console_session_id().and_then(|id| {
                 let session = session_details(id).ok()?;
