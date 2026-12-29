@@ -83,7 +83,8 @@ func (relay *clipboardRelay) serve(w http.ResponseWriter, r *http.Request) {
 			relay.mu.Unlock()
 			return
 		}
-		room = &clipboardRoom{enabled: string(prefs["clipboard-sync"]) == `"on"`, peers: make(map[chan struct{}]struct{})}
+		choice, saved := prefs["clipboard-sync"]
+		room = &clipboardRoom{enabled: !saved || string(choice) == `"on"`, peers: make(map[chan struct{}]struct{})}
 		relay.rooms[user] = room
 	}
 	if len(room.peers) >= 32 {

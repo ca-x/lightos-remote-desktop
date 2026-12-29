@@ -26,6 +26,8 @@ export interface ControlState {
   toggleStandby?: () => void;
   authorizationPending?: boolean;
   protectedDesktop?: boolean;
+  clipboardLocked?: boolean;
+  remoteClipboardUnavailable?: boolean;
   windowsInputRestricted?: boolean;
   requestSecurityOptions?: () => void;
   switchApp?: () => void;

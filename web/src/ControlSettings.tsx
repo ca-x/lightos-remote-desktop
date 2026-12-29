@@ -115,7 +115,7 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
       {controls.switchApp && <button type="button" className="dock-action" disabled={!controls.ready || controls.switchingDesktop}
         onClick={() => controls.switchApp?.()}>{t("switchApp")}{controls.switchAppShortcut && <span>{controls.switchAppShortcut}</span>}</button>}
       <button type="button" className="dock-action" disabled={!controls.ready} onClick={()=>utility("keyboard")}>{t("sendChord")}<ChevronRight size={16}/></button>
-      <button type="button" className="dock-action" disabled={!controls.ready} onClick={()=>utility("clipboard")}>{t("clipboard")}<ChevronRight size={16}/></button>
+      <button type="button" className="dock-action" onClick={()=>utility("clipboard")}>{t("clipboard")}<ChevronRight size={16}/></button>
     </section>
     {preferences}
     <section className="settings-section"><h3>{t("connectionInfo")}</h3>

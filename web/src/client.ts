@@ -48,7 +48,7 @@ export function createClient(options: ClientOptions = {}) {
   const drawing = canvas.getContext("2d", { alpha: false, desynchronized: !isAndroidPlatform() });
   const viewport = element("viewport");
   const textBox = element("text");
-  const controls = ["apply-size", "send-text", "clipboard-get", "clipboard-set", "paste-local", "keyboard-capture", "send-shortcut"] as const;
+  const controls = ["apply-size", "keyboard-capture", "send-shortcut"] as const;
   const listeners = new AbortController();
   const keyboard = createKeyboardInput({
     send, release, active: () => !destroyed && !desktopPaused,
@@ -338,6 +338,7 @@ export function createClient(options: ClientOptions = {}) {
   let keyChords = false;
   let imageClipboard = false;
   let textClipboard = false;
+  let remoteClipboardUnavailable = false;
   let clipboardTextInput = false;
   let clipboardSession:string|null=null;
   let clipboardSync=false;
@@ -1222,7 +1223,8 @@ export function createClient(options: ClientOptions = {}) {
     updateCanvasDensity();
     const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
-    options.onControls?.({ ready: ready && !desktopPaused, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
+    const clipboardLocked = lockScreenEpoch !== null || desktopPaused || connection.switching;
+    options.onControls?.({ ready: ready && !desktopPaused, clipboardLocked, remoteClipboardUnavailable, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
@@ -1235,6 +1237,11 @@ export function createClient(options: ClientOptions = {}) {
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop: connection.switching, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
+    for (const id of ["send-text", "clipboard-get", "clipboard-set", "paste-local"] as const) {
+      element(id).disabled = !ready || clipboardLocked ||
+        (remoteClipboardUnavailable && (id === "clipboard-get" || id === "clipboard-set")) ||
+        (id === "paste-local" && !navigator.clipboard?.read && !navigator.clipboard?.readText);
+    }
     for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
     element("resize").setAttribute("title", translate(nativeViewport ? "临时调整本机桌面，断开后恢复" : resizeAvailable ? "调整虚拟桌面分辨率" : "物理桌面不支持更改显示器分辨率"));
@@ -1567,6 +1574,7 @@ export function createClient(options: ClientOptions = {}) {
       keyChords = value.key_chords === true;
       imageClipboard = value.image_clipboard === true;
       textClipboard = value.text_clipboard === true;
+      remoteClipboardUnavailable = value.text_clipboard === false && !imageClipboard;
       clipboardTextInput = value.clipboard_text_input === true;
       uploadAvailable=value.upload===true;
       richClipboard=value.rich_clipboard===true;
@@ -2846,7 +2854,7 @@ export function createClient(options: ClientOptions = {}) {
   listen(element("clipboard-set"), "click", () => {
     if (validText(textBox.value) && send({ type: "clipboard_set", text: textBox.value })) message("Remote clipboard update requested.");
   });
-  listen(element("paste-local"), "click", () => { localPasteShift = false; setToolsOpen(false, true); void clipboard.read(true); });
+  listen(element("paste-local"), "click", () => { localPasteShift = false; void clipboard.read(true, false, () => setToolsOpen(false, true)); });
 
   function destroy() {
     preview.destroy();

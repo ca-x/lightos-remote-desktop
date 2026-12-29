@@ -64,6 +64,30 @@ function SettingsGroup({ mobile, title, id, className = "", hidden, children }: 
   </section>;
 }
 
+function ClipboardNotice({controls, state}: {controls: ControlState; state: ClipboardState}) {
+  const {t} = useTranslation();
+  const blocked = controls.authorizationPending ? "clipboardAwaitAuthorization"
+    : controls.protectedDesktop ? "clipboardProtected"
+    : controls.switchingDesktop ? "clipboardSwitching"
+    : controls.clipboardLocked ? "clipboardLocked"
+    : !controls.wanted ? "clipboardDisconnected"
+    : !controls.ready ? "clipboardConnecting"
+    : undefined;
+  const connection = blocked ?? (controls.remoteClipboardUnavailable ? "clipboardRemoteUnavailable"
+    : state.connection ?? (!state.available ? "clipboardConnecting" : undefined));
+  const access = blocked || (connection && state.access === "clipboardTextOnly") ? undefined : state.access;
+  if (!connection && !access) return null;
+  const request = access === "clipboardPermission" || access === "clipboardGesture";
+  const retry = access === "clipboardBlocked" || access === "clipboardAccessFailed" || access === "clipboardWriteBlocked";
+  return <div role="status" className="clipboard-notice">
+    {connection && <span>{t(connection)}</span>}
+    {access && <span>{t(access)}</span>}
+    {(request || retry) && <button type="button" onClick={state.requestAccess}>
+      {t(request ? "clipboardAllow" : "clipboardRetry")}
+    </button>}
+  </div>;
+}
+
 function Workspace({opening}: AppProps) {
   const viewport = useRef<HTMLElement>(null);
   const utilityScroll = useRef<HTMLDivElement>(null);
@@ -76,6 +100,9 @@ function Workspace({opening}: AppProps) {
   const { t } = useTranslation();
   const [controls, setControls] = useState(initialControls);
   const [clipboardState, setClipboardState] = useState<ClipboardState>({enabled:false, available:false});
+  const clipboardLocked = !controls.ready || controls.clipboardLocked;
+  const syncDisabled = clipboardLocked || !clipboardState.available;
+  const pasteUnavailable = clipboardState.access === "clipboardInsecure" || clipboardState.access === "clipboardUnavailable";
   const toggleClipboard = () => lifecycle.current?.setClipboardSync(!clipboardState.enabled);
   const [leaving, setLeaving] = useState(false);
   const [showProtectedNotice, setShowProtectedNotice] = useState(false);
@@ -501,11 +528,16 @@ function Workspace({opening}: AppProps) {
       <div hidden={!drawerMode && utility !== "clipboard"}>
         <SettingsGroup mobile={!drawerMode} id="clipboard-section" title={drawerMode ? t("clipboard") : undefined}>
           {drawerMode
-            ? <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={!clipboardState.available} onClick={toggleClipboard} />
-            : <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={!clipboardState.available} onChange={toggleClipboard} />}
-          {clipboardState.permissionNeeded && <p role="status" className="clipboard-notice">{t("clipboardPermission")} <button type="button" onClick={() => lifecycle.current?.setClipboardSync(true)}>{t("clipboardAllow")}</button></p>}
+            ? <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />
+            : <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onChange={toggleClipboard} />}
+          <ClipboardNotice controls={controls} state={clipboardState} />
           <div className="text-controls"><label htmlFor="text" className={drawerMode ? "desktop-drawer-visually-hidden" : undefined}>{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" placeholder={drawerMode ? t("clipboardPlaceholder") : undefined} />
-            <div className="clipboard-actions"><button id="send-text" type="button" disabled={!controls.ready}>{t("sendText")}</button><button id="clipboard-get" type="button" disabled={!controls.ready}>{t("getClipboard")}</button><button id="clipboard-set" type="button" disabled={!controls.ready}>{t("setClipboard")}</button><button id="paste-local" type="button" disabled={!controls.ready}>{t("pasteLocal")}</button></div>
+            <div className="clipboard-actions">
+              <button id="send-text" type="button" disabled={clipboardLocked}>{t("sendText")}</button>
+              <button id="clipboard-get" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("getClipboard")}</button>
+              <button id="clipboard-set" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("setClipboard")}</button>
+              <button id="paste-local" type="button" disabled={clipboardLocked || pasteUnavailable}>{t("pasteLocal")}</button>
+            </div>
           </div>
         </SettingsGroup>
       </div>

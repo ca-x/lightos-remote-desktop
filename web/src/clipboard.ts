@@ -1,4 +1,5 @@
 import {clipboardRelay, type ClipboardState, type SharedSelection} from "./clipboard-relay";
+import {clipboardAccess} from "./clipboard-access";
 import {formatting} from "./clipboard-html";
 type Rich={text:string; html:string};
 type Selection=Blob|string|Rich|null;
@@ -32,7 +33,16 @@ export function createClipboard(options: ClipboardOptions) {
   let token: string | null = null, synchronize = false;
   let copyError:Error|null=null;
   let localActive=true;
-  let supportsCopy=false, available=false, permissionNeeded=false;
+  let supportsCopy=false, available=false;
+  let connection: ClipboardState["connection"];
+  const access = clipboardAccess(resetBaseline => {
+    if (resetBaseline) {
+      readEpoch++;
+      mirroredKey = null;
+      if (synchronize && access.canPoll()) void mirrorLocal();
+    }
+    notifyState();
+  }, options.signal);
   let checkTimer:ReturnType<typeof setInterval>|undefined;
   let deferred:SharedSelection|null=null;
   let sharingEpoch=0, readEpoch=0;
@@ -69,7 +79,13 @@ export function createClipboard(options: ClipboardOptions) {
   }
   async function readLocal():Promise<Selection> {
     if(navigator.clipboard?.read) {
-      const items=await navigator.clipboard.read();
+      let items: ClipboardItems;
+      try { items = await navigator.clipboard.read(); }
+      catch (error) {
+        if (error instanceof Error && error.name === "NotSupportedError" && navigator.clipboard.readText)
+          return navigator.clipboard.readText();
+        throw error;
+      }
       for(const item of items){const type=["image/png","image/jpeg","image/webp"].find(type=>item.types.includes(type));if(type)return item.getType(type);}
       for(const item of items)if(item.types.includes("text/plain")){
         const text=await (await item.getType("text/plain")).text();
@@ -106,11 +122,30 @@ export function createClipboard(options: ClipboardOptions) {
     }
     return localKey(value);
   }
+  void access.observe();
+  function requestAccess() {
+    const epoch = socketEpoch;
+    void access.request(async () => {
+      const value = await readLocal();
+      if (epoch !== socketEpoch || !synchronize || writing || copy) return;
+      const current = ++readEpoch;
+      // Start with a comparison key, without publishing anything. Avoid a
+      // second permission prompt on browsers with one-shot paste access.
+      const key = await localKey(value).catch(() => null);
+      if (current === readEpoch && epoch === socketEpoch && synchronize) mirroredKey = key;
+    });
+  }
   function notifyState() {
-    options.onState?.({enabled:synchronize,available,permissionNeeded:synchronize && permissionNeeded});
+    options.onState?.({
+      enabled: synchronize, available, connection,
+      access: access.status(synchronize, options.images()),
+      requestAccess,
+    });
   }
   function sharingChanged(enabled:boolean, connected:boolean) {
     available=connected;
+    if (connected) connection=undefined;
+    else if (socket?.readyState===WebSocket.OPEN && supportsCopy) connection="clipboardRelayRetry";
     if(synchronize!==enabled) {
       synchronize=enabled;
       sharingEpoch++;readEpoch++;
@@ -122,33 +157,30 @@ export function createClipboard(options: ClipboardOptions) {
         void mirrorLocal();
         // Some embedded browsers only report focus, without clipboardchange.
         if(navigator.clipboard && !("onclipboardchange" in navigator.clipboard))
-          checkTimer=setInterval(()=>{void mirrorLocal();},1200);
-      } else permissionNeeded=false;
+          checkTimer=setInterval(()=>{if (access.canPoll()) void mirrorLocal();},1200);
+      }
     }
     notifyState();
   }
   function setSharing(enabled:boolean) {
     if(!available)return;
-    // Request browser access in the user's click. Do not upload the selection
-    // that predates consent, or assume every other viewer has this permission.
-    if(enabled) {
-      const session=options.session();
-      void readLocal().then(()=>false,()=>true).then(denied=>{
-        if(session!==options.session()||!available)return;
-        permissionNeeded=denied;
-        notifyState();
-        if(!denied && synchronize)void mirrorLocal();
-      });
-    }
+    if(enabled && !access.canRead()) requestAccess();
     if(enabled!==synchronize)relay.set(enabled);
   }
+  function canWriteImage() {
+    return typeof ClipboardItem !== "undefined" && !!navigator.clipboard?.write && ClipboardItem.supports?.("image/png") !== false;
+  }
   async function writeLocal(value:SharedSelection) {
-    if(typeof value==="string")await navigator.clipboard.writeText(value);
+    if(typeof value==="string") {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
+      else await navigator.clipboard.write([new ClipboardItem({"text/plain":new Blob([value], {type:"text/plain"})})]);
+    }
     else await navigator.clipboard.write([new ClipboardItem({"image/png":value})]);
   }
   async function applyShared(value:SharedSelection) {
     if(!synchronize||!options.ready())return;
     if(!localActive || document.hidden){deferred=value;return;}
+    if (typeof value !== "string" && !canWriteImage()) return;
     const epoch=sharingEpoch;
     const current=++readEpoch;
     writing=true;
@@ -158,9 +190,9 @@ export function createClipboard(options: ClipboardOptions) {
       if(epoch!==sharingEpoch||current!==readEpoch)return;
       mirroredKey=key;
       copyError=null;
-      permissionNeeded=false;
-    } catch {
-      if(epoch===sharingEpoch && localActive)permissionNeeded=true;
+      access.succeeded("write");
+    } catch (error) {
+      if(epoch===sharingEpoch && localActive)access.failed("write", error);
     } finally {
       if(epoch===sharingEpoch)notifyState();
       writing=false;
@@ -175,17 +207,23 @@ export function createClipboard(options: ClipboardOptions) {
   async function mirrorLocal() {
     if(!synchronize||!token||!localActive||document.hidden||!options.ready()||copy||writing)return;
     if(busy){checkAfterTransfer=mirrorBusy;return;}
+    if (!access.canRead()) {
+      // Write access can still work without local read permission.
+      const previous=deferred;deferred=null;
+      if (previous!==null) await applyShared(previous);
+      return;
+    }
     const epoch=++readEpoch;
+    let value: Selection;
     try {
-      if(!navigator.clipboard)throw Error("Clipboard unavailable");
-      if(navigator.permissions?.query) {
-        const permission=await navigator.permissions.query({name:"clipboard-read" as PermissionName}).catch(()=>null);
-        if(permission && permission.state!=="granted")throw Error("Clipboard permission needed");
-      }
-      if(epoch!==readEpoch||!synchronize||!localActive||!options.ready())return;
-      const value=await readLocal(),key=await localKey(value);
+      value = await readLocal();
+    } catch (error) {
+      if (epoch===readEpoch && localActive && !document.hidden) access.failed("read", error);
+      return;
+    }
+    try {
+      const key=await localKey(value);
       if(epoch!==readEpoch||!synchronize||!localActive||!options.ready()||copy||busy||writing)return;
-      if(permissionNeeded){permissionNeeded=false;notifyState();}
       const changed=mirroredKey!==null && key!==mirroredKey;
       mirroredKey=key;
       const previous=deferred;deferred=null;
@@ -202,12 +240,12 @@ export function createClipboard(options: ClipboardOptions) {
       await mirrorToDesktop(selection);
     } catch(error) {
       if(epoch!==readEpoch)return;
-      if(error instanceof Error && error.message.startsWith("Clipboard image"))options.message(error.message);
-      else if(!permissionNeeded){permissionNeeded=true;notifyState();}
+      options.message("Clipboard: " + (error instanceof Error ? error.message : String(error)));
     }
   }
   async function mirrorToDesktop(value:SharedSelection) {
     if(!synchronize||!options.ready()||copy||busy||socket?.readyState!==WebSocket.OPEN)return;
+    if (typeof value !== "string" && !options.images()) return;
     const epoch=++mirrorEpoch,session=options.session(),current=++operation,id=++sequence;
     busy=mirrorBusy=true;mirrorId=id;
     try {
@@ -237,19 +275,33 @@ export function createClipboard(options: ClipboardOptions) {
     const old=copy;copy=null;clearTimeout(old.timer);old.reject(new Error("Copy cancelled."));old.complete(false);old.localFailure(new Error("Copy cancelled."));
   }
   function connect(next:string|null, supported=false) {
-    relay.close();
     socketEpoch++;const epoch=socketEpoch;
     if(retry!==null)clearTimeout(retry);retry=null;
     if(socket){socket.onmessage=socket.onclose=socket.onerror=null;socket.close();socket=null;}
     token=next;supportsCopy=supported;
+    connection = !next || !supported ? "clipboardUnsupported" : undefined;
+    relay.close();
     outbox=[];
     if(!next)return;
     const endpoint=new URL("./clipboard",location.href);endpoint.protocol=location.protocol==="https:"?"wss:":"ws:";endpoint.searchParams.set("session",next);
     let delay=250;
     function open() {
-      if(epoch!==socketEpoch||!options.ready())return;
+      if(epoch!==socketEpoch||options.signal?.aborted)return;
+      // A native resize can still be waiting for its first frame when
+      // the desktop becomes ready or the clipboard socket reconnects.
+      if(!options.ready()){
+        retry=setTimeout(open,250);
+        return;
+      }
       const current=new WebSocket(endpoint);current.binaryType="arraybuffer";socket=current;
-      current.onopen=()=>{if(socket===current){const queued=outbox;outbox=[];for(const command of queued)if(!send(command))break;if(supported)relay.open();}};
+      const timeout = setTimeout(() => { if (socket===current) current.close(); }, 10000);
+      current.onopen=()=>{
+        clearTimeout(timeout);
+        if(socket!==current)return;
+        const queued=outbox;outbox=[];
+        for(const command of queued)if(!send(command))break;
+        if(supported)relay.open();
+      };
       current.onmessage=event=>{
         if(epoch!==socketEpoch||socket!==current)return;
         delay=250;
@@ -258,7 +310,9 @@ export function createClipboard(options: ClipboardOptions) {
       };
       current.onerror=()=>{if(socket===current)current.close();};
       current.onclose=()=>{
+        clearTimeout(timeout);
         if(epoch!==socketEpoch||socket!==current)return;
+        if (supported) connection="clipboardReconnecting";
         socket=null;outbox=[];relay.close();cancelMirror(false);cancelCopy(new Error("Clipboard connection lost during copy."));
         if(pending){const old=pending;pending=null;clearTimeout(old.timer);old.reject(new Error("Clipboard connection lost."));}
         retry=setTimeout(()=>{retry=null;open();},delay);delay=Math.min(5000,delay*2);
@@ -315,27 +369,31 @@ export function createClipboard(options: ClipboardOptions) {
       if(current.kind==="text") {
         current.resolve(blob);
         if(current.write)await current.write;
-        else if(!rich) await navigator.clipboard.writeText(await blob.text());
+        else if(!rich) await writeLocal(await blob.text());
         if(rich && copy===current && options.ready()){
           const html=formatting(rich,await blob.text());
           try{
             if(!html || !navigator.clipboard?.write)throw Error();
             await navigator.clipboard.write([new ClipboardItem({"text/plain":blob,"text/html":new Blob([html],{type:"text/html"})})]);
-          }catch{if(!current.write && copy===current)await navigator.clipboard.writeText(await blob.text());}
+          }catch{if(!current.write && copy===current)await writeLocal(await blob.text());}
         }
       } else {
         current.reject(new Error("Image copy."));
-        if(typeof ClipboardItem==="undefined"||!navigator.clipboard?.write)throw new Error("Image clipboard write is unavailable.");
+        if(!canWriteImage())throw new Error("Image clipboard write is unavailable.");
         await navigator.clipboard.write([new ClipboardItem({"image/png":blob})]);
       }
       const key=await writtenKey(current.kind==="text"?await blob.text():blob);
       if(copy!==current||current.session!==options.session())return;
       mirroredKey=key;
+      access.succeeded("write");
       current.localComplete();
       if(copy===current){copy=null;options.message("Remote clipboard copied to this device.");}
     } catch(error) {
       const failure=error instanceof Error?error:new Error(String(error));current.localFailure(failure);
-      if(copy===current){copyError=failure;copy=null;options.message(`Clipboard synchronization failed: ${failure.message}`);}
+      if(copy===current){
+        if (current.kind==="text" || canWriteImage()) access.failed("write",error);
+        copyError=failure;copy=null;options.message(`Clipboard synchronization failed: ${failure.message}`);
+      }
     }
   }
   function receiveBinary(buffer:ArrayBuffer) {
@@ -395,7 +453,12 @@ export function createClipboard(options: ClipboardOptions) {
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { pending = null; reject(new Error("Clipboard transfer timed out.")); }, 10000);
       pending = { id, step, resolve, reject, timer };
-      if (!send({ ...command, id, step })) reset();
+      if (!send({ ...command, id, step })) {
+        // A failed transfer must not discard the session's reconnect timer.
+        clearTimeout(timer);
+        pending = null;
+        reject(new Error("Clipboard transfer interrupted."));
+      }
     });
   }
 
@@ -500,7 +563,7 @@ export function createClipboard(options: ClipboardOptions) {
       if (image) return perform(async () => image);
       if (options.ready()) { if(html && !shift)options.text(text,shift,html);else options.text(text,shift); }
     },
-    read(forceLocal=false,shift=options.shift?.()??false):Promise<void> {
+    read(forceLocal=false,shift=options.shift?.()??false,onRead?:()=>void):Promise<void> {
       cancelMirror();
       const current=copy,session=options.session();
       if(!forceLocal&&(current||copyError)) {
@@ -511,7 +574,19 @@ export function createClipboard(options: ClipboardOptions) {
         })();
       }
       if(forceLocal)copyError=null;
-      return perform(readLocal,shift);
+      return perform(async () => {
+        try {
+          const value = await readLocal();
+          if (session===options.session() && options.ready()) {
+            access.succeeded("read");
+            if (value) onRead?.();
+          }
+          return value;
+        } catch (error) {
+          if (session===options.session()) access.failed("read", error);
+          throw error;
+        }
+      },shift);
     },
   };
 }
