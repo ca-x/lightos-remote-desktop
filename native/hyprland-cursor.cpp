@@ -8,6 +8,9 @@
 #include <hyprland/src/protocols/types/Buffer.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/output/MonitorFrameScheduler.hpp>
+#include <hyprland/src/Compositor.hpp>
+#include <aquamarine/backend/Backend.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
@@ -231,8 +234,35 @@ static std::string quoted(const std::string& value) {
     }
     return result + '"';
 }
+// A missing frame callback can strand a new screenshare indefinitely, even
+// though the compositor and its input connection are still responsive. Run
+// on the compositor's IPC thread and let its own scheduler handle the frame.
+static std::string refreshCapture(const std::string& name) {
+    if (!g_pCompositor->m_sessionActive) return "idle";
+    for (const auto& monitor : State::monitorState()->monitors()) {
+        if (monitor->m_name != name) continue;
+        const auto& output = monitor->m_output;
+        if (!output || !monitor->enabled() || !monitor->m_dpmsStatus || monitor->isMirror() ||
+            monitor->m_renderingActive || !monitor->m_frameScheduler || monitor->m_lastPresentationTimer.getMillis() < 250 ||
+            !Screenshare::mgr()->outputCopyFBState(monitor).pendingMonitorFrames ||
+            (!output->needsFrame && !monitor->m_damage.hasChanged()))
+            return "idle";
+        // A nested Wayland host can withhold the callback for its last
+        // surface commit. Never compete with a pending hardware page flip.
+        const auto backend = output->getBackend();
+        if (!backend || (output->pendingPageFlip() && backend->type() != Aquamarine::AQ_BACKEND_WAYLAND))
+            return "idle";
+        g_pHyprRenderer->damageMonitor(monitor);
+        monitor->m_frameScheduler->onFrame();
+        return "refreshed";
+    }
+    return "idle";
+}
+
 static std::string snapshot(std::string request) {
     try {
+        static constexpr std::string_view refresh = "lightosindependentcursor refresh ";
+        if (request.starts_with(refresh)) return refreshCapture(request.substr(refresh.size()));
         uint64_t previous = 0;
         std::string name;
         std::istringstream(request) >> name >> previous;
