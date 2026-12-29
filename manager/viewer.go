@@ -59,6 +59,11 @@ var viewer = sync.OnceValue(func() viewerBundle {
 	bundle := viewerBundle{revision: hex.EncodeToString(sum.Sum(nil)), files: files}
 	// The manager and the device package are produced by the same viewer
 	// build. Never use an old or incomplete entry point with newer assets.
+	for _, name := range []string{"video-worker.js", "audio-worker.js", "audio-worklet.js"} {
+		if info, err := os.Stat(filepath.Join(viewerDirectory(), name)); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return viewerBundle{}
+		}
+	}
 	data, err := os.ReadFile(filepath.Join(viewerDirectory(), "index.html"))
 	if err == nil && len(data) <= 2<<20 {
 		page := string(data)

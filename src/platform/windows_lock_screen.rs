@@ -361,10 +361,14 @@ pub(in crate::platform) fn authorized() -> bool {
 const RECEIPT: &str = "lock-screen.protocol";
 #[cfg(not(feature = "windows-consent"))]
 const INSTALL_PROTOCOL: u8 = 7;
-// The managed service embeds its own viewer. Refresh v18 installations
-// to include clipboard reconciliation after returning to the foreground.
+// Service revisions are independent of PC and viewer releases. v18 added
+// console-user clipboard access. v19 changed only the embedded fallback UI.
 #[cfg(feature = "windows-consent")]
 const INSTALL_PROTOCOL: u8 = 19;
+#[cfg(feature = "windows-consent")]
+const MINIMUM_PROTOCOL: u8 = 18;
+#[cfg(not(feature = "windows-consent"))]
+const MINIMUM_PROTOCOL: u8 = INSTALL_PROTOCOL;
 
 fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
@@ -417,7 +421,7 @@ pub(in crate::platform) fn update_available() -> bool {
         let dir = executable_dir()?;
         let sid = current_user_sid()?;
         Ok(existing_service_owner(&dir, &sid)?
-            && installed_protocol(&dir, &sid)? != Some(INSTALL_PROTOCOL))
+            && installed_protocol(&dir, &sid)?.is_none_or(|v| v < MINIMUM_PROTOCOL))
     };
     check().unwrap_or(false)
 }

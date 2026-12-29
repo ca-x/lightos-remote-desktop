@@ -14,6 +14,12 @@ var desktopHeadEnd = regexp.MustCompile(`(?i)</head\s*>`)
 var desktopTitle = regexp.MustCompile(`(?is)<title(?:\s[^>]*)?>(.*?)</title\s*>`)
 
 func decorateDesktopPage(response *http.Response, user, name string, preview, managed bool) error {
+	return decorateViewer(response, user, name, preview, managed, "")
+}
+
+// A verified consent.v1 host authenticates the HTTP request before we replace
+// its fallback document. Keep its CSP, session mode and live capability checks.
+func decorateViewer(response *http.Response, user, name string, preview, managed bool, consentVersion string) error {
 	if response.StatusCode != http.StatusOK || !strings.Contains(response.Header.Get("Content-Type"), "text/html") || response.Header.Get("Content-Encoding") != "" {
 		return nil
 	}
@@ -26,7 +32,11 @@ func decorateDesktopPage(response *http.Response, user, name string, preview, ma
 	if len(body) > limit {
 		return http.ErrContentLength
 	}
-	text := desktopHTML(localViewerLinks(string(body)), user, name, preview, managed, false)
+	page := localViewerLinks(string(body))
+	if consentVersion != "" && viewer().page != "" {
+		page = strings.ReplaceAll(viewer().page, "__LIGHTOS_VERSION__", html.EscapeString(consentVersion))
+	}
+	text := desktopHTML(page, user, name, preview, managed, false)
 	// A LightOS instance has two entry points. Use the same stable instance
 	// reference here as on a direct /remote-desktop/<ref>/ navigation.
 	if preview && response.Request != nil && response.Request.URL != nil {

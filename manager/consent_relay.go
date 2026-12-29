@@ -274,7 +274,7 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id, path string, current hostRecord) bool {
+func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id, path string, current hostRecord, catalog *runtimeCatalog) bool {
 	h.mu.Lock()
 	live := h.hosts[id]
 	binding := h.consent[id]
@@ -338,7 +338,13 @@ func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id
 	}, Transport: transport, FlushInterval: -1, ModifyResponse: func(response *http.Response) error {
 		response.Header.Set("Cache-Control", "no-store")
 		if path == "" || path == "index.html" {
-			return decorateDesktopPage(response, current.owner, current.registration.displayName(), false, true)
+			version := ""
+			if catalog != nil && live.registration.Agent["target"] == "win32-x64" {
+				// The authenticated v1 relay, unlike ordinary PC registrations,
+				// has its own stable viewer contract across runtime versions.
+				version = catalog.Version
+			}
+			return decorateViewer(response, live.owner, live.registration.displayName(), false, true, version)
 		}
 		return nil
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {

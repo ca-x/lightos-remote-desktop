@@ -390,7 +390,7 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request, catalog *ru
 		http.Error(w, "请从另一台设备连接此远程桌面。 / Connect to this desktop from another device.", http.StatusForbidden)
 		return
 	}
-	if h.proxyConsent(w, r, id, path, record) {
+	if h.proxyConsent(w, r, id, path, record, catalog) {
 		return
 	}
 	// An actual same-origin navigation can use the bundled page. Never
