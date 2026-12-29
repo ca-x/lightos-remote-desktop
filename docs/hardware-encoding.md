@@ -4,14 +4,34 @@ The viewer saves the video transport and codec separately on the local device.
 
 | Video transport | Codecs | If the media path fails |
 | --- | --- | --- |
-| Auto (default) | WebRTC with H.265 or H.264, WebSocket with H.264 or JPEG | WebSocket can show a preview during negotiation and take over if WebRTC fails. |
+| Auto (default) | WebRTC with H.265 or H.264, WebSocket with optional Main10 HDR10, H.264 or JPEG | WebSocket can show a preview during negotiation and take over if WebRTC fails. |
 | WebRTC | H.265 or H.264 | Retry or explicitly change the transport. No WebSocket pictures are sent. |
-| WebSocket | H.264 or JPEG | Reconnect over WebSocket without negotiating WebRTC. |
+| WebSocket | Optional Main10 HDR10, H.264 or JPEG | Reconnect over WebSocket without negotiating WebRTC. |
 
 WebRTC can still use a WebSocket for signaling and control. HEVC requires a
 compatible receiver and a verified host encoder. When a transport excludes
 the preferred codec, the viewer selects a compatible codec for that connection
 and keeps the saved preference. See [transport settings](management-lpk.md#画面传输方式).
+
+## Optional HDR10 on WebSocket
+
+Set `LIGHTOS_REMOTE_HDR_FFMPEG` on the host to the absolute path of a trusted
+FFmpeg executable with 10-bit libx265 support. Leave the codec and encoder on
+Auto and use Auto or WebSocket transport. The host keeps an SDR representation
+for previews and fallback. This optional software encoding path increases CPU
+and memory usage. Explicit WebRTC sessions continue using the existing profiles.
+
+The source must provide high-depth pixels. Windows uses Desktop Duplication
+on an HDR output with FP16 support. macOS 15 and later use ScreenCaptureKit
+on an extended-range screen. Linux Portal needs PipeWire XRGB210LE with
+BT.2020 primaries and SMPTE ST 2084 transfer metadata. Missing color metadata
+leaves the stream in SDR.
+
+The viewer checks the high dynamic range media query, extended float16
+canvas and WebCodecs. Check the connection details after the first decoded
+frame. HDR10 requires decoded PQ and BT.2020. A decoder or encoder failure
+falls back to SDR. Validate actual brightness, gradients and colors on a
+calibrated HDR display. A Main10 bitstream alone cannot verify presentation.
 
 ## Native hardware encoding
 

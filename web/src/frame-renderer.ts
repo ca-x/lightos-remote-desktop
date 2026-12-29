@@ -123,7 +123,7 @@ export function createFrameRenderer(hooks: RendererHooks) {
     pendingSurfaceFrame = null;
     try {
       const drawStart = draw(frame, frame.displayWidth, frame.displayHeight, id);
-      recordFrame("H.264", drawStart, id, false, started, decoded);
+      recordFrame(String(frame.colorSpace?.transfer) === "pq" && String(frame.colorSpace?.primaries) === "bt2020" ? "HEVC Main10" : "H.264", drawStart, id, false, started, decoded);
     } finally { frame.close(); }
   }
 

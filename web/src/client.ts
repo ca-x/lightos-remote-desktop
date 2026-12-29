@@ -45,7 +45,26 @@ export function createClient(options: ClientOptions = {}) {
   canvas.setAttribute("inputmode", "none");
   const preview = createSessionPreview(canvas);
   // Android's low-latency canvas path can fail to present the desktop layer.
-  const drawing = canvas.getContext("2d", { alpha: false, desynchronized: !isAndroidPlatform() });
+  const hdrDisplay = window.matchMedia?.("(dynamic-range: high)");
+  const hdrCanvas = canvas as HTMLCanvasElement & {configureHighDynamicRange?(options:{mode:"extended"}):void};
+  const wideColor = hdrDisplay?.matches && typeof hdrCanvas.configureHighDynamicRange === "function";
+  const drawing = canvas.getContext("2d", { alpha: false, desynchronized: !isAndroidPlatform(),
+    ...(wideColor ? {colorSpace:"display-p3" as const, colorType:"float16"} : {}) });
+  let hdrSurface = false;
+  if (wideColor && drawing) {
+    try {
+      const attributes = drawing.getContextAttributes() as CanvasRenderingContext2DSettings & {colorType?:string};
+      if (attributes.colorType === "float16" && attributes.colorSpace === "display-p3") {
+        hdrCanvas.configureHighDynamicRange!({mode:"extended"});
+        hdrSurface = true;
+      }
+    } catch { /* SDR presentation remains available */ }
+  }
+  let hostHDR = false, hdrRejected = false;
+  const wantHDR = () => hostHDR && !hdrRejected && hdrSurface && hdrDisplay?.matches &&
+    transportPreference !== "webrtc" && videoPreference === "auto" && backendPreference === "auto" &&
+    lockScreenEpoch === null && !windowsConsent;
+
   const viewport = element("viewport");
   const textBox = element("text");
   const controls = ["apply-size", "keyboard-capture", "send-shortcut"] as const;
@@ -177,6 +196,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function offerPeer(avcOnly = false) {
+    if (wantHDR()) return;
     if (openingVideo !== null || !ready || desktopPaused || windowsConsent || connection.switching || viewportTimeout !== null ||
         transportPreference === "websocket" || videoPreference === "jpeg") return;
     if (!rtcAvailable || typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) {
@@ -1013,14 +1033,15 @@ export function createClient(options: ClientOptions = {}) {
       lastDraw = drawn;
       if (refreshFrame === null) refreshFrame = requestAnimationFrame(onRefresh);
     }
-    const socketVideo = !rtc && codec === "H.264";
+    const socketVideo = !rtc && (codec === "H.264" || codec === "HEVC Main10");
+    const range = codec === "HEVC Main10" ? "HDR10" : "SDR";
     // The initial socket stream may have used a different codec and backend.
     // Report the last decoded video, never a preference or an SDP offer.
     if (codec !== "PNG") {
       const backend = codec === "JPEG" ? "TurboJPEG" : activeBackend && (encoderNames[activeBackend] ?? activeBackend);
-      setText("encoder-status", [codec, backend, rtc ? "" : socketFallback].filter(Boolean).join(" · "));
+      setText("encoder-status", [codec, range, backend, rtc ? "" : socketFallback].filter(Boolean).join(" · "));
     }
-    const parts = [rtc ? "WebRTC · " + codec : socketVideo ? "WebSocket · H.264" : codec, canvas.width + " × " + canvas.height];
+    const parts = [rtc ? "WebRTC · " + codec : socketVideo ? "WebSocket · " + codec : codec, ...(codec === "JPEG" || codec === "PNG" ? [] : [range]), canvas.width + " × " + canvas.height];
     if ((socketVideo || rtc) && activeBackend) {
       parts.push(encoderNames[activeBackend] ?? activeBackend);
       // WebCodecs reports the selected preference, not the running decoder.
@@ -1346,6 +1367,7 @@ export function createClient(options: ClientOptions = {}) {
   function resetSession() {
     if (portalMonitors) selectedOutput = null;
     portalMonitors = changingMonitor = false;
+    hostHDR = hdrRejected = false;
     penInput = false;
     focusProbe = false;
     setRemoteFocus("none");
@@ -1623,6 +1645,8 @@ export function createClient(options: ClientOptions = {}) {
         setRemoteFocus(value.kind === "password" || value.kind === "text" ? value.kind : "none", value.rect);
     } else if (value.type === "ready") {
       portalMonitors = value.portal_monitors === true;
+      hostHDR = value.hdr10 === true;
+      hdrRejected = false;
       penInput = value.pen_input === true;
       focusProbe = value.focus_probe === true;
       // A proxy or an older host may have discarded a source request. Do not
@@ -2045,6 +2069,7 @@ export function createClient(options: ClientOptions = {}) {
     waitingForBackend = true;
     videoRequestId += 1;
     send({ type: "video", codec,
+      ...(codec === "h264" && wantHDR() ? {hdr10:true} : {}),
       ...(backendSelection && codec === "h264" ? { backend: backendPreference } : {}),
       ...(rejected ? { rejected_backend: rejected, decoder_failure: failure } : {}),
       ...(videoRequestIds ? { request_id: videoRequestId } : {}),
@@ -2128,7 +2153,16 @@ export function createClient(options: ClientOptions = {}) {
     }
   });
 
+  hdrDisplay?.addEventListener?.("change", () => {
+    if (ready && hostHDR && !desktopPaused && !destroyed) requestPreferredVideo();
+  }, {signal:listeners.signal});
+
   function fallbackVideo(reason = "H264 decoding failed", invalidConfig = false) {
+    if (activeBackend === "libx265" && !hdrRejected) {
+      hdrRejected = true;
+      requestPreferredVideo();
+      return;
+    }
     if (transportPreference === "webrtc") return;
     closeVideo();
     if (document.hidden) { waitingForBackend = true; return; }
@@ -2151,12 +2185,14 @@ export function createClient(options: ClientOptions = {}) {
     message("H.264 is unavailable; using compatible JPEG video.");
   }
 
-  async function configureVideo(value: {codec: string; width: number; height: number; backend?: string; fallback_reason?: string; request_id?: number}) {
+  async function configureVideo(value: {hdr10?: boolean; codec: string; width: number; height: number; backend?: string; fallback_reason?: string; request_id?: number}) {
     if (videoRequestIds && value.request_id !== videoRequestId) return;
     closeVideo();
     if (!waitingForFrame) renderer.discardJpeg();
     waitingForBackend = false;
-    activeBackend = typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
+    const hdr = value.hdr10 === true && value.codec === "hev1.2.4.L153.B0";
+    if (!hdr && wantHDR() && value.fallback_reason?.startsWith("HDR10")) hdrRejected = true;
+    activeBackend = hdr ? "libx265" : typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
     socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";
     if (value.codec === "jpeg") return;
     const key=[activeBackend,value.codec,value.width,value.height].join("/");
@@ -2164,7 +2200,7 @@ export function createClient(options: ClientOptions = {}) {
       resetDecodeAttempt();
       decodeAttempt.key=key;
     }
-    if (!/^avc1\.[0-9a-f]{6}$/i.test(value.codec) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo("Invalid H.264 configuration",true); return; }
+    if ((hdr ? !wantHDR() : !/^avc1\.[0-9a-f]{6}$/i.test(value.codec)) || !window.VideoDecoder || !validDimensions(value.width, value.height)) { fallbackVideo("Invalid H.264 configuration",true); return; }
     const token = videoToken;
     const session = generation;
     configuringVideo = true;
@@ -2179,6 +2215,12 @@ export function createClient(options: ClientOptions = {}) {
         output(frame) {
           if (token !== videoToken || session !== generation || !ready || desktopPaused || destroyed) {
             frame.close();
+            return;
+          }
+          if (hdr && (String(frame.colorSpace?.transfer) !== "pq" || String(frame.colorSpace?.primaries) !== "bt2020" ||
+              (frame.format && !frame.format.includes("P10")))) {
+            frame.close();
+            fallbackVideo("Decoder did not preserve HDR10");
             return;
           }
           if (!validDimensions(frame.displayWidth, frame.displayHeight)) {
