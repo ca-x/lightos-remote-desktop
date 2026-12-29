@@ -14,6 +14,8 @@ use lightos_remote_desktop::{
     server::{AppState, router},
 };
 
+#[cfg(target_os = "linux")]
+mod linux_cli;
 mod managed_log;
 
 #[derive(Parser)]
@@ -25,6 +27,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    #[cfg(target_os = "linux")]
+    #[command(flatten)]
+    Linux(linux_cli::Command),
     #[command(about = "Keep device management online; start desktop capture only on request")]
     Agent(lightos_remote_desktop::agent::Options),
     #[command(
@@ -190,6 +195,8 @@ async fn main() -> Result<()> {
         _ => {}
     }
     match cli.command {
+        #[cfg(target_os = "linux")]
+        Action::Linux(command) => command.run(),
         Action::Agent(options) => lightos_remote_desktop::agent::run(options).await,
         Action::Permissions { request, config } => {
             let dispatch = if request {

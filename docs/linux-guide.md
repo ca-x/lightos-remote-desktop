@@ -11,6 +11,23 @@
 
 全新服务安装默认监听 8766 端口。请在本机以管理员权限查看 `/etc/lightos/remote-desktop.env` 中的登录信息，妥善保管凭据。通过网关访问时使用 HTTPS 和 WSS，保留 Host 和配置的 URL 前缀。
 
+## 管理独立安装
+
+以下命令针对 systemd 独立服务。由微服管理的设备继续在管理页配置和更新。
+
+| 命令 | 行为 |
+| --- | --- |
+| `sudo lightos-remoted start` | 启动持久桌面和传输服务 |
+| `sudo lightos-remoted stop` | 停止传输，保留桌面和应用 |
+| `sudo lightos-remoted direct status` | 显示配置的地址和端口 |
+| `sudo lightos-remoted direct on --address 192.168.1.20 --port 8766` | 绑定本机指定地址。省略地址会监听所有 IPv4 接口 |
+| `sudo lightos-remoted direct off` | 仅监听本机回环地址 |
+| `sudo lightos-remoted direct port 8766` | 保持当前地址并修改端口 |
+| `lightos-remoted update --check` 和 `lightos-remoted update` | 使用 yay 或 paru 检查、更新 AUR 包，使用普通用户运行 |
+| `lightos-remoted wake MAC` | 向本地网络发送一次唤醒广播。发送成功不能证明设备已经启动 |
+
+直连沿用现有凭据。更改配置会尝试重启已运行的传输服务，当前连接可能中断。原生配置覆盖监听参数时命令会报告冲突。
+
 ## 迁移旧版手动安装
 
 仅适用于已安装 `lightos-remoted-bin`，但旧服务仍在运行的情况。AUR 检测到旧安装时会跳过激活。**切换会结束旧桌面中的应用。请先保存工作，改用本机终端或独立 SSH 会话操作。** 以下步骤使用同一个 shell，任一步失败都应先排查再继续。
