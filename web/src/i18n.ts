@@ -197,6 +197,10 @@ const zh: Record<keyof typeof en, string> = {
 };
 
 const clientPairs: [string, string][] = [
+  ["GNOME unlock failed. Unlock locally or retry later.", "GNOME 解锁失败，请在本机解锁或稍后重试。"],
+  ["Use HTTPS to unlock the GNOME desktop.", "请通过 HTTPS 连接后解锁 GNOME 桌面。"],
+  ["Unlock failed. Try again.", "解锁失败，请重试。"], ["Unlock GNOME desktop", "解锁 GNOME 桌面"],
+  ["Remote computer password", "被控电脑登录密码"], ["Unlock", "解锁"], ["Cancel","取消"],
   ["WebRTC video is unavailable. Retry or change the video transport in settings.", "WebRTC 画面连接失败。请重试，或在设置中更改画面传输方式。"],
   ["Windows policy does not allow remote Ctrl+Alt+Del.", "Windows 系统策略不允许远程发送 Ctrl+Alt+Del。"],
   ["Enable or update lock screen access on this PC first.", "请先在被控电脑上启用或更新锁屏访问服务。"],

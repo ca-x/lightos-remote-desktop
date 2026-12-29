@@ -1304,7 +1304,9 @@ export function createClient(options: ClientOptions = {}) {
     pointer.reset();
   }
 
+  let unlockDialog:HTMLDialogElement|null=null;
   function resetSession() {
+    unlockDialog?.remove();unlockDialog=null;
     securityOptionsSupported = false;
     virtualDisplaySocketSetup = false;
     virtualDisplayReply?.("failed");
@@ -1453,6 +1455,49 @@ export function createClient(options: ClientOptions = {}) {
     let value;
     try { value = JSON.parse(raw); } catch { message("Invalid server JSON."); return; }
     if (!value || typeof value !== "object") return;
+    if(value.type==="gnome_unlock" && !ready && connection.socket) {
+      const socket=connection.socket;
+      if(!window.isSecureContext || !socket.url.startsWith("wss:")){
+        connection.stop();socket.close();
+        message("Use HTTPS to unlock the GNOME desktop.");
+        return;
+      }
+      connection.initializing=true;
+      authorizationPending=true;
+      discardPicture();
+      preview.invalidate(false);
+      unlockDialog?.remove();
+      const dialog=document.createElement("dialog");
+      unlockDialog=dialog;
+      dialog.className="gnome-unlock";
+      const form=document.createElement("form");
+      const title=document.createElement("strong");
+      title.textContent=translate(value.retry?"Unlock failed. Try again.":"Unlock GNOME desktop");
+      const password=document.createElement("input");
+      password.type="password";
+      password.required=true;
+      password.maxLength=512;
+      password.autocomplete="off";
+      password.placeholder=translate("Remote computer password");
+      password.setAttribute("aria-label",password.placeholder);
+      const actions=document.createElement("div");
+      const cancel=document.createElement("button");
+      cancel.type="button";cancel.textContent=translate("Cancel");
+      const submit=document.createElement("button");
+      submit.type="submit";submit.textContent=translate("Unlock");
+      const abort=()=>{password.value="";dialog.remove();if(socket===connection.socket)disconnect();};
+      cancel.onclick=abort;dialog.oncancel=abort;
+      form.onsubmit=event=>{
+        event.preventDefault();
+        if(socket!==connection.socket||socket.readyState!==WebSocket.OPEN)return;
+        const bytes=new TextEncoder().encode(password.value);
+        password.value="";
+        try{socket.send(bytes);}finally{bytes.fill(0);dialog.remove();unlockDialog=null;}
+      };
+      actions.append(cancel,submit);form.append(title,password,actions);dialog.append(form);
+      document.body.append(dialog);dialog.showModal();password.focus();
+      return;
+    }
     if (value.type === "virtual_display_setup") {
       virtualDisplayReply?.(value.accepted === true ? "accepted" : value.needs_access === true ? "needs_access" : "failed");
       return;

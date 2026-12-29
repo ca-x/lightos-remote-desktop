@@ -986,6 +986,19 @@ async fn upgrade(
             *owner = Some(BrowserController { cancelled: takeover.clone(), target: selected_target.clone() });
             drop(owner);
             let mut lease = ControllerLease { state: state.clone() };
+            #[cfg(target_os="linux")]
+            if request.desktop.unwrap_or(state.desktop)==DesktopMode::Physical
+                && (state.config.on_demand_desktops() || state.backend.kind()==crate::backend::BackendKind::Portal) {
+                let unlocked=tokio::select!{
+                    biased;
+                    _=takeover.cancelled()=>return,
+                    outcome=timeout(Duration::from_secs(120),crate::backend::guarded::unlock::before_capture(state.config.clone(),&mut socket))=>outcome,
+                };
+                if !matches!(unlocked,Ok(Ok(()))){
+                    let _=socket.send(Message::Text(json!({"type":"error","message":"GNOME unlock failed. Unlock locally or retry later.","retryable":false}).to_string().into())).await;
+                    return;
+                }
+            }
             // Probe only the encoders, in parallel with desktop startup. The
             // authorized controller still owns all capture and frame delivery.
             let codecs = state.codec_capabilities.clone();

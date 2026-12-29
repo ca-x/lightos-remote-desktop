@@ -177,7 +177,12 @@ Physical mode cannot change monitor resolution, from either UI or server
 protocol. Physical audio uses the selected session’s PulseAudio/PipeWire-Pulse
 output monitor when available; it never falls back to a microphone or the
 virtual desktop’s private sink. Clipboard/input target the exact
-selected session. No host desktop is started, stopped, unlocked or reconfigured.
+selected session. The viewer does not start, stop or reconfigure the host desktop.
+For an existing locked GNOME login with saved Portal approval, a WSS viewer
+can submit the current user's password to the local gdm-password PAM policy
+via /usr/bin/pamtester. After authentication and account checks, the service
+rechecks the login and requests logind unlock. Five attempts per service
+process per minute are permitted. A fresh Portal session is still required.
 Where logind identifies the exact target, physical locks clear video and release
 input; the connection remains open for unlock and cannot return cached frames
 or clipboard results across a lock transition. Failure to query a running

@@ -235,8 +235,23 @@ impl HostPlatform for LinuxHost {
     ) -> Result<BackendReport> {
         let target = Session::physical_target(config)?;
         let report = backend::probe(&target, true, cancelled)?;
-        if let Some(selected) = report.selected {
-            backend::guarded::require_attachable(&target, selected)?;
+        if let Some(selected) = report.selected
+            && let Err(error) = backend::guarded::require_attachable(&target, selected)
+        {
+            // Discovery can expose an existing, unlockable GNOME login. Real
+            // capture below still requires an unlocked session.
+            if selected != BackendKind::Portal
+                || !error
+                    .downcast_ref::<backend::CapabilityError>()
+                    .is_some_and(|e| e.code == "session_locked")
+                || !report
+                    .candidates
+                    .iter()
+                    .any(|c| c.backend == selected && c.authorized == Some(true))
+                || !backend::guarded::unlock::available(&target)
+            {
+                return Err(error);
+            }
         }
         Ok(report)
     }

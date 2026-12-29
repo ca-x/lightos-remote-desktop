@@ -1,4 +1,5 @@
 //! Track the exact physical login and let native backends reach its lock screen.
+pub(crate) mod unlock;
 use super::{BackendKind, DesktopBackend, Frame, InputCommand, InputGuard};
 use anyhow::{Context, Result, bail, ensure};
 use display_control::SessionTarget;
