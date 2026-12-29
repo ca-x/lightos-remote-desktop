@@ -49,7 +49,10 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     usable: "可用", details: "查看原因", permissionTitle: "桌面访问检查", diagnosticDetails: "诊断详情", recheck: "刷新状态", rechecking: "正在检查…", checkRequested: "设备状态会根据后台检查结果自动更新。", close: "关闭",
     connectionHelp: "首次使用请先申请权限。", enableConnectionHelp: "可先申请权限，再开启远程桌面。", currentConnectionHelp: "可在此申请权限，授权后从另一台设备连接。",
     authorizeAt: name => `请在「${name}」电脑的系统窗口中允许屏幕与输入访问。当前页面会显示申请结果。`, authorizationSuccess: "已授权。现在可以连接桌面。", authorizationPending: "正在等待被控电脑确认…", authorizationIncomplete: "授权尚未完成。请处理被控电脑上的系统提示，或重新申请。", authorizationNotSaved: "系统没有保存这次授权，连接桌面时仍需确认。", retryAuthorization: "重新申请", authorizationUpdate: "请先更新这台设备的远程桌面，再使用独立授权入口。", authorizationNotStarted: "申请尚未启动，请稍后重试。",
-    permissionHelp: { session_unavailable: "无法定位当前登录的图形桌面。请在这台电脑登录桌面，并从该桌面启动客户端后重新检查。", portal_unavailable: "系统没有可用的桌面共享组件。请检查 xdg-desktop-portal 及与当前桌面匹配的后端是否已安装并可运行。", portal_session_mismatch: "暂时无法连接这台电脑的桌面，会自动重新检查。若持续失败，可点击“重新检查”或提供诊断详情。", portal_input_unavailable: "当前桌面共享组件不支持键盘与鼠标控制，需要支持远程控制的桌面后端。", portal_capture_unavailable: "当前桌面共享组件不支持显示器采集，请检查或更新对应的桌面后端。", portal_cursor_unavailable: "当前桌面共享组件缺少所需的光标支持，请检查或更新对应的桌面后端。", portal_timeout: "桌面共享服务没有及时响应。请重新检查，并确认当前图形会话的桌面共享服务正常运行。", capture_unavailable: "当前图形会话没有可用的屏幕与输入接口。请查看诊断详情，检查会话配置和桌面共享组件。" },
+    permissionHelp: {
+      unlock_pam_missing: "GNOME 已锁屏。请安装 pamtester 并检查 gdm-password 认证配置，或在被控电脑上解锁。",
+      unlock_grant_required: "GNOME 已锁屏。请先在被控电脑上解锁并授权桌面共享，再重新连接。",
+      session_unavailable: "无法定位当前登录的图形桌面。请在这台电脑登录桌面，并从该桌面启动客户端后重新检查。", portal_unavailable: "系统没有可用的桌面共享组件。请检查 xdg-desktop-portal 及与当前桌面匹配的后端是否已安装并可运行。", portal_session_mismatch: "暂时无法连接这台电脑的桌面，会自动重新检查。若持续失败，可点击“重新检查”或提供诊断详情。", portal_input_unavailable: "当前桌面共享组件不支持键盘与鼠标控制，需要支持远程控制的桌面后端。", portal_capture_unavailable: "当前桌面共享组件不支持显示器采集，请检查或更新对应的桌面后端。", portal_cursor_unavailable: "当前桌面共享组件缺少所需的光标支持，请检查或更新对应的桌面后端。", portal_timeout: "桌面共享服务没有及时响应。请重新检查，并确认当前图形会话的桌面共享服务正常运行。", capture_unavailable: "当前图形会话没有可用的屏幕与输入接口。请查看诊断详情，检查会话配置和桌面共享组件。" },
   } : {
     orderHint: "Drag or use the arrow keys to reorder devices", orderFailed: "Could not save the device order. Please try again.",
     title: "Lazycat Remote", subtitle: "The Lazycat network protects your privacy and data security.", devices: "Online devices", empty: "No online devices",
@@ -92,7 +95,10 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     usable: "Available", details: "View details", permissionTitle: "Desktop access check", diagnosticDetails: "Diagnostic details", recheck: "Refresh status", rechecking: "Checking…", checkRequested: "Device status updates automatically from background checks.", close: "Close",
     connectionHelp: "Request permissions before first use.", enableConnectionHelp: "You can approve permissions before enabling the desktop.", currentConnectionHelp: "Approve permissions here, then connect from another device.",
     authorizeAt: name => `Allow screen and input access in the system dialog on “${name}”. The result will appear here.`, authorizationSuccess: "Permissions approved. You can now connect to the desktop.", authorizationPending: "Waiting for approval on the controlled computer…", authorizationIncomplete: "Approval is not complete. Respond to the system dialog on the controlled computer or request again.", authorizationNotSaved: "The system did not retain this approval. Confirmation is still needed when connecting.", retryAuthorization: "Request again", authorizationUpdate: "Update this device's desktop runtime before requesting permissions here.", authorizationNotStarted: "The request has not started. Try again shortly.",
-    permissionHelp: { session_unavailable: "The logged-in graphical desktop could not be located. Sign in to that desktop, launch the client there and check again.", portal_unavailable: "Desktop sharing services are unavailable. Check that xdg-desktop-portal and the backend for this desktop are installed and running.", portal_session_mismatch: "The system desktop service is temporarily unavailable. Checks retry automatically; you can also select Check again.", portal_input_unavailable: "The sharing service does not support keyboard and mouse control. A remote-control-capable desktop backend is required.", portal_capture_unavailable: "The sharing service does not support monitor capture. Check or update the desktop backend.", portal_cursor_unavailable: "The sharing service lacks the required cursor support. Check or update the desktop backend.", portal_timeout: "The sharing service did not respond in time. Check again and verify that the service is running in the selected graphical session.", capture_unavailable: "No usable screen and input interface was found. Review the diagnostic details and check the graphical session and desktop sharing services." },
+    permissionHelp: {
+      unlock_pam_missing: "GNOME is locked. Install pamtester and check the gdm-password PAM service, or unlock locally.",
+      unlock_grant_required: "GNOME is locked. Unlock locally and authorize desktop sharing before reconnecting.",
+      session_unavailable: "The logged-in graphical desktop could not be located. Sign in to that desktop, launch the client there and check again.", portal_unavailable: "Desktop sharing services are unavailable. Check that xdg-desktop-portal and the backend for this desktop are installed and running.", portal_session_mismatch: "The system desktop service is temporarily unavailable. Checks retry automatically; you can also select Check again.", portal_input_unavailable: "The sharing service does not support keyboard and mouse control. A remote-control-capable desktop backend is required.", portal_capture_unavailable: "The sharing service does not support monitor capture. Check or update the desktop backend.", portal_cursor_unavailable: "The sharing service lacks the required cursor support. Check or update the desktop backend.", portal_timeout: "The sharing service did not respond in time. Check again and verify that the service is running in the selected graphical session.", capture_unavailable: "No usable screen and input interface was found. Review the diagnostic details and check the graphical session and desktop sharing services." },
   };
   const controlFailures = new Set([
     "update_confirmation_required", "client_update_required", "device_unavailable",
@@ -396,8 +402,12 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
   const connectionConsent = item => linuxDevice(item) && (item.permissions?.backend === "portal" || item.permissions?.request_mode === "on_connection" || item.requires_consent === true) && ![item.permissions?.screen, item.permissions?.input].every(value => value === "granted");
   function permissionHelp(item) {
     if (!linuxDevice(item) || !item.installed) return "";
+    const reason = item.permissions?.reason_code;
+    if (["unlock_pam_missing", "unlock_grant_required", "session_unavailable", "session_locked"].includes(reason)) {
+      const detail = reason === "session_locked" ? copy.physicalLocked : copy.permissionHelp[reason];
+      return item.permissions.virtual_available ? detail + " " + copy.virtualAvailable : detail;
+    }
     if (item.permissions?.virtual_available === true) return copy.virtualAvailable;
-    if (item.permissions?.reason_code === "session_locked") return copy.physicalLocked;
     if (connectionConsent(item)) return item.current_device ? copy.currentConnectionHelp : item.access_enabled ? copy.connectionHelp : copy.enableConnectionHelp;
     if (item.permissions?.can_start === false) return copy.permissionHelp[item.permissions.reason_code] || copy.permissionHelp.capture_unavailable;
     return "";
@@ -636,7 +646,8 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     }
     const processing = Boolean(pending);
     const linux = linuxDevice(item), deferred = connectionConsent(item), unavailable = linux && item.installed && permissions.can_start === false;
-    const physicalUnavailable = linux && permissions.reason_code === "session_locked";
+    const physicalLocked = linux && ["session_locked", "unlock_pam_missing", "unlock_grant_required"].includes(permissions.reason_code);
+    const physicalUnavailable = physicalLocked || linux && permissions.reason_code === "session_unavailable";
     p.name.textContent = item.name; p.name.title = item.name;
     const icon = platformIcon(item);
     p.icon.dataset.platform = icon; p.icon.alt = platformNames[icon]; p.icon.title = platformNames[icon];
@@ -672,7 +683,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     else if (item.kind === "device" && !item.installed) badge = "not_installed";
     else if (item.managed && !stopping && !stopPending) {
       if (!item.access_enabled) badge = "disabled";
-      else if (permissions.reason_code === "session_locked") badge = "locked";
+      else if (physicalLocked || permissions.reason_code === "session_locked") badge = "locked";
       else if (!["starting", "locked", "error", "permission_required"].includes(state)) {
         if (item.current_device) badge = "currentDevice";
         else if (canConnect) badge = "running";
@@ -705,6 +716,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     const permissionNote = lockUnavailable ? windowsPermissionMessage
       : permissionAction === "refresh" ? copy.windowsServiceHint
       : permissionAction === "driver" ? copy.windowsDriverHint
+      : physicalUnavailable ? permissionHelp(item)
       : linux && unavailable && !deferred ? permissions.reason || permissionHelp(item)
       : (windowsAccess || windowsAccessPending) && !item.windows_consent && !permissionError ? copy.windowsApprovalHint : "";
     const settingsBusy = item.online === false || processing || active;
