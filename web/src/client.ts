@@ -447,7 +447,12 @@ export function createClient(options: ClientOptions = {}) {
       return 0;
     }
   });
-  const clipboard = createClipboard({ send, onState: options.onClipboardState, ready: () => ready && !desktopPaused && !adjustingDisplay() && lockScreenEpoch === null && !destroyed, session: () => generation,
+  function notifyViewer(value: string) {
+    message(value);
+    options.onSecurityNotice?.(translate(value));
+  }
+
+  const clipboard = createClipboard({ send, downloadNotice: notifyViewer, onState: options.onClipboardState, ready: () => ready && !desktopPaused && !adjustingDisplay() && lockScreenEpoch === null && !destroyed, session: () => generation,
     images: () => imageClipboard, rich:()=>richClipboard, binary:()=>binaryClipboard, release, text: pasteText, message, signal: listeners.signal, shift: () => localPasteShift });
 
   function desktopLabel() {

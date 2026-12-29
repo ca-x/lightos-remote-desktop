@@ -137,6 +137,9 @@ impl Offer {
     pub fn expired(&self) -> bool {
         self.touched.elapsed() >= TTL
     }
+    pub fn in_progress(&self) -> bool {
+        !self.expired() && self.entries.iter().flatten().any(|file| file.sent > 0)
+    }
     pub fn describe(&self) -> serde_json::Value {
         let files: Vec<_> = self
             .entries

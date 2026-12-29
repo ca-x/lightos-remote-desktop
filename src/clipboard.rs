@@ -319,6 +319,20 @@ pub(crate) async fn connection(
                 break;
             }
             let message = match result {
+                Ok(Some(CopyData::Files(_))) if files.as_ref().is_some_and(|f| f.in_progress()) => {
+                    // Keep the existing handles and offsets. Never queue additional files
+                    // on a busy clipboard channel or interrupt an active download.
+                    timeout(
+                        Duration::from_secs(15),
+                        writer.send(Message::Text(
+                            serde_json::json!({"type":"clipboard_files_busy"})
+                                .to_string()
+                                .into(),
+                        )),
+                    )
+                    .await??;
+                    serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":false})
+                }
                 Ok(Some(CopyData::Files(paths))) => {
                     files = tokio::time::timeout(
                         Duration::from_secs(5),

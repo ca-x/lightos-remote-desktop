@@ -35,14 +35,20 @@ export function createDownloads(send:(command:Record<string,unknown>)=>boolean, 
     if(!send({type:"clipboard_download",offer,index:current.index,offset:current.received}))fail();
   }
   function receive(value:Record<string,unknown>) {
+    if(value.type==="clipboard_files_busy"){
+      message(i18n.t("downloadBusy"));return true;
+    }
     if(value.type==="clipboard_files_unavailable"){
-      clear();message(i18n.t("downloadLimit"));return true;
+      const interrupted=current!==null;
+      clear();message((interrupted?i18n.t("downloadInterrupted")+" ":"")+i18n.t("downloadLimit"));return true;
     }
     if(value.type==="clipboard_download_failed"){
       if(current && offer===value.offer && current.index===value.index)fail();
       return true;
     }
     if(value.type!=="clipboard_files")return false;
+    // Another copy can reach the host before our first chunk request.
+    if(current)message(i18n.t("downloadInterrupted"));
     clear();
     if(!Number.isSafeInteger(value.offer)||!Array.isArray(value.files)||!value.files.length||value.files.length>32)return true;
     if(value.files.some(item=>!item||typeof item.name!=="string"||!Number.isSafeInteger(item.size)||item.size<0||item.size>128*1024*1024))return true;

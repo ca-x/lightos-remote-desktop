@@ -20,6 +20,7 @@ interface ClipboardOptions {
   release: () => void;
   text: (value: string, shift?: boolean, html?:string) => void;
   message: (value: string) => void;
+  downloadNotice?: (value: string) => void;
   shift?: () => boolean;
   signal?: AbortSignal;
   onState?: (state: ClipboardState) => void;
@@ -73,7 +74,7 @@ export function createClipboard(options: ClipboardOptions) {
     if (socket.bufferedAmount>262144) {socket.close(4001,"Clipboard backpressure");return false;}
     try {socket.send(JSON.stringify(command));return true;}catch{return false;}
   }
-  const downloads=createDownloads(send,options.message);
+  const downloads=createDownloads(send,options.downloadNotice ?? options.message);
   options.signal?.addEventListener("abort",()=>downloads.clear(),{once:true});
   function cancelMirror(notify=true) {
     mirrorEpoch++;

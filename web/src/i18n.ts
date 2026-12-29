@@ -3,6 +3,8 @@ import { initReactI18next } from "react-i18next";
 import { languageKey, languages, readPreference, resolveLanguage } from "./preferences";
 
 const en = {
+  downloadBusy:"Download in progress. Copy the new files again after it finishes.",
+  downloadInterrupted:"The file list changed. Copy the original files again to restart the download.",
   downloadLimit:"Copy up to 32 readable local files, each at most 128 MiB. Folders and links are unsupported.",
   downloadFiles:"Files copied on the remote desktop", download:"Download", cancelDownload:"Cancel download", downloadFailed:"Download failed. Copy the files again and retry.",
   activateIME: "Tap to open the system keyboard", shortcutSettings:"Customize shortcuts", addShortcut:"Add shortcut", editShortcut:"Edit shortcut",
@@ -102,6 +104,8 @@ const en = {
   touchHelp: "Tap to click, drag with one finger, hold to right-click, and scroll with two fingers. Use the leftmost keyboard button to show or hide the keyboard. Highlighted modifiers apply to the next key.",
 };
 const zh: Record<keyof typeof en, string> = {
+  downloadBusy:"当前文件正在下载，下载完成后请重新复制新文件。",
+  downloadInterrupted:"文件列表已变化，下载中断。请重新复制原文件并下载。",
   downloadLimit:"请复制最多 32 个可读的本地文件，每个不超过 128 MiB。不支持文件夹或链接。",
   downloadFiles:"远端已复制文件", download:"下载", cancelDownload:"取消下载", downloadFailed:"下载失败，请重新复制文件后再试。",
   activateIME:"轻点唤起系统键盘", shortcutSettings:"快捷键设置", addShortcut:"添加快捷键", editShortcut:"编辑快捷键",
