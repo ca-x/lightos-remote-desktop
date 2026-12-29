@@ -107,6 +107,7 @@ export function createClient(options: ClientOptions = {}) {
     }, 60);
   }
   let protectedDesktop = false;
+  let portalDesktop = false;
   let windowsInputRestricted = false;
   let windowsConsent = false;
   let strictDesktopEpoch = false;
@@ -1305,7 +1306,10 @@ export function createClient(options: ClientOptions = {}) {
     const recovery = connection.wanted && connection.recovery.failures >= 4 && !authorizationPending
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
     const clipboardLocked = lockScreenEpoch !== null || desktopPaused || connection.switching;
-    options.onControls?.({ ready: ready && !desktopPaused, clipboardLocked, remoteClipboardUnavailable, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
+    options.onControls?.({ ready: ready && !desktopPaused, clipboardLocked, remoteClipboardUnavailable,
+      reconnectPortal: portalDesktop && desktopPaused && ready ? () => {
+        if (ready && desktopPaused && !connection.switching) reopenDesktop("physical", selectedOutput);
+      } : undefined, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
       standby, toggleStandby: standby || standbySupported || desktopChoices.some(d => d.standby_supported)
         ? toggleStandby : undefined,
       switchApp: lockScreenEpoch === null ? switchApp : undefined,
@@ -1413,6 +1417,7 @@ export function createClient(options: ClientOptions = {}) {
       discardPicture();
     }
     desktopPaused = false;
+    portalDesktop = false;
     protectedDesktop = false;
     windowsInputRestricted = false;
     windowsConsent = false;
@@ -1555,6 +1560,8 @@ export function createClient(options: ClientOptions = {}) {
         return;
       }
       connection.initializing=true;
+      // The server bounds the whole unlock exchange to two minutes.
+      connection.armReadinessTimeout(socket, 125000);
       authorizationPending=true;
       discardPicture();
       preview.invalidate(false);
@@ -1564,7 +1571,7 @@ export function createClient(options: ClientOptions = {}) {
       dialog.className="gnome-unlock";
       const form=document.createElement("form");
       const title=document.createElement("strong");
-      title.textContent=translate(value.retry?"Unlock failed. Try again.":"Unlock GNOME desktop");
+      title.textContent=translate(value.retry?"Authentication failed. Check the account and password.":"Unlock GNOME desktop");
       const password=document.createElement("input");
       password.type="password";
       password.required=true;
@@ -1750,6 +1757,7 @@ export function createClient(options: ClientOptions = {}) {
       standby = value.standby === true;
       standbySupported = value.standby_supported === true;
       commitDesktopSelection(desktopMode);
+      portalDesktop = value.desktop === "physical" && value.desktop_backend === "portal";
       remoteMac = value.desktop_backend === "macos";
       remoteWindows = value.desktop_backend === "windows";
       securityOptionsSupported = remoteWindows && value.security_options === true;
@@ -1882,7 +1890,7 @@ export function createClient(options: ClientOptions = {}) {
       const desktopChanged = strictDesktopEpoch && desktopEpoch !== nextDesktop;
       if (desktopChanged || lockChanged || desktopPaused) setRemoteFocus("none");
       if (desktopChanged) desktopEpoch = nextDesktop;
-      if (desktopChanged || (lockChanged && (wasConsent || windowsConsent))) {
+      if ((portalDesktop && desktopPaused) || desktopChanged || (lockChanged && (wasConsent || windowsConsent))) {
         discardPicture();
         waitingForFrame = true;
         canvas.inert = true;
@@ -1991,12 +1999,15 @@ export function createClient(options: ClientOptions = {}) {
       if (!ready) {
         connection.failure = `Server: ${value.message.slice(0, 2048)}`;
         if (value.retryable === false) {
+          unlockDialog?.remove();
+          unlockDialog = null;
+          authorizationPending = false;
           connection.stop();
           updateControls();
         }
       }
       message(`Server: ${value.message.slice(0, 2048)}`);
-      desktopStatus(`${desktopLabel()}：${value.message.slice(0, 2048)}`);
+      desktopStatus(translate(value.message.slice(0, 2048)));
     }
   }
 

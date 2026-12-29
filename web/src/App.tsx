@@ -154,7 +154,7 @@ function Workspace({opening}: AppProps) {
     return () => window.removeEventListener("pageshow", restore);
   }, []);
   const connecting = !leaving && (controls.waitingForFrame ?? !controls.ready) && controls.wanted && !controls.retainedFrame
-    && !recovery && !controls.authorizationPending && !controls.protectedDesktop && !ownership;
+    && !recovery && !controls.authorizationPending && !controls.protectedDesktop && !controls.reconnectPortal && !ownership;
   useEffect(()=>{
     if (connecting && loader.current) return animateConnection(loader.current);
   },[connecting]);
@@ -436,6 +436,13 @@ function Workspace({opening}: AppProps) {
     <img id="remote-cursor" className="remote-cursor" alt="" aria-hidden="true" hidden />
     {connecting && <div className="session-loading" role="status" aria-label={t("connectingDesktop")}>
       <canvas ref={loader} width={84} height={84} aria-hidden="true"/>
+    </div>}
+    {!leaving && controls.wanted && controls.reconnectPortal && <div className="desktop-recovery" role="status">
+      <strong>{t("portalPaused")}</strong>
+      <p className="desktop-recovery-message">{t("portalResumeHint")}</p>
+      <div className="desktop-recovery-actions">
+        <button type="button" className="recovery-primary" disabled={controls.switchingDesktop} onClick={controls.reconnectPortal}>{t("reconnectDesktop")}</button>
+      </div>
     </div>}
     {protectedScreen && showProtectedNotice && <div className="desktop-recovery desktop-authorization" role="status" aria-live="polite">
       <strong>{t("protectedDesktopPaused")}</strong><p>{t("protectedDesktopHint")}</p>

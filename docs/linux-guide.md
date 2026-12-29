@@ -32,7 +32,7 @@
 
 在支持多屏选择的 Portal 授权窗口勾选所需显示器，连接后在工具栏切换。服务通过当前会话的 `ConnectToEIS` 和 `libei.so.1` 使用已授权的键鼠设备，缺少能力时沿用 Portal 通知。多屏的 EIS 绝对指针需要匹配的映射 ID。
 
-GNOME Wayland 的锁屏解锁要求已有用户登录和有效的 Portal 授权记录。客户端通过 HTTPS 和 WSS 连接。主机需提供 `/usr/bin/pamtester`、`/etc/pam.d/gdm-password` 和 logind，系统必须允许当前用户解锁。服务进程每分钟最多处理 5 次尝试。无法通过系统认证时，请在主机上解锁。
+GNOME Wayland 的锁屏解锁要求已有用户登录和有效的 Portal 授权记录。客户端通过 HTTPS 和 WSS 连接。主机需提供 `/usr/bin/pamtester`、`/etc/pam.d/gdm-password` 和 logind，系统必须允许当前用户解锁。服务进程每分钟最多处理 5 次尝试。遇到缺少组件、需要共享授权、认证失败或尝试次数过多时，请按页面提示操作。连接中再次锁屏可在被控电脑解锁，或点击“重新连接”重新检查远程解锁条件。解锁请求两分钟后超时。
 
 ## 迁移旧版手动安装
 

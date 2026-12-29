@@ -3,6 +3,8 @@ import { initReactI18next } from "react-i18next";
 import { languageKey, languages, readPreference, resolveLanguage } from "./preferences";
 
 const en = {
+  portalPaused:"Desktop sharing paused",
+  portalResumeHint:"Unlock the controlled computer to resume, or reconnect to check whether remote unlock is available.",
   downloadBusy:"Download in progress. Copy the new files again after it finishes.",
   downloadInterrupted:"The file list changed. Copy the original files again to restart the download.",
   downloadLimit:"Copy up to 32 readable local files, each at most 128 MiB. Folders and links are unsupported.",
@@ -104,6 +106,8 @@ const en = {
   touchHelp: "Tap to click, drag with one finger, hold to right-click, and scroll with two fingers. Use the leftmost keyboard button to show or hide the keyboard. Highlighted modifiers apply to the next key.",
 };
 const zh: Record<keyof typeof en, string> = {
+  portalPaused:"桌面共享已暂停",
+  portalResumeHint:"在被控电脑上解锁后可恢复共享。也可以重新连接，检查是否支持远程解锁。",
   downloadBusy:"当前文件正在下载，下载完成后请重新复制新文件。",
   downloadInterrupted:"文件列表已变化，下载中断。请重新复制原文件并下载。",
   downloadLimit:"请复制最多 32 个可读的本地文件，每个不超过 128 MiB。不支持文件夹或链接。",
@@ -205,6 +209,13 @@ const zh: Record<keyof typeof en, string> = {
 };
 
 const clientPairs: [string, string][] = [
+  ["Authentication failed. Check the account and password.", "认证失败，请检查被控电脑的账号和密码后重试。"],
+  ["No unique physical desktop was found. Sign in on the controlled computer and select the correct session.", "未找到唯一的物理桌面。请在被控电脑上登录并选择正确的会话。"],
+  ["GNOME is locked. Install pamtester and check the gdm-password PAM service, or unlock locally.", "GNOME 已锁屏。请安装 pamtester 并检查 gdm-password 认证配置，或在被控电脑上解锁。"],
+  ["GNOME is locked. Unlock locally and authorize desktop sharing before reconnecting.", "GNOME 已锁屏，请先在被控电脑上解锁并授权桌面共享，然后重新连接。"],
+  ["GNOME is still locked. Unlock on the controlled computer.", "GNOME 仍处于锁屏状态，请在被控电脑上解锁。"],
+  ["Too many unlock attempts. Wait one minute before reconnecting.", "解锁尝试次数过多，请等待一分钟后重新连接。"],
+  ["GNOME unlock timed out. Reconnect to try again.", "GNOME 解锁超时，请重新连接后再试。"],
   ["GNOME unlock failed. Unlock locally or retry later.", "GNOME 解锁失败，请在本机解锁或稍后重试。"],
   ["Use HTTPS to unlock the GNOME desktop.", "请通过 HTTPS 连接后解锁 GNOME 桌面。"],
   ["Unlock failed. Try again.", "解锁失败，请重试。"], ["Unlock GNOME desktop", "解锁 GNOME 桌面"],
