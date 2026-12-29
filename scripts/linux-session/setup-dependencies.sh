@@ -31,7 +31,12 @@ case "$session:$desktop" in
   *[Hh]yprland*) required="$required cage pipewire-pulse"; native=1 ;;
   *)
     native=0
-    required="$required Xvfb xauth xdpyinfo xrandr xset xsetroot xdotool gdbus"
+    required="$required Xvfb xauth xdpyinfo xrandr"
+    # The PC X11 session uses RandR directly. xdotool drives nested Wayland
+    # windows only, and disabling the X screen saver is best-effort.
+    if [ "$session_only" = 0 ] || [ "${session%%:*}" != x11 ]; then
+      required="$required xset xsetroot xdotool gdbus"
+    fi
     # Explicit service preparation covers the available desktop sessions too,
     # so a later switch does not require selecting it first and reinstalling.
     # The caller supplies supported sessions, including Bookworm filtering.
@@ -47,7 +52,7 @@ case "$session:$desktop" in
     case "$session:$desktop" in
       wayland:*plasma*|wayland:*kde*|wayland:*KDE*|wayland:*xfce*|wayland:*XFCE*|wayland:*labwc*) need_labwc=1 ;;
     esac
-    [ "$need_xephyr" = 0 ] || required="$required Xephyr"
+    [ "$need_xephyr" = 0 ] || required="$required Xephyr gdbus"
     [ "$need_wayland" = 0 ] || required="$required weston wl-copy wl-paste"
     [ "$need_labwc" = 0 ] || required="$required labwc wlr-randr"
     case "$session:$desktop" in

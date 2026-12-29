@@ -295,6 +295,10 @@ fn arguments(value: &str) -> Result<Vec<String>> {
 }
 
 pub(crate) fn available() -> Result<()> {
+    checked_desktop().map(|_| ())
+}
+
+fn checked_desktop() -> Result<(PathBuf, Desktop)> {
     let payload = payload()?;
     let selected = desktop()?;
     if uses_private_user_manager(&selected) {
@@ -314,7 +318,7 @@ pub(crate) fn available() -> Result<()> {
     let mut command = Command::new("timeout");
     super::niri::isolate(&mut command);
     let output = command
-        .args(["10", "/bin/sh"])
+        .args(["3", "/bin/sh"])
         .arg(payload.join("setup-dependencies.sh"))
         .args(["--check", "--session-only"])
         .arg(&payload)
@@ -322,17 +326,29 @@ pub(crate) fn available() -> Result<()> {
         .env("LIGHTOS_REMOTE_DESKTOP_SESSION", &selected.command)
         .output()
         .context("check shared Linux session dependencies")?;
-    ensure!(
-        output.status.success(),
-        "Virtual desktop dependencies unavailable: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
+    if !output.status.success() {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let missing: Vec<_> = errors
+            .lines()
+            .filter_map(|line| line.strip_prefix("Missing remote desktop dependency: "))
+            .collect();
+        if !missing.is_empty() {
+            bail!("Missing virtual desktop components: {}", missing.join(", "));
+        }
+        ensure!(
+            !errors.trim().is_empty(),
+            "Virtual desktop dependency check timed out."
+        );
+        bail!(
+            "Virtual desktop dependencies unavailable: {}",
+            errors.trim()
+        );
+    }
+    Ok((payload, selected))
 }
 
 pub(crate) fn start(config: &Config, cancelled: Arc<AtomicBool>) -> Result<(Config, Session)> {
-    available()?;
-    let selected = desktop()?;
+    let (payload, selected) = checked_desktop()?;
     let temporary = tempfile::Builder::new()
         .prefix("lrd-owned.")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -357,7 +373,6 @@ pub(crate) fn start(config: &Config, cancelled: Arc<AtomicBool>) -> Result<(Conf
     for directory in ["config", "cache", "state"] {
         secure_directory(&runtime.join(directory))?;
     }
-    let payload = payload()?;
     let mut command = if uses_private_user_manager(&selected) {
         let scope = Scope::new(&runtime)?;
         let command = scope.launcher();
