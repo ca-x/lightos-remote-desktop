@@ -23,7 +23,7 @@ path = "src/main.rs"
 
 [features]
 default = ["windows-consent"]
-portal = ["dep:ashpd", "dep:pipewire", "dep:configparser", "dep:wayland-protocols-plasma"]
+portal = ["dep:libloading", "dep:ashpd", "dep:pipewire", "dep:configparser", "dep:wayland-protocols-plasma"]
 bundled-jpeg = ["media-codec/bundled-jpeg", "turbojpeg/cmake", "turbojpeg/require-simd"]
 windows-consent = ["dep:tokio-tungstenite"]
 
@@ -57,6 +57,7 @@ turbojpeg = { version = "1.5", default-features = false, features = ["pkg-config
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading = { version = "0.8.9", optional = true }
 platform-detect = { path = "crates/platform-detect" }
 desktop-config = { path = "crates/desktop-config" }
 libwayshot = { version = "0.9", default-features = false }

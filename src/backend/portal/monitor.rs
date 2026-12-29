@@ -5,6 +5,7 @@ pub(super) struct Monitor {
     pub node: u32,
     pub logical: (u32, u32),
     pub output: DisplayOutput,
+    pub mapping: Option<String>,
 }
 
 // Keep the old capture live until the compositor has provided an actual frame

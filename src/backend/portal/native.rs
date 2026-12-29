@@ -153,6 +153,8 @@ async fn probe_once(target: &SessionTarget) -> Result<bool> {
     )
 }
 
+#[path = "eis.rs"]
+mod eis;
 #[path = "monitor.rs"]
 mod monitor;
 use monitor::{Capture, Monitor};
@@ -521,6 +523,7 @@ async fn open_and_serve(
             sources.push(Monitor {
                 node,
                 logical,
+                mapping: source.mapping_id().map(str::to_owned),
                 output: display_control::DisplayOutput {
                     name: format!("Portal-{}", sources.len() + 1),
                     description: String::new(),
@@ -563,6 +566,9 @@ async fn open_and_serve(
     {
         tracing::warn!(%error, "could not persist approved Portal authorization");
     }
+    let mut eis = eis::Sender::open(desktop, session).await;
+    let mut dispatch = interval(Duration::from_millis(25));
+    dispatch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut active = 0;
     capture.publish(&mut sources[active], &frames, &cursors);
     let snapshot = |sources: &[Monitor], active: usize| {
@@ -580,6 +586,9 @@ async fn open_and_serve(
     let mut ticker = interval(Duration::from_secs(1));
     loop {
         tokio::select! {
+            _=dispatch.tick(), if eis.is_some()=>{
+                if let Some(sender)=&mut eis {sender.dispatch();}
+            },
             _ = ticker.tick() => {
                 if stopped.load(Ordering::Acquire) { break Ok(()); }
                 timeout(PROBE_TIMEOUT, identity.verify_unchanged(&bus))
@@ -602,7 +611,7 @@ async fn open_and_serve(
             _ = closed.next() => break Err(anyhow::anyhow!("Portal session was closed")),
             command = input.recv() => match command {
                 Some(command) => {
-                    match timeout(CALL_TIMEOUT, apply_input(desktop, session, &sources[active], &frames, command, held_keys, held_buttons)).await {
+                    match timeout(CALL_TIMEOUT, apply_input(desktop, session, &sources[active], &mut eis, &frames, command, held_keys, held_buttons)).await {
                         Ok(Ok(())) => {},
                         Ok(Err(error)) => break Err(error),
                         Err(error) => break Err(anyhow::anyhow!("Portal input timed out: {error}")),
@@ -618,6 +627,7 @@ async fn open_and_serve(
                         continue;
                     };
                     if next!=active {
+                        if let Some(sender)=&mut eis {sender.release();}
                         timeout(CALL_TIMEOUT,release_input(desktop,session,held_keys,held_buttons)).await??;
                         let next_capture=tokio::select! {
                             _=reply.closed()=>continue,
@@ -704,6 +714,7 @@ async fn apply_input(
     desktop: &RemoteDesktop,
     session: &Session<RemoteDesktop>,
     monitor: &Monitor,
+    eis: &mut Option<eis::Sender>,
     frames: &watch::Sender<Option<Arc<Frame>>>,
     command: InputCommand,
     held_keys: &mut BTreeSet<u32>,
@@ -714,6 +725,52 @@ async fn apply_input(
     };
     if guard.as_ref().is_some_and(|guard| !guard.active()) {
         return Ok(());
+    }
+    if let Some(sender) = eis {
+        sender.dispatch();
+        if let InputCommand::Chord { codes } = &command
+            && sender.has_keyboard()
+        {
+            command.validate()?;
+            sender.release();
+            release_input(desktop, session, held_keys, held_buttons).await?;
+            for &code in codes {
+                if guard.as_ref().is_some_and(|g| !g.active()) {
+                    break;
+                }
+                sender.key(code, true);
+            }
+            sender.release();
+            return Ok(());
+        }
+        let handled = match &command {
+            InputCommand::Move { x, y }
+                if frames.borrow().is_some() && command.validate().is_ok() =>
+            {
+                sender.motion(monitor, *x, *y)
+            }
+            InputCommand::Key { code, pressed }
+                if !held_keys.contains(code) && command.validate().is_ok() =>
+            {
+                sender.key(*code, *pressed)
+            }
+            InputCommand::Button { button, pressed }
+                if !held_buttons.contains(button) && *button < 3 =>
+            {
+                sender.button([0x110, 0x112, 0x111][*button as usize], *pressed)
+            }
+            InputCommand::Scroll { x, y } if command.validate().is_ok() => sender.scroll(*x, *y),
+            InputCommand::Release
+            | InputCommand::ReleaseSync { .. }
+            | InputCommand::Chord { .. } => {
+                sender.release();
+                false
+            }
+            _ => false,
+        };
+        if handled {
+            return Ok(());
+        }
     }
     let node = monitor.node;
     let logical_size = monitor.logical;

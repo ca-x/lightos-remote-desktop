@@ -164,7 +164,8 @@ authorization session. Its local chooser may grant one or more monitors.
 Only streams with usable logical bounds appear in the viewer. Switching opens
 a new PipeWire stream inside this grant, waits for a frame, and updates the
 pointer mapping. A failed switch keeps the previous capture. Monitor names are
-local to the grant. A directly attached
+local to the grant. An EIS sender uses the same grant and matches absolute
+coordinates by region mapping ID, with Portal notifications as a fallback. A directly attached
 Portal service waits for this explicit browser connection before requesting
 consent. Provider restarts terminate the authorization session. Denied/cancelled authorization
 ends that attempt. Closing the Portal ends the active session. When RemoteDesktop

@@ -1953,6 +1953,7 @@ dependencies = [
  "image",
  "keycode",
  "libc",
+ "libloading 0.8.9",
  "libpulse-binding",
  "libwayshot",
  "lzc-rtc",
