@@ -11,6 +11,7 @@ mod cursor;
 pub mod desktop;
 #[cfg(target_os = "linux")]
 pub mod diagnostics;
+mod downloads;
 mod focus;
 #[cfg(target_os = "linux")]
 pub mod handoff;

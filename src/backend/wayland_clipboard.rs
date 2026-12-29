@@ -35,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 const IMAGE_LIMIT: usize = 8 * 1024 * 1024;
 type Reply<T> = oneshot::Sender<Result<T>>;
 enum Request {
-    Read(bool, bool, Reply<Option<Vec<u8>>>),
+    Read(bool, Option<&'static str>, Reply<Option<Vec<u8>>>),
     Write(bool, Vec<u8>, Option<Vec<u8>>, Reply<()>),
     Revision(Reply<ClipboardRevision>),
 }
@@ -96,7 +96,7 @@ impl Clipboard {
     }
     pub(crate) async fn read(&self, image: bool) -> Result<Option<Vec<u8>>> {
         let (done, response) = oneshot::channel();
-        self.enqueue(Request::Read(image, false, done))?;
+        self.enqueue(Request::Read(image, None, done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
     pub(crate) async fn write(&self, image: bool, bytes: &[u8]) -> Result<()> {
@@ -113,9 +113,16 @@ impl Clipboard {
         self.enqueue(Request::Write(image, bytes.to_vec(), None, done))?;
         tokio::time::timeout(TIMEOUT, response).await??
     }
+    pub(crate) async fn files(&self) -> Result<Vec<std::path::PathBuf>> {
+        let (done, response) = oneshot::channel();
+        self.enqueue(Request::Read(false, Some("text/uri-list"), done))?;
+        Ok(crate::downloads::uris(
+            tokio::time::timeout(TIMEOUT, response).await???,
+        ))
+    }
     pub(crate) async fn html(&self) -> Result<Option<String>> {
         let (done, response) = oneshot::channel();
-        self.enqueue(Request::Read(false, true, done))?;
+        self.enqueue(Request::Read(false, Some("text/html"), done))?;
         Ok(tokio::time::timeout(TIMEOUT, response)
             .await???
             .and_then(|v| String::from_utf8(v).ok()))
@@ -415,12 +422,12 @@ fn run(
                             serial: state.serial,
                         }));
                     }
-                    Request::Read(image, html, mut reply) => {
+                    Request::Read(image, mime, mut reply) => {
                         if reply.is_closed() {
                             continue;
                         }
-                        let wanted = if html {
-                            vec!["text/html"]
+                        let wanted = if let Some(target) = mime {
+                            vec![target]
                         } else if image {
                             vec!["image/png"]
                         } else {

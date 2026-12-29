@@ -159,17 +159,20 @@ mod eis;
 mod monitor;
 use monitor::{Capture, Monitor};
 type Monitors = Arc<Mutex<(Vec<display_control::DisplayOutput>, String)>>;
-type Startup = sync_mpsc::SyncSender<Result<Monitors>>;
+type Revision = super::super::ClipboardRevision;
+type Startup = sync_mpsc::SyncSender<Result<(Monitors, Option<watch::Receiver<Revision>>)>>;
 
 enum Control {
     Monitor(String, oneshot::Sender<Result<()>>),
     Stop,
     Read(oneshot::Sender<Result<String>>),
+    Files(oneshot::Sender<Result<Vec<std::path::PathBuf>>>),
     Write(String, oneshot::Sender<Result<()>>),
 }
 
 pub struct Backend {
     monitors: Monitors,
+    revision: Option<watch::Receiver<Revision>>,
     cursors: watch::Receiver<Option<Arc<CursorFrame>>>,
     frames: watch::Receiver<Option<Arc<Frame>>>,
     input: mpsc::Sender<InputCommand>,
@@ -236,7 +239,8 @@ impl Backend {
             })?;
         let started = initialized.recv_timeout(START_TOTAL_TIMEOUT);
         match started {
-            Ok(Ok(monitors)) => Ok(Self {
+            Ok(Ok((monitors, revision))) => Ok(Self {
+                revision,
                 monitors,
                 cursors,
                 frames,
@@ -308,6 +312,28 @@ impl DesktopBackend for Backend {
     }
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+    fn supports_clipboard_sync(&self) -> bool {
+        self.revision.is_some()
+    }
+    fn clipboard_revision(&self) -> BoxFuture<'_, Result<Revision>> {
+        Box::pin(async {
+            let current = self
+                .revision
+                .as_ref()
+                .context("Portal clipboard permission unavailable")?;
+            current.has_changed().context("Portal clipboard closed")?;
+            Ok(*current.borrow())
+        })
+    }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async {
+            let (reply, response) = oneshot::channel();
+            self.control
+                .send(Control::Files(reply))
+                .context("Portal clipboard closed")?;
+            timeout(CALL_TIMEOUT, response).await??
+        })
     }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async {
@@ -578,8 +604,13 @@ async fn open_and_serve(
         )
     };
     let monitors = Arc::new(Mutex::new(snapshot(&sources, active)));
+    let (changed, revision) = watch::channel(Revision {
+        epoch: rand::random(),
+        serial: 0,
+    });
+    let mut has_files = false;
     if let Some(sender) = ready.take() {
-        let _ = sender.send(Ok(monitors.clone()));
+        let _ = sender.send(Ok((monitors.clone(), owner.is_some().then_some(revision))));
     }
     let mut clipboard_text: Option<String> = None;
     let mut clipboard_mime: Option<String> = None;
@@ -646,6 +677,15 @@ async fn open_and_serve(
                     }
                     let _=reply.send(Ok(()));
                 },
+                Some(Control::Files(mut reply))=>{
+                    let result=while_requested(&mut reply,async {
+                        if !has_files || !clipboard_enabled {return Ok(Vec::new());}
+                        let api=clipboard.as_ref().context("Portal clipboard unavailable")?;
+                        let list=timeout(CALL_TIMEOUT,read_clipboard(api,session,Some("text/uri-list"))).await??;
+                        Ok(crate::downloads::uris(Some(list.into_bytes())))
+                    }).await;
+                    if let Some(result)=result {let _=reply.send(result);}
+                }
                 Some(Control::Read(mut reply)) => {
                     let result = while_requested(&mut reply, async {
                         if clipboard_enabled {
@@ -686,6 +726,14 @@ async fn open_and_serve(
             event = async { owner.as_mut().unwrap().as_mut().next().await }, if owner.is_some() => {
                 if let Some((event_session, change)) = event {
                     if serde_json::to_value(&event_session)? != serde_json::to_value(session)? { continue; }
+                    if change.session_is_owner()==Some(true) {
+                        has_files=false;
+                        clipboard_mime=None;
+                        continue;
+                    }
+                    clipboard_text=None;
+                    has_files=change.mime_types().iter().any(|mime|mime=="text/uri-list");
+                    changed.send_modify(|r|r.serial=r.serial.wrapping_add(1));
                     clipboard_mime = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"]
                         .iter().find(|wanted| change.mime_types().iter().any(|mime| mime == **wanted)).map(|s| (*s).to_owned());
                 } else {

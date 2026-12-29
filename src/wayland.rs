@@ -652,6 +652,16 @@ impl crate::backend::DesktopBackend for Backend {
         }
         open
     }
+    fn clipboard_files(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async move {
+            match &self.native_clipboard {
+                Some(c) => c.files().await,
+                None => Ok(Vec::new()),
+            }
+        })
+    }
     fn clipboard_html(&self) -> futures_util::future::BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             if let Some(c) = &self.native_clipboard {

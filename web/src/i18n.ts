@@ -3,6 +3,8 @@ import { initReactI18next } from "react-i18next";
 import { languageKey, languages, readPreference, resolveLanguage } from "./preferences";
 
 const en = {
+  downloadLimit:"Copy up to 32 readable local files, each at most 128 MiB. Folders and links are unsupported.",
+  downloadFiles:"Files copied on the remote desktop", download:"Download", cancelDownload:"Cancel download", downloadFailed:"Download failed. Copy the files again and retry.",
   activateIME: "Tap to open the system keyboard", shortcutSettings:"Customize shortcuts", addShortcut:"Add shortcut", editShortcut:"Edit shortcut",
   save:"Save", back:"Back", modifiers:"Modifiers", keyLabel:"Button label", deleteShortcut:"Delete shortcut", duplicateShortcut:"This shortcut or label is already in use.",
   resetShortcuts:"Restore defaults", confirmReset:"Confirm reset", moveUp:"Move {{name}} up", moveDown:"Move {{name}} down",
@@ -100,6 +102,8 @@ const en = {
   touchHelp: "Tap to click, drag with one finger, hold to right-click, and scroll with two fingers. Use the leftmost keyboard button to show or hide the keyboard. Highlighted modifiers apply to the next key.",
 };
 const zh: Record<keyof typeof en, string> = {
+  downloadLimit:"请复制最多 32 个可读的本地文件，每个不超过 128 MiB。不支持文件夹或链接。",
+  downloadFiles:"远端已复制文件", download:"下载", cancelDownload:"取消下载", downloadFailed:"下载失败，请重新复制文件后再试。",
   activateIME:"轻点唤起系统键盘", shortcutSettings:"快捷键设置", addShortcut:"添加快捷键", editShortcut:"编辑快捷键",
   save:"保存", back:"返回", modifiers:"修饰键", keyLabel:"按键名称", deleteShortcut:"删除快捷键", duplicateShortcut:"快捷键或名称已存在",
   resetShortcuts:"恢复默认快捷键", confirmReset:"确认恢复", moveUp:"上移 {{name}}", moveDown:"下移 {{name}}",

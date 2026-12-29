@@ -54,3 +54,5 @@
   .upload-stack button { min-height: 40px; min-width: 40px; }
   .upload-stack section { padding: 4px 10px 12px; }
 }
+.upload-stack button.file-download:last-child { font-size: 13px; color: var(--accent); }
+.upload-stack button.file-download:disabled { opacity: .5; }

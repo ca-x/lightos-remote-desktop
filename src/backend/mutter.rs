@@ -28,7 +28,11 @@ struct InputViewport {
 
 enum Control {
     PasteKeys(bool, oneshot::Sender<Vec<u32>>),
-    Read(bool, bool, oneshot::Sender<Result<Option<Vec<u8>>>>),
+    Read(
+        bool,
+        Option<&'static str>,
+        oneshot::Sender<Result<Option<Vec<u8>>>>,
+    ),
     Write(bool, Vec<u8>, Option<Vec<u8>>, oneshot::Sender<Result<()>>),
 }
 struct Shared {
@@ -130,7 +134,7 @@ impl Backend {
     }
     async fn read(&self, image: bool) -> Result<Option<Vec<u8>>> {
         let (done, response) = oneshot::channel();
-        timeout(CALL, self.control.send(Control::Read(image, false, done))).await??;
+        timeout(CALL, self.control.send(Control::Read(image, None, done))).await??;
         timeout(CALL, response).await??
     }
     async fn write(&self, image: bool, bytes: &[u8]) -> Result<()> {
@@ -213,10 +217,27 @@ impl DesktopBackend for Backend {
             })
         })
     }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async move {
+            let (done, response) = oneshot::channel();
+            timeout(
+                CALL,
+                self.control
+                    .send(Control::Read(false, Some("text/uri-list"), done)),
+            )
+            .await??;
+            Ok(crate::downloads::uris(timeout(CALL, response).await???))
+        })
+    }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             let (done, response) = oneshot::channel();
-            timeout(CALL, self.control.send(Control::Read(false, true, done))).await??;
+            timeout(
+                CALL,
+                self.control
+                    .send(Control::Read(false, Some("text/html"), done)),
+            )
+            .await??;
             Ok(timeout(CALL, response)
                 .await???
                 .and_then(|v| String::from_utf8(v).ok()))
@@ -539,14 +560,14 @@ async fn run(
                     Control::PasteKeys(shift,reply)=>{
                         if !reply.is_closed(){let keys=paste_keys(&mut legacy_focus,pid,&target,capture_stopped.clone(),shift).await;let _=reply.send(keys);}
                     },
-                    Control::Read(image,rich,mut reply)=>{
+                    Control::Read(image,target_mime,mut reply)=>{
                         if reply.is_closed(){continue;}
-                        let wanted=if rich {vec!["text/html"]}else if image {vec!["image/png"]} else {vec!["text/plain;charset=utf-8","text/plain","UTF8_STRING"]};
+                        let wanted=if let Some(m)=target_mime {vec![m]}else if image {vec!["image/png"]} else {vec!["text/plain;charset=utf-8","text/plain","UTF8_STRING"]};
                         let mime=wanted.into_iter().find(|mime|mime_types.iter().any(|value|value==mime)).map(str::to_owned);
                         let session=session.clone();let own=selection.clone().filter(|(kind,_,_)|*kind==image);
                         work.spawn(async move {
                             let result=async {
-                                if let Some((_,bytes,html))=own{return Ok(if rich{html.map(|b|b.to_vec())}else{Some(bytes.to_vec())});}
+                                if let Some((_,bytes,html))=own{return Ok(match target_mime { Some("text/html")=>html.map(|b|b.to_vec()),Some(_)=>None,None=>Some(bytes.to_vec()) });}
                                 let Some(mime)=mime else{return Ok(None);};
                                 let fd:zbus::zvariant::OwnedFd=session.call("SelectionRead",&(mime,)).await?;
                                 let limit=if image{MAX_IMAGE}else{MAX_CLIPBOARD_BYTES};

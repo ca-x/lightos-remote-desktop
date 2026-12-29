@@ -623,6 +623,7 @@ pub fn probe(target: &SessionTarget) -> Result<()> {
 enum WireRequest {
     Input { command: WireInput },
     ClipboardRead,
+    ReadFiles,
     ReadHtml,
     WriteHtml { text: String, html: String },
     ClipboardWrite { text: String },
@@ -832,6 +833,7 @@ impl Drop for WorkerProcess {
 enum QueueItem {
     Stop,
     Input(InputCommand),
+    ReadFiles(oneshot::Sender<Result<Vec<std::path::PathBuf>>>),
     ReadHtml(oneshot::Sender<Result<Option<String>>>),
     WriteHtml(String, String, oneshot::Sender<Result<()>>),
     ClipboardRead(oneshot::Sender<Result<String>>),
@@ -1272,6 +1274,14 @@ impl DesktopBackend for Backend {
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
         open
     }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            tokio::time::timeout(CLIPBOARD_TIMEOUT, self.queue.send(QueueItem::ReadFiles(tx)))
+                .await??;
+            tokio::time::timeout(CLIPBOARD_TIMEOUT, rx).await??
+        })
+    }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
@@ -1461,6 +1471,19 @@ fn run_ipc(
             match item {
                 QueueItem::Stop => unreachable!(),
                 QueueItem::Input(command) => process_input(&mut process, shared, command)?,
+                QueueItem::ReadFiles(reply) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result =
+                        match process.exchange(&WireRequest::ReadFiles, CLIPBOARD_TIMEOUT)? {
+                            WireReply::Ok { text: Some(data) } => {
+                                serde_json::from_str(&data).map_err(anyhow::Error::from)
+                            }
+                            _ => Ok(Vec::new()),
+                        };
+                    let _ = reply.send(result);
+                }
                 QueueItem::ReadHtml(reply) => {
                     if reply.is_closed() {
                         continue;
@@ -2062,6 +2085,14 @@ impl WorkerState {
                 Ok(Some("image/png".into()))
             })(),
             WireRequest::Input { command } => self.input(command).map(|()| None),
+            WireRequest::ReadFiles => {
+                Ok(self.clipboard.get().file_list().ok().and_then(|mut paths| {
+                    paths.truncate(32);
+                    serde_json::to_string(&paths)
+                        .ok()
+                        .filter(|s| s.len() <= MAX_CLIPBOARD_BYTES)
+                }))
+            }
             WireRequest::ReadHtml => Ok(self
                 .clipboard
                 .get()

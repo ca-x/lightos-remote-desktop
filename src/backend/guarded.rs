@@ -778,6 +778,21 @@ impl DesktopBackend for GuardedBackend {
     fn file_manager(&self) -> tokio::process::Command {
         self.inner.file_manager()
     }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async {
+            let generation = self.generation.load(Ordering::Acquire);
+            ensure!(!self.clipboard_blocked(), "desktop locked");
+            let files = tokio::select! {
+                result=self.inner.clipboard_files()=>result?,
+                _=self.wait_for_lock(generation)=>bail!("desktop locked"),
+            };
+            ensure!(
+                self.generation.load(Ordering::Acquire) == generation && !self.clipboard_blocked(),
+                "desktop changed"
+            );
+            Ok(files)
+        })
+    }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async {
             let generation = self.generation.load(Ordering::Acquire);

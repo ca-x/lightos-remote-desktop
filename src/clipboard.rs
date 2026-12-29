@@ -125,6 +125,9 @@ pub(crate) async fn connection(
     };
     let requests = lease.requests.as_mut().unwrap();
     let service = async {
+        let mut files: Option<crate::downloads::Offer> = None;
+        let mut expiry = tokio::time::interval(Duration::from_secs(5));
+        expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut upload: Option<ImageUpload> = None;
         let mut audio = None;
         let mut observed: Option<crate::backend::ClipboardRevision> = None;
@@ -136,6 +139,10 @@ pub(crate) async fn connection(
         loop {
             let copy = tokio::select! {
                 biased;
+                _ = expiry.tick(), if files.is_some() => {
+                    if files.as_ref().is_some_and(|f|f.expired()){files=None;}
+                    continue;
+                }
                 copy = requests.recv() => copy,
                 incoming = incoming_rx.recv() => {
                     let Some(message)=incoming else {break;};
@@ -152,6 +159,22 @@ pub(crate) async fn connection(
                     let epoch = state.backend.privacy_epoch();
                     let command: serde_json::Value = serde_json::from_str(&text)?;
                     let kind=command["type"].as_str().unwrap_or_default();
+                    if matches!(kind,"clipboard_download"|"clipboard_download_cancel") {
+                        let offer=command["offer"].as_u64().unwrap_or(u64::MAX);
+                        if kind=="clipboard_download_cancel" {
+                            if files.as_ref().is_some_and(|f|f.matches(offer)){files=None;}
+                            continue;
+                        }
+                        let index=command["index"].as_u64().unwrap_or(u64::MAX);
+                        let offset=command["offset"].as_u64().unwrap_or(u64::MAX);
+                        let packet=if let Some(f)=files.as_mut() {
+                            timeout(Duration::from_secs(10),f.read(offer,index,offset)).await.ok().and_then(Result::ok)
+                        }else{None};
+                        if !active() || stop.is_cancelled(){break;}
+                        let packet=packet.unwrap_or_else(|| Message::Text(serde_json::json!({"type":"clipboard_download_failed","offer":offer,"index":index}).to_string().into()));
+                        timeout(Duration::from_secs(15),writer.send(packet)).await??;
+                        continue;
+                    }
                     if kind=="clipboard_watch" {
                         watch=command["enabled"]==true && state.backend.supports_clipboard_sync();
                         observed=None;
@@ -248,6 +271,12 @@ pub(crate) async fn connection(
             let Some(copy) = copy else {
                 break;
             };
+            if !active() || stop.is_cancelled() {
+                break;
+            }
+            if copy.epoch != lease_epoch {
+                continue;
+            }
             // A new remote selection while a focus mirror is pending supersedes
             // that mirror, even if the user copied the same text as last time.
             // Content-only deduplication would swallow the user's Copy and let
@@ -263,6 +292,7 @@ pub(crate) async fn connection(
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         if copy.id >= 4_000_000_000_000_000
+                            && !matches!(data, CopyData::Files(_))
                             && !supersedes_mirror
                             && *last_selection == Some(hash)
                         {
@@ -280,6 +310,40 @@ pub(crate) async fn connection(
                 break;
             }
             let message = match result {
+                Ok(Some(CopyData::Files(paths))) => {
+                    files = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        crate::downloads::Offer::create(paths),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if !active() || stop.is_cancelled() {
+                        break;
+                    }
+                    match files.as_ref() {
+                        Some(batch) => {
+                            timeout(
+                                Duration::from_secs(15),
+                                writer.send(Message::Text(batch.describe().to_string().into())),
+                            )
+                            .await??;
+                            serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":false})
+                        }
+                        None => {
+                            timeout(
+                                Duration::from_secs(15),
+                                writer.send(Message::Text(
+                                    serde_json::json!({"type":"clipboard_files_unavailable"})
+                                        .to_string()
+                                        .into(),
+                                )),
+                            )
+                            .await??;
+                            serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":false,"error":"Select up to 32 readable local files of at most 128 MiB each."})
+                        }
+                    }
+                }
                 Ok(Some(CopyData::Text(text))) => {
                     serde_json::json!({"type":"clipboard_copy","id":copy.id,"copied":true,"text":text})
                 }
@@ -358,6 +422,7 @@ pub(crate) enum CopyData {
     Text(String),
     Rich(String, String),
     Image(Vec<u8>),
+    Files(Vec<std::path::PathBuf>),
 }
 // Clipboard managers can re-own the same content after serving it. That is
 // not another user copy and must not overwrite a newer local clipboard.
@@ -366,6 +431,10 @@ pub(crate) async fn fingerprint(data: CopyData) -> Result<(CopyData, u64)> {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         match &data {
+            CopyData::Files(paths) => {
+                3_u8.hash(&mut hash);
+                paths.hash(&mut hash);
+            }
             CopyData::Rich(text, html) => {
                 2_u8.hash(&mut hash);
                 text.hash(&mut hash);
@@ -448,6 +517,11 @@ async fn read_copy(
 }
 
 async fn read_selection(state: &crate::server::AppState) -> Result<CopyData> {
+    if let Ok(files) = state.backend.clipboard_files().await
+        && !files.is_empty()
+    {
+        return Ok(CopyData::Files(files));
+    }
     // Some X11 owners answer an unsupported PNG conversion with their
     // actual target type. Recover the text of this same selection only.
     // read_copy rechecks its revision and privacy epoch before delivery.

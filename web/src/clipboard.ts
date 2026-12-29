@@ -1,3 +1,4 @@
+import {createDownloads} from "./downloads";
 import {clipboardRelay, type ClipboardState, type SharedSelection} from "./clipboard-relay";
 import {clipboardAccess} from "./clipboard-access";
 import {formatting} from "./clipboard-html";
@@ -69,6 +70,8 @@ export function createClipboard(options: ClipboardOptions) {
     if (socket.bufferedAmount>262144) {socket.close(4001,"Clipboard backpressure");return false;}
     try {socket.send(JSON.stringify(command));return true;}catch{return false;}
   }
+  const downloads=createDownloads(send,options.message);
+  options.signal?.addEventListener("abort",()=>downloads.clear(),{once:true});
   function cancelMirror(notify=true) {
     mirrorEpoch++;
     if(!mirrorBusy)return;
@@ -275,6 +278,7 @@ export function createClipboard(options: ClipboardOptions) {
     const old=copy;copy=null;clearTimeout(old.timer);old.reject(new Error("Copy cancelled."));old.complete(false);old.localFailure(new Error("Copy cancelled."));
   }
   function connect(next:string|null, supported=false) {
+    downloads.clear();
     socketEpoch++;const epoch=socketEpoch;
     if(retry!==null)clearTimeout(retry);retry=null;
     if(socket){socket.onmessage=socket.onclose=socket.onerror=null;socket.close();socket=null;}
@@ -305,15 +309,15 @@ export function createClipboard(options: ClipboardOptions) {
       current.onmessage=event=>{
         if(epoch!==socketEpoch||socket!==current)return;
         delay=250;
-        if(typeof event.data==="string") {try{const value=JSON.parse(event.data);if(!receive(value)&&value.type==="error")options.message(`Clipboard: ${String(value.message)}`);}catch{}}
-        else if(event.data instanceof ArrayBuffer)receiveBinary(event.data);
+        if(typeof event.data==="string") {try{const value=JSON.parse(event.data);if(!downloads.receive(value)&&!receive(value)&&value.type==="error")options.message(`Clipboard: ${String(value.message)}`);}catch{}}
+        else if(event.data instanceof ArrayBuffer && !downloads.binary(event.data))receiveBinary(event.data);
       };
       current.onerror=()=>{if(socket===current)current.close();};
       current.onclose=()=>{
         clearTimeout(timeout);
         if(epoch!==socketEpoch||socket!==current)return;
         if (supported) connection="clipboardReconnecting";
-        socket=null;outbox=[];relay.close();cancelMirror(false);cancelCopy(new Error("Clipboard connection lost during copy."));
+        downloads.clear();socket=null;outbox=[];relay.close();cancelMirror(false);cancelCopy(new Error("Clipboard connection lost during copy."));
         if(pending){const old=pending;pending=null;clearTimeout(old.timer);old.reject(new Error("Clipboard connection lost."));}
         retry=setTimeout(()=>{retry=null;open();},delay);delay=Math.min(5000,delay*2);
       };

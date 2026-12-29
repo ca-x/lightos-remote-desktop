@@ -765,6 +765,20 @@ impl DesktopBackend for NativeBackend {
             })
         })
     }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(async move {
+            self.clipboard_ready()?;
+            let files = tokio::task::spawn_blocking(|| -> Result<_> {
+                Ok(arboard::Clipboard::new()?
+                    .get()
+                    .file_list()
+                    .unwrap_or_default())
+            })
+            .await??;
+            self.clipboard_ready()?;
+            Ok(files)
+        })
+    }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
             self.clipboard_ready()?;

@@ -47,7 +47,7 @@ Use **Display → Desktop source** to switch between physical and virtual deskto
 ## Everyday controls
 
 - **Keyboard and trackpad** — Computers use the remote input method by default. Phones and tablets offer a trackpad, two-finger scrolling and local text input. Switch to the full keyboard to send individual keys. Press `Ctrl + Alt + Shift + Esc` to release keyboard capture. [Keyboard guide](docs/viewer-input.md) · [Touch gestures](docs/mobile-input.md)
-- **Files and clipboard** — Drag files or folders into the browser window to upload them. Progress appears in the upper right. Copy text and images in either direction. Files can only be uploaded to the host.
+- **Files and clipboard** — Drag files or folders into the browser window to upload them. Progress appears in the upper right. Copy text and images in either direction. On supported hosts, copy files on the remote desktop and select Download in the upper right. Each selection can contain up to 32 regular files of at most 128 MiB each.
 - **Connection and quality** — Automatic mode prefers WebRTC via [lzc-rtc](https://github.com/ponzS/lzc-rtc) with H.265 or H.264 video and Opus audio. It prioritizes hardware acceleration at both ends and can fall back to WebSocket if negotiation or decoding fails. [Media and display settings](docs/management-lpk.md#媒体与显示器)
 
 ## Build and test

@@ -153,6 +153,9 @@ impl DesktopBackend for Backend {
     fn clipboard_revision(&self) -> BoxFuture<'_, Result<ClipboardRevision>> {
         Box::pin(self.clipboard.revision())
     }
+    fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
+        Box::pin(self.clipboard.files())
+    }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(self.clipboard.html())
     }
