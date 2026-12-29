@@ -78,6 +78,7 @@ struct Encoder {
   ComPtr<IMFVideoSampleAllocatorEx> pool;
   ComPtr<IMFActivate> provider;
   ComPtr<IMFTransform> transform;
+  ComPtr<IMFMediaType> outputType;
   ComPtr<IMFMediaEventGenerator> events;
   ComPtr<TransformEvent> pending;
   ComPtr<ICodecAPI> controls;
@@ -142,6 +143,7 @@ struct Encoder {
     CHECK(output->SetUINT32(MF_MT_AVG_BITRATE, rate));
     CHECK(output->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? 1 : 66));
     CHECK(transform->SetOutputType(0, output.Get(), 0));
+    outputType = output;
     CHECK(media(MFVideoFormat_NV12, &in));
     CHECK(transform->SetInputType(0, in.Get(), 0));
     // Some MFTs reset their average bitrate when the media types are applied.
@@ -267,7 +269,42 @@ struct Encoder {
     CHECK(sample->SetSampleDuration(10000000 / fps));
     pts += 10000000 / fps;
     CHECK(transform->ProcessInput(0, sample.Get(), 0));
-    CHECK(wait(false));
+    // A stream change consumes an async output credit. Do not resubmit the
+    // input or call ProcessOutput again until METransformHaveOutput arrives.
+    for (unsigned changes = 0; ; ++changes) {
+      CHECK(wait(false));
+      HRESULT hr = drain(out, capacity, written);
+      if (hr != MF_E_TRANSFORM_STREAM_CHANGE || changes == 3)
+        return hr;
+      CHECK(renegotiate());
+    }
+  }
+  HRESULT renegotiate() {
+    GUID codec;
+    CHECK(outputType->GetGUID(MF_MT_SUBTYPE, &codec));
+    // Keep driver-specific sequence headers, but never silently switch
+    // codec or change the resolution negotiated with the viewer.
+    for (DWORD i = 0; i < 32; ++i) {
+      ComPtr<IMFMediaType> offered;
+      if (FAILED(transform->GetOutputAvailableType(0, i, &offered)))
+        break;
+      GUID kind;
+      UINT32 width, height;
+      if (FAILED(offered->GetGUID(MF_MT_SUBTYPE, &kind)) || kind != codec ||
+          FAILED(MFGetAttributeSize(offered.Get(), MF_MT_FRAME_SIZE, &width, &height)) ||
+          width != w || height != h)
+        continue;
+      if (SUCCEEDED(transform->SetOutputType(0, offered.Get(), 0))) {
+        outputType = offered;
+        property(CODECAPI_AVEncCommonMeanBitRate, rate);
+        return S_OK;
+      }
+    }
+    CHECK(transform->SetOutputType(0, outputType.Get(), 0));
+    property(CODECAPI_AVEncCommonMeanBitRate, rate);
+    return S_OK;
+  }
+  HRESULT drain(BYTE *out, UINT capacity, UINT *written) {
     MFT_OUTPUT_STREAM_INFO info = {};
     CHECK(transform->GetOutputStreamInfo(0, &info));
     ComPtr<IMFSample> supplied;
