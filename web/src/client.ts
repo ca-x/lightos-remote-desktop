@@ -1321,7 +1321,10 @@ export function createClient(options: ClientOptions = {}) {
     // via SCTP, and must not be queued for replay. Releases still pass.
     if ((changingMonitor || desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
         ["move", "pen", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
-    if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
+    if (String(command.type).startsWith("clipboard_")) {
+      if (lockScreenEpoch !== null || (strictDesktopEpoch && desktopEpoch === null)) return false;
+      if (strictDesktopEpoch) command = {...command, epoch:desktopEpoch};
+    }
     if (focusProbe && command.pressed === false && (command.type === "button" ||
         (command.type === "key" && [15, 28, 1].includes(Number(command.code))))) probeRemoteFocus();
     if (strictDesktopEpoch && ["move", "pen", "button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) {
@@ -1780,7 +1783,7 @@ export function createClient(options: ClientOptions = {}) {
         cursor.connect(value.cursor_session, remoteMac && lockScreenEpoch === null);
       }
       if (focusProbe && lockScreenEpoch === null) probeRemoteFocus();
-      if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
+      if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync,desktopEpoch);
       else preview.invalidate(true);
       updateControls();
       // The desktop can become ready underneath a stationary pointer.
@@ -1907,7 +1910,7 @@ export function createClient(options: ClientOptions = {}) {
         if (cursorSession) cursor.connect(cursorSession, remoteMac && lockScreenEpoch === null);
         else cursor.present(cursorEmbedded);
         if (lockScreenEpoch === null) {
-          clipboard.connect(clipboardSession,clipboardSync);
+          clipboard.connect(clipboardSession,clipboardSync,desktopEpoch);
           desktopStatus(`已连接${desktopLabel()}${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
         } else desktopStatus(windowsConsent ? "Windows administrator confirmation" : "Enter your password on the system lock screen to unlock.");
       }

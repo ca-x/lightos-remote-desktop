@@ -12,6 +12,8 @@ pub use windows_input_recovery::recover_input_focus;
 mod windows_service;
 #[cfg(feature = "windows-consent")]
 pub(super) use windows_service::consent_mode::can_setup_virtual_display;
+pub(crate) use windows_service::consent_mode::clipboard_supported;
+pub(super) use windows_service::consent_mode::with_clipboard_user;
 #[cfg(feature = "windows-consent")]
 pub use windows_service::consent_mode::{
     configure as configure_consent_host, configure_first_access,

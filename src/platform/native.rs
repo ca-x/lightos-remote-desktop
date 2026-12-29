@@ -578,16 +578,43 @@ impl NativeBackend {
         Ok(backend)
     }
     fn clipboard_ready(&self) -> Result<()> {
-        #[cfg(windows)]
-        ensure!(
-            !super::windows::consent_host_enabled(),
-            "clipboard is unavailable on the service-backed host"
-        );
+        ensure!(crate::clipboard::supported(), "clipboard unavailable");
         ensure!(
             !self.is_stopped() && !self.paused() && self.platform.session_active()?,
             "desktop locked or unavailable"
         );
         self.platform.permissions()?.require_granted()
+    }
+
+    async fn clipboard_task<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let epoch = self.privacy_epoch();
+        self.clipboard_ready()?;
+        let shared = self.shared.clone();
+        let platform = self.platform.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            platform.permissions()?.require_granted()?;
+            let run = || {
+                ensure!(
+                    !shared.stopped.load(Ordering::Acquire)
+                        && shared.displayed_surface() == Some(NativeSurface::Desktop)
+                        && shared.epoch.load(Ordering::Acquire) == epoch
+                        && platform.session_active()?,
+                    "clipboard desktop changed"
+                );
+                operation()
+            };
+            #[cfg(windows)]
+            return super::windows::with_clipboard_user(run);
+            #[cfg(not(windows))]
+            run()
+        })
+        .await??;
+        ensure!(self.privacy_epoch() == epoch, "clipboard desktop changed");
+        self.clipboard_ready()?;
+        Ok(result)
     }
 }
 impl DesktopBackend for NativeBackend {
@@ -767,31 +794,31 @@ impl DesktopBackend for NativeBackend {
     }
     fn clipboard_files(&self) -> BoxFuture<'_, Result<Vec<std::path::PathBuf>>> {
         Box::pin(async move {
-            self.clipboard_ready()?;
-            let files = tokio::task::spawn_blocking(|| -> Result<_> {
+            // A path supplied by the interactive clipboard must never be opened
+            // by the SYSTEM host, even after impersonation has ended.
+            #[cfg(windows)]
+            if super::windows::consent_host_enabled() {
+                return Ok(Vec::new());
+            }
+            self.clipboard_task(|| -> Result<_> {
                 Ok(arboard::Clipboard::new()?
                     .get()
                     .file_list()
                     .unwrap_or_default())
             })
-            .await??;
-            self.clipboard_ready()?;
-            Ok(files)
+            .await
         })
     }
     fn clipboard_html(&self) -> BoxFuture<'_, Result<Option<String>>> {
         Box::pin(async move {
-            self.clipboard_ready()?;
-            let html = tokio::task::spawn_blocking(|| -> Result<_> {
+            self.clipboard_task(|| -> Result<_> {
                 Ok(arboard::Clipboard::new()?
                     .get()
                     .html()
                     .ok()
                     .filter(|h| !h.is_empty() && h.len() <= MAX_CLIPBOARD_BYTES))
             })
-            .await??;
-            self.clipboard_ready()?;
-            Ok(html)
+            .await
         })
     }
     fn clipboard_write_html<'a>(
@@ -800,28 +827,24 @@ impl DesktopBackend for NativeBackend {
         html: &'a str,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.clipboard_ready()?;
             ensure!(
                 text.len() <= MAX_CLIPBOARD_BYTES && html.len() <= MAX_CLIPBOARD_BYTES,
                 "clipboard too large"
             );
-            let (text, html, platform) = (text.to_owned(), html.to_owned(), self.platform.clone());
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                ensure!(platform.session_active()?, "desktop locked");
-                platform.permissions()?.require_granted()?;
+            let (text, html) = (text.to_owned(), html.to_owned());
+            self.clipboard_task(move || -> Result<()> {
                 let mut board = arboard::Clipboard::new()?;
                 if board.set_html(&html[..], Some(&text[..])).is_err() {
                     board.set_text(text)?;
                 }
                 Ok(())
             })
-            .await?
+            .await
         })
     }
     fn clipboard_read_png(&self) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         Box::pin(async move {
-            self.clipboard_ready()?;
-            let result = tokio::task::spawn_blocking(|| -> Result<_> {
+            self.clipboard_task(|| -> Result<_> {
                 use image::ImageEncoder;
                 let mut board = arboard::Clipboard::new()?;
                 let image = match board.get_image() {
@@ -853,17 +876,15 @@ impl DesktopBackend for NativeBackend {
                 ensure!(bytes.len() <= 8 * 1024 * 1024, "clipboard image too large");
                 Ok(Some(bytes))
             })
-            .await??;
-            self.clipboard_ready()?;
-            Ok(result)
+            .await
         })
     }
     fn clipboard_write_png<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
+            let epoch = self.privacy_epoch();
             self.clipboard_ready()?;
             ensure!(bytes.len() <= 8 * 1024 * 1024, "clipboard image too large");
             let bytes = bytes.to_vec();
-            let platform = self.platform.clone();
             let pixels = tokio::task::spawn_blocking(move || -> Result<_> {
                 let mut reader = image::ImageReader::with_format(
                     std::io::Cursor::new(bytes),
@@ -882,24 +903,19 @@ impl DesktopBackend for NativeBackend {
                 })
             })
             .await??;
-            self.clipboard_ready()?;
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                ensure!(platform.session_active()?, "desktop locked");
-                platform.permissions()?.require_granted()?;
+            ensure!(self.privacy_epoch() == epoch, "clipboard desktop changed");
+            self.clipboard_task(move || -> Result<()> {
                 arboard::Clipboard::new()?.set_image(pixels)?;
                 Ok(())
             })
-            .await?
+            .await
         })
     }
     fn clipboard_read(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(async {
-            self.clipboard_ready()?;
-            let text = tokio::task::spawn_blocking(|| -> Result<String> {
-                Ok(arboard::Clipboard::new()?.get_text()?)
-            })
-            .await??;
-            self.clipboard_ready()?;
+            let text = self
+                .clipboard_task(|| Ok(arboard::Clipboard::new()?.get_text()?))
+                .await?;
             ensure!(
                 text.len() <= MAX_CLIPBOARD_BYTES,
                 "clipboard text too large"
@@ -909,20 +925,16 @@ impl DesktopBackend for NativeBackend {
     }
     fn clipboard_write<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.clipboard_ready()?;
             ensure!(
                 text.len() <= MAX_CLIPBOARD_BYTES,
                 "clipboard text too large"
             );
             let text = text.to_owned();
-            let platform = self.platform.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                ensure!(platform.session_active()?, "desktop locked");
-                platform.permissions()?.require_granted()?;
+            self.clipboard_task(move || -> Result<()> {
                 arboard::Clipboard::new()?.set_text(text)?;
                 Ok(())
             })
-            .await?
+            .await
         })
     }
 }

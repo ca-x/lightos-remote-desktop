@@ -277,7 +277,7 @@ export function createClipboard(options: ClipboardOptions) {
     if(error)copyError=error;
     const old=copy;copy=null;clearTimeout(old.timer);old.reject(new Error("Copy cancelled."));old.complete(false);old.localFailure(new Error("Copy cancelled."));
   }
-  function connect(next:string|null, supported=false) {
+  function connect(next:string|null, supported=false, desktopEpoch:number|null=null) {
     downloads.clear();
     socketEpoch++;const epoch=socketEpoch;
     if(retry!==null)clearTimeout(retry);retry=null;
@@ -288,6 +288,7 @@ export function createClipboard(options: ClipboardOptions) {
     outbox=[];
     if(!next)return;
     const endpoint=new URL("./clipboard",location.href);endpoint.protocol=location.protocol==="https:"?"wss:":"ws:";endpoint.searchParams.set("session",next);
+    if (desktopEpoch !== null) endpoint.searchParams.set("epoch",String(desktopEpoch));
     let delay=250;
     function open() {
       if(epoch!==socketEpoch||options.signal?.aborted)return;

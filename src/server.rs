@@ -48,7 +48,7 @@ mod control;
 mod desktop;
 mod media;
 mod session;
-pub(crate) use control::handle_command;
+pub(crate) use control::handle_parsed_command;
 use control::{ClipboardInput, read_audio};
 use desktop::{VideoBounds, frame_privacy_current};
 use session::stream_connection;
@@ -559,8 +559,10 @@ pub fn router(state: AppState) -> Router {
     if !privileged {
         desktop = desktop
             .route("/viewer-input", get(crate::viewer_input::route))
-            .route("/upload", get(upgrade_upload))
-            .route("/clipboard", get(upgrade_clipboard));
+            .route("/upload", get(upgrade_upload));
+    }
+    if crate::clipboard::supported() {
+        desktop = desktop.route("/clipboard", get(upgrade_clipboard));
     }
     mount_desktop(desktop, &state.config.subfolder)
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -1153,6 +1155,8 @@ async fn startup_disconnect(socket: &mut WebSocket) {
 #[derive(Deserialize)]
 struct CursorRequest {
     session: String,
+    #[cfg(windows)]
+    epoch: Option<u64>,
 }
 async fn upgrade_cursor(
     State(state): State<AppState>,
@@ -1200,10 +1204,19 @@ async fn upgrade_clipboard(
         return (StatusCode::CONFLICT, "Clipboard session unavailable").into_response();
     };
     state.backend = lease.backend();
+    let epoch = state.backend.privacy_epoch();
+    #[cfg(windows)]
+    if crate::platform::windows::consent_host_enabled()
+        && (request.epoch != Some(epoch)
+            || !frame_privacy_current(&*state.backend, epoch)
+            || state.backend.lock_screen_epoch().is_some())
+    {
+        return (StatusCode::CONFLICT, "Clipboard desktop changed").into_response();
+    }
     upgrade
         .max_message_size(96 * 1024)
         .max_frame_size(96 * 1024)
-        .on_upgrade(move |socket| crate::clipboard::connection(socket, lease, state))
+        .on_upgrade(move |socket| crate::clipboard::connection(socket, lease, state, epoch))
 }
 
 async fn upgrade_audio(

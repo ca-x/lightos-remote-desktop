@@ -295,7 +295,7 @@ func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id
 		return true
 	}
 	switch path {
-	case "", "index.html", "app.js", "style.css", "ws", "cursor", "desktops", "video-worker.js", "audio-worker.js", "audio-worklet.js":
+	case "", "index.html", "app.js", "style.css", "ws", "cursor", "clipboard", "desktops", "video-worker.js", "audio-worker.js", "audio-worklet.js":
 	default:
 		h.mu.Unlock()
 		http.NotFound(w, req)

@@ -84,6 +84,7 @@ async fn announce(
     let extras = !crate::platform::windows::consent_host_enabled();
     #[cfg(not(windows))]
     let extras = true;
+    let clipboard = crate::clipboard::supported();
     let mut manifest = json!({
         "type":"ready",
         "rtc": transport != VideoTransport::WebSocket,
@@ -91,14 +92,14 @@ async fn announce(
         "viewport": display_capabilities.resize && cfg!(any(windows,target_os="macos")),
         "lock_screen_epoch": lock_screen_epoch,
         "key_chords": true,
-        "text_clipboard": extras,
-        "clipboard_text_input": extras && state.backend.clipboard_text_input(),
-        "image_clipboard": extras && state.backend.supports_image_clipboard(),
-        "clipboard_sync": extras && state.backend.supports_clipboard_sync(),
+        "text_clipboard": clipboard,
+        "clipboard_text_input": clipboard && state.backend.clipboard_text_input(),
+        "image_clipboard": clipboard && state.backend.supports_image_clipboard(),
+        "clipboard_sync": clipboard && state.backend.supports_clipboard_sync(),
         "upload": extras,
-        "clipboard_binary": extras,
-        "rich_clipboard": extras,
-        "clipboard_session": extras.then(|| cursor_scope.token()),
+        "clipboard_binary": clipboard,
+        "rich_clipboard": clipboard,
+        "clipboard_session": clipboard.then(|| cursor_scope.token()),
         "backend_selection": true,
         "video_request_ids": true,
         "video_scaling": true,

@@ -215,6 +215,18 @@ pub async fn show_settings() -> Result<()> {
 
 #[cfg(feature = "windows-consent")]
 fn read_console_client_config(path: &Path) -> Result<Vec<u8>> {
+    as_console_user(|| {
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(64 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+// The token and its impersonation must stay on one synchronous worker thread.
+#[cfg(feature = "windows-consent")]
+fn as_console_user<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
     use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
     ensure!(current_console(), "approved Windows console ended");
     lock_screen::enable_console_token_access()?;
@@ -229,13 +241,31 @@ fn read_console_client_config(path: &Path) -> Result<Vec<u8>> {
             }
         }
     }
+    ensure!(current_console(), "approved Windows console changed");
     unsafe { ImpersonateLoggedOnUser(token.raw())? };
     let _restricted = Impersonation;
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(64 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    operation()
+}
+
+pub(crate) fn clipboard_supported() -> bool {
+    #[cfg(feature = "windows-consent")]
+    if managed_enabled() {
+        return true;
+    }
+    !enabled()
+}
+
+pub(in crate::platform) fn with_clipboard_user<T>(
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if !enabled() {
+        return operation();
+    }
+    #[cfg(feature = "windows-consent")]
+    if managed_enabled() {
+        return as_console_user(operation);
+    }
+    bail!("clipboard unavailable on this Windows service")
 }
 
 pub fn enabled() -> bool {

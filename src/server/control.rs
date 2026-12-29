@@ -8,6 +8,27 @@ pub(super) struct ClipboardInput {
     gate: Arc<crate::clipboard::Gate>,
 }
 
+#[cfg(windows)]
+fn clipboard_current(backend: &dyn DesktopBackend, value: &serde_json::Value) -> bool {
+    crate::clipboard::supported()
+        && backend.lock_screen_epoch().is_none()
+        && value["epoch"]
+            .as_u64()
+            .is_some_and(|epoch| frame_privacy_current(backend, epoch))
+}
+
+fn clipboard_guard(
+    cancellation: tokio_util::sync::CancellationToken,
+    ttl: Duration,
+    _value: &serde_json::Value,
+) -> crate::backend::InputGuard {
+    crate::backend::InputGuard {
+        #[cfg(windows)]
+        desktop_epoch: _value["epoch"].as_u64(),
+        ..crate::backend::InputGuard::new(cancellation, Instant::now() + ttl)
+    }
+}
+
 impl ClipboardInput {
     pub(super) fn new(backend: Arc<dyn DesktopBackend>, scope: &crate::cursor::Scope) -> Self {
         Self {
@@ -35,6 +56,13 @@ impl ClipboardInput {
             let hash = crate::clipboard::fingerprint(crate::clipboard::text_data(text, value))
                 .await?
                 .1;
+            #[cfg(windows)]
+            if crate::platform::windows::consent_host_enabled() {
+                anyhow::ensure!(
+                    clipboard_current(&*self.backend, value),
+                    "clipboard desktop changed"
+                );
+            }
             *self
                 .gate
                 .last_selection
@@ -51,10 +79,7 @@ impl ClipboardInput {
                 .backend
                 .text_paste_keycodes(value["shift"] == true)
                 .await;
-            let guard = crate::backend::InputGuard::new(
-                operation.clone(),
-                Instant::now() + Duration::from_secs(2),
-            );
+            let guard = clipboard_guard(operation.clone(), Duration::from_secs(2), value);
             self.backend
                 .input()
                 .send(InputCommand::Guarded {
@@ -190,12 +215,23 @@ pub(super) async fn receive_commands(
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                     #[cfg(windows)]
-                    if crate::platform::windows::consent_host_enabled()
-                        && value["type"].as_str().is_some_and(|kind| {
-                            kind.starts_with("clipboard_") || kind == "security_options"
-                        })
-                    {
-                        continue;
+                    if crate::platform::windows::consent_host_enabled() {
+                        let kind = value["type"].as_str().unwrap_or_default();
+                        // Image chunks only belong to the epoch-bound bulk channel.
+                        if kind == "security_options"
+                            || (kind.starts_with("clipboard_")
+                                && (!matches!(
+                                    kind,
+                                    "clipboard_copy_key"
+                                        | "clipboard_paste_text"
+                                        | "clipboard_set"
+                                        | "clipboard_get"
+                                ) || !clipboard.as_ref().is_some_and(|scope| {
+                                    clipboard_current(&*scope.backend, &value)
+                                })))
+                        {
+                            continue;
+                        }
                     }
                     if value["type"] == "clipboard_paste_text"
                         && let Some(scope) = &clipboard
@@ -254,6 +290,15 @@ pub(super) async fn receive_commands(
                         } else {
                             None
                         };
+                        let epoch = clipboard
+                            .as_ref()
+                            .map(|scope| scope.backend.privacy_epoch());
+                        #[cfg(windows)]
+                        if crate::platform::windows::consent_host_enabled()
+                            && (epoch != value["epoch"].as_u64() || before.is_none())
+                        {
+                            continue;
+                        }
                         let command = if value["semantic"] == true {
                             let Some(scope) = &clipboard else {
                                 continue;
@@ -283,9 +328,10 @@ pub(super) async fn receive_commands(
                         let command = if let Some(scope) = &clipboard {
                             InputCommand::Guarded {
                                 command: Box::new(command),
-                                guard: crate::backend::InputGuard::new(
+                                guard: clipboard_guard(
                                     scope.stop.clone(),
-                                    Instant::now() + Duration::from_secs(1),
+                                    Duration::from_secs(1),
+                                    &value,
                                 ),
                             }
                         } else {
@@ -297,11 +343,11 @@ pub(super) async fn receive_commands(
                         ) {
                             break;
                         }
-                        if let Some(scope) = &clipboard {
+                        if let (Some(scope), Some(epoch)) = (&clipboard, epoch) {
                             let _ = scope.requests.try_send(crate::clipboard::CopyRequest {
                                 id,
                                 before,
-                                epoch: scope.backend.privacy_epoch(),
+                                epoch,
                             });
                         }
                         continue;
@@ -543,10 +589,7 @@ async fn send_clipboard_paste(
     let command = if let Some(cancellation) = cancellation {
         InputCommand::Guarded {
             command: Box::new(command),
-            guard: crate::backend::InputGuard::new(
-                cancellation.clone(),
-                Instant::now() + Duration::from_secs(1),
-            ),
+            guard: clipboard_guard(cancellation.clone(), Duration::from_secs(1), value),
         }
     } else {
         command
@@ -559,31 +602,7 @@ async fn send_clipboard_paste(
     Ok(())
 }
 
-pub(crate) async fn handle_command(
-    state: &AppState,
-    text: &str,
-    audio: &mut Option<Box<dyn AudioCapture>>,
-    source: Option<&str>,
-    clipboard_upload: &mut Option<ImageUpload>,
-    cancellation: Option<&tokio_util::sync::CancellationToken>,
-    video: Option<&mut VideoBounds>,
-) -> anyhow::Result<Option<Message>> {
-    anyhow::ensure!(text.len() <= 96 * 1024, "control message too large");
-    let value: serde_json::Value = serde_json::from_str(text)?;
-
-    handle_parsed_command(
-        state,
-        value,
-        audio,
-        source,
-        clipboard_upload,
-        cancellation,
-        video,
-    )
-    .await
-}
-
-pub(super) async fn handle_parsed_command(
+pub(crate) async fn handle_parsed_command(
     state: &AppState,
     value: serde_json::Value,
     audio: &mut Option<Box<dyn AudioCapture>>,
@@ -597,7 +616,10 @@ pub(super) async fn handle_parsed_command(
         .and_then(|kind| kind.as_str())
         .unwrap_or_default();
     #[cfg(windows)]
-    if crate::platform::windows::consent_host_enabled() && kind.starts_with("clipboard_") {
+    if crate::platform::windows::consent_host_enabled()
+        && kind.starts_with("clipboard_")
+        && !clipboard_current(&*state.backend, &value)
+    {
         return Ok(None);
     }
     match kind {

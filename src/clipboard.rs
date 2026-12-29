@@ -9,6 +9,13 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 const MAX_CHUNK: usize = 48 * 1024;
 
+#[cfg(windows)]
+pub(crate) use crate::platform::windows::clipboard_supported as supported;
+#[cfg(not(windows))]
+pub(crate) fn supported() -> bool {
+    true
+}
+
 #[cfg(target_os = "linux")]
 fn asynchronous_file(fd: std::os::fd::OwnedFd) -> Result<tokio::io::unix::AsyncFd<std::fs::File>> {
     use std::os::fd::AsRawFd;
@@ -82,6 +89,7 @@ pub(crate) async fn connection(
     socket: axum::extract::ws::WebSocket,
     mut lease: crate::cursor::ClipboardLease,
     state: crate::server::AppState,
+    lease_epoch: u64,
 ) {
     use axum::extract::ws::Message;
     use futures_util::{SinkExt, StreamExt};
@@ -89,7 +97,6 @@ pub(crate) async fn connection(
     // Closing this channel cancels queued clipboard injection without closing
     // the desktop or its independent cursor channel.
     let stop = lease.cancellation().child_token();
-    let lease_epoch = state.backend.privacy_epoch();
     let active = || {
         !state.backend.paused()
             && !state.backend.is_stopped()
@@ -156,7 +163,6 @@ pub(crate) async fn connection(
                         continue;
                     }
                     let Message::Text(text)=message else {break;};
-                    let epoch = state.backend.privacy_epoch();
                     let command: serde_json::Value = serde_json::from_str(&text)?;
                     let kind=command["type"].as_str().unwrap_or_default();
                     if matches!(kind,"clipboard_download"|"clipboard_download_cancel") {
@@ -221,9 +227,12 @@ pub(crate) async fn connection(
                         _ => None,
                     };
                     let result = async {
-                        let value = serde_json::from_str::<serde_json::Value>(&text)?;
-                        anyhow::ensure!(value["type"].as_str().is_some_and(|kind|kind.starts_with("clipboard_")), "unsupported clipboard command");
-                        crate::server::handle_command(&state, &text, &mut audio, None, &mut upload, Some(&stop), None).await
+                        anyhow::ensure!(kind.starts_with("clipboard_"), "unsupported clipboard command");
+                        anyhow::ensure!(active() && !stop.is_cancelled(), "clipboard session ended");
+                        // Bind bulk operations and their paste chords to this authenticated lease.
+                        let mut value = command.clone();
+                        value["epoch"] = lease_epoch.into();
+                        crate::server::handle_parsed_command(&state, value, &mut audio, None, &mut upload, Some(&stop), None).await
                     }.await;
                     let successful = result.as_ref().is_ok_and(|message| {
                         match message {
@@ -247,7 +256,7 @@ pub(crate) async fn connection(
                     if successful && mutating && state.backend.supports_clipboard_sync() {
                         observed = state.backend.clipboard_revision().await.ok();
                     }
-                    if state.backend.paused() || state.backend.privacy_epoch() != epoch { break; }
+                    if !active() || stop.is_cancelled() { break; }
                     if let Some(message) = message {
                         timeout(Duration::from_secs(15), writer.send(message)).await??;
                     }
@@ -265,7 +274,7 @@ pub(crate) async fn connection(
                     let Some(before) = previous.filter(|before| before.epoch == now.epoch && before.serial != now.serial) else { continue; };
                     passive_id += 1;
                     timeout(Duration::from_secs(15), writer.send(Message::Text(serde_json::json!({"type":"clipboard_copy_started","id":passive_id}).to_string().into()))).await??;
-                    Some(CopyRequest { id: passive_id, before: Some(before), epoch: state.backend.privacy_epoch() })
+                    Some(CopyRequest { id: passive_id, before: Some(before), epoch: lease_epoch })
                 }
             };
             let Some(copy) = copy else {
