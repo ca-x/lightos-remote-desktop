@@ -82,7 +82,7 @@ pub trait DesktopBackend: Send + Sync {
     fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
         None
     }
-    fn switch_monitor<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn switch_monitor<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Arc<Frame>>> {
         Box::pin(async { bail!("live monitor switching unavailable") })
     }
     #[cfg(target_os = "linux")]

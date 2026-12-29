@@ -161,6 +161,13 @@ impl<'a> Media<'a> {
         self.reset_delivery();
     }
 
+    pub(super) fn monitor_changed(&mut self) {
+        self.want_hdr = false;
+        self.pipeline.clear_failures();
+        self.invalidate();
+        self.frames.mark_changed();
+    }
+
     fn guard(&mut self, epoch: u64) -> FrameResult<()> {
         if frame_privacy_current(self.state.backend.as_ref(), epoch) {
             Ok(())

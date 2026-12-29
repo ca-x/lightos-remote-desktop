@@ -37,6 +37,14 @@ impl Pipeline {
         }
     }
 
+    pub fn clear_failures(&mut self) {
+        let preference = self.selection.preference;
+        self.selection = EncoderSelection::default();
+        self.selection.preference = preference;
+        self.failures.clear();
+        self.fallback_reason = None;
+    }
+
     pub fn clear_rates(&mut self) {
         self.applied_rate = None;
         self.applied_jpeg_quality = None;

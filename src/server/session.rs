@@ -348,13 +348,20 @@ impl Stream<'_> {
                 let valid = backend
                     .portal_monitors()
                     .is_some_and(|(choices, _)| choices.iter().any(|item| item.name == name));
-                let selected = valid && backend.switch_monitor(name).await.is_ok();
+                let first = if valid {
+                    backend.switch_monitor(name).await.ok()
+                } else {
+                    None
+                };
+                let selected = first.is_some();
+                let hdr10 =
+                    first.is_some_and(|f| f.hdr.is_some()) && crate::hdr::ffmpeg().is_some();
                 if selected {
-                    self.video.invalidate();
+                    self.video.monitor_changed();
                 }
                 let (outputs, active) = backend.portal_monitors().unwrap_or_default();
                 Ok(Some(text(
-                    json!({"type":"portal_monitor","selected":selected,"output":active,"outputs":outputs}),
+                    json!({"type":"portal_monitor","selected":selected,"hdr10":hdr10,"output":active,"outputs":outputs}),
                 )))
             }
             Some("virtual_display_setup") => Ok(Some(text(value))),

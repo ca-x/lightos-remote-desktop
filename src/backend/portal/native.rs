@@ -163,7 +163,7 @@ type Revision = super::super::ClipboardRevision;
 type Startup = sync_mpsc::SyncSender<Result<(Monitors, Option<watch::Receiver<Revision>>)>>;
 
 enum Control {
-    Monitor(String, oneshot::Sender<Result<()>>),
+    Monitor(String, oneshot::Sender<Result<Arc<Frame>>>),
     Stop,
     Read(oneshot::Sender<Result<String>>),
     Files(oneshot::Sender<Result<Vec<std::path::PathBuf>>>),
@@ -273,7 +273,7 @@ impl DesktopBackend for Backend {
     fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
         Some(self.monitors.lock().ok()?.clone())
     }
-    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Arc<Frame>>> {
         Box::pin(async move {
             let (reply, result) = oneshot::channel();
             self.control
@@ -675,7 +675,8 @@ async fn open_and_serve(
                         capture.publish(&mut sources[active],&frames,&cursors);
                         *monitors.lock().unwrap_or_else(|e|e.into_inner())=snapshot(&sources,active);
                     }
-                    let _=reply.send(Ok(()));
+                    let first=frames.borrow().clone().context("selected monitor has no frame");
+                    let _=reply.send(first);
                 },
                 Some(Control::Files(mut reply))=>{
                     let result=while_requested(&mut reply,async {

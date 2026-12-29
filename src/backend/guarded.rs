@@ -713,19 +713,32 @@ impl DesktopBackend for GuardedBackend {
     fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
         self.inner.portal_monitors()
     }
-    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Arc<Frame>>> {
         Box::pin(async move {
             let generation = self.generation.load(Ordering::Acquire);
             ensure!(!self.clipboard_blocked(), "desktop locked or unavailable");
-            tokio::select! {
+            let first = tokio::select! {
                 result=self.inner.switch_monitor(name)=>result?,
                 _=self.wait_for_lock(generation)=>bail!("desktop locked during monitor switch"),
-            }
+            };
+            // The guard forwards capture updates asynchronously. Do not acknowledge
+            // the change while the old display can still be read by the encoder.
+            let mut frames = self.frames.clone();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                frames.wait_for(|frame| {
+                    frame
+                        .as_ref()
+                        .is_none_or(|f| f.captured_at >= first.captured_at)
+                }),
+            )
+            .await
+            .context("monitor frame not forwarded")??;
             ensure!(
                 self.generation.load(Ordering::Acquire) == generation && !self.clipboard_blocked(),
                 "desktop changed"
             );
-            Ok(())
+            Ok(first)
         })
     }
     fn clipboard_text_input(&self) -> bool {
