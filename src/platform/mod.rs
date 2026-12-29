@@ -67,9 +67,9 @@ pub trait HostPlatform: Send + Sync {
         config: &Config,
         cancelled: Option<&AtomicBool>,
     ) -> Result<BackendReport>;
-    fn supports_virtual(&self, config: &Config) -> bool;
-    fn virtual_unavailable_reason(&self, _config: &Config) -> String {
-        "此主机尚不支持独立虚拟桌面".into()
+    fn virtual_availability(&self, config: &Config) -> Result<(), String>;
+    fn supports_virtual(&self, config: &Config) -> bool {
+        self.virtual_availability(config).is_ok()
     }
     fn open_virtual_primary(
         &self,

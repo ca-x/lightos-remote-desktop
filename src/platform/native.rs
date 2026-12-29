@@ -138,12 +138,12 @@ impl HostPlatform for NativeHost {
         };
         Some(status)
     }
-    fn supports_virtual(&self, _: &Config) -> bool {
-        self.primary_displays()
-            .is_some_and(|status| status.virtual_supported)
-    }
-    fn virtual_unavailable_reason(&self, _: &Config) -> String {
-        viewport::status().unavailable_reason.to_owned()
+    fn virtual_availability(&self, _: &Config) -> Result<(), String> {
+        match self.primary_displays() {
+            Some(status) if status.virtual_supported => Ok(()),
+            Some(status) => Err(status.unavailable_reason.to_owned()),
+            None => Err("此主机尚不支持独立虚拟桌面".into()),
+        }
     }
     fn probe_physical(
         &self,

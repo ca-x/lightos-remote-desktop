@@ -255,21 +255,18 @@ impl HostPlatform for LinuxHost {
         }
         Ok(report)
     }
-    fn supports_virtual(&self, config: &Config) -> bool {
+    fn virtual_availability(&self, config: &Config) -> Result<(), String> {
         if config.on_demand_desktops() {
-            return crate::session::installed::available().is_ok();
+            return crate::session::installed::available().map_err(|error| format!("{error:#}"));
         }
-        config.virtual_wayland_server_pid.is_some()
+        if config.virtual_wayland_server_pid.is_some()
             || config.virtual_x11_server_pid.is_some()
             || (config.wayland_socket.is_none() && config.x11_display.is_none())
-    }
-    fn virtual_unavailable_reason(&self, config: &Config) -> String {
-        if config.on_demand_desktops() {
-            return crate::session::installed::available()
-                .err()
-                .map_or_else(String::new, |error| format!("{error:#}"));
+        {
+            Ok(())
+        } else {
+            Err("服务以外部桌面模式启动".into())
         }
-        "服务以外部桌面模式启动".into()
     }
     fn open_virtual(&self, config: &Config, cancelled: Arc<AtomicBool>) -> Result<HostSession> {
         ensure!(

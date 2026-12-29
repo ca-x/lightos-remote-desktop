@@ -312,7 +312,9 @@ impl AppState {
         // A transient physical connection still belongs to the same service.
         // Its base configuration determines whether the retained virtual
         // desktop can be selected again.
-        let virtual_available = self.host.supports_virtual(&self.config);
+        // A single dependency check supplies both the flag and reason.
+        let virtual_status = self.host.virtual_availability(&self.config);
+        let virtual_available = virtual_status.is_ok();
         #[cfg(target_os = "linux")]
         let standby = virtual_available
             && physical
@@ -321,11 +323,7 @@ impl AppState {
             && crate::platform::linux::monitor_standby(&self.config, false).is_ok();
         #[cfg(not(target_os = "linux"))]
         let standby = false;
-        let virtual_reason = if virtual_available {
-            String::new()
-        } else {
-            self.host.virtual_unavailable_reason(&self.config)
-        };
+        let virtual_reason = virtual_status.err().unwrap_or_default();
         json!([
             {"mode":"virtual","label":"虚拟桌面","available":virtual_available,"reason":virtual_reason,"standby_supported":standby},
             {"mode":"physical","label":"物理桌面","available":reason.is_none(),"reason":reason,"capabilities":physical.ok()}
