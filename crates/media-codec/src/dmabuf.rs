@@ -28,6 +28,9 @@ struct Allocation {
 impl NativePixelBuffer {
     pub const FORMAT: u32 = u32::from_le_bytes(*b"XR24");
     pub fn allocate_linear(device: u64, width: u32, height: u32) -> Result<Self> {
+        Self::allocate(device, width, height, Self::FORMAT)
+    }
+    fn allocate(device: u64, width: u32, height: u32, format: u32) -> Result<Self> {
         ensure!(
             cfg!(target_endian = "little")
                 && (1..=4096).contains(&width)
@@ -72,7 +75,7 @@ impl NativePixelBuffer {
             let start = gbm.get::<unsafe extern "C" fn(Ptr, i32) -> u32>(b"gbm_bo_get_offset")?;
             let dev = device(node.as_raw_fd());
             ensure!(!dev.is_null(), "cannot open GBM device");
-            let bo = allocate(dev, width, height, Self::FORMAT, &0u64, 1);
+            let bo = allocate(dev, width, height, format, &0u64, 1);
             if bo.is_null() {
                 destroy(dev);
                 anyhow::bail!("GBM linear XRGB unavailable");
@@ -213,5 +216,47 @@ impl NativePixelBuffer {
         // SAFETY: the map has exactly h rows with at least w whole pixels,
         // and every iteration wrote all four destination bytes.
         Ok(unsafe { result.assume_init() })
+    }
+}
+
+/// A private linear RGBX upload surface for captures without a DMA-BUF.
+/// VA-API consumes it synchronously. Never publish it as an XRGB capture.
+pub(crate) struct Upload {
+    buffer: NativePixelBuffer,
+    map: memmap2::MmapMut,
+}
+impl Upload {
+    const FORMAT: u32 = u32::from_le_bytes(*b"XB24");
+    pub fn new(path: &std::path::Path, (w, h): (u32, u32)) -> Result<Self> {
+        let device = path.metadata()?.rdev();
+        let buffer = NativePixelBuffer::allocate(device, w, h, Self::FORMAT)?;
+        // SAFETY: private allocation with validated length and pitch. No CPU
+        // alias escapes. The previous VPP submission finishes before reuse.
+        let map = unsafe {
+            memmap2::MmapOptions::new()
+                .len(buffer.pitch() as usize * h as usize)
+                .map_mut(&buffer.0.fd)?
+        };
+        Ok(Self { buffer, map })
+    }
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.buffer.dimensions()
+    }
+    pub fn write(&mut self, rgba: &[u8]) -> Result<DmaBuf> {
+        let (w, h) = self.dimensions();
+        let row = w as usize * 4;
+        ensure!(rgba.len() == row * h as usize, "invalid upload length");
+        self.buffer.sync(2)?; // START | WRITE
+        for (dst, src) in self
+            .map
+            .chunks_exact_mut(self.buffer.pitch() as usize)
+            .zip(rgba.chunks_exact(row))
+        {
+            dst[..row].copy_from_slice(src);
+        }
+        self.buffer.sync(6)?; // END | WRITE
+        let mut input = self.buffer.video_input()?;
+        input.drm_format = Self::FORMAT;
+        Ok(input)
     }
 }

@@ -1,4 +1,6 @@
 use super::*;
+#[path = "cuda_resize.rs"]
+mod cuda_resize;
 use kodecs_vaapi::{Codec, Color, encode};
 use std::num::NonZeroU32;
 
@@ -49,6 +51,7 @@ pub(super) fn open(
         qp: 16..=max_qp,
         color: Color::BT709,
     })?;
+    let mut upload: Option<crate::dmabuf::Upload> = None;
     Ok(Box::new(move |pixels, bps, key| {
         if bps != bitrate {
             encoder.set_bitrate(bps)?;
@@ -56,7 +59,21 @@ pub(super) fn open(
         }
         match pixels {
             Surface::Bytes(input) => encoder.encode_nv12(input, key),
-            Surface::Dma(buffer) => encoder.encode_dmabuf(buffer.video_input()?, key),
+            Surface::Dma(buffer) => {
+                buffer.wait_ready()?;
+                encoder.encode_dmabuf(buffer.video_input()?, key)
+            }
+            Surface::Source(rgba, size) => {
+                if upload.as_ref().map(|u| u.dimensions()) != Some(size) {
+                    let path = encoder
+                        .config()
+                        .device
+                        .as_deref()
+                        .context("no VA render node")?;
+                    upload = Some(crate::dmabuf::Upload::new(path, size)?);
+                }
+                encoder.encode_dmabuf(upload.as_mut().unwrap().write(rgba)?, key)
+            }
         }
     }))
 }
@@ -72,7 +89,7 @@ fn nvidia(
     Encoder::load().map_err(|e| anyhow::anyhow!("NVENC: {e}"))?;
     let cuda =
         cudarc::driver::CudaContext::new(index).map_err(|e| anyhow::anyhow!("CUDA: {e:?}"))?;
-    let encoder = Encoder::initialize_with_cuda(cuda)
+    let encoder = Encoder::initialize_with_cuda(cuda.clone())
         .map_err(|e| anyhow::anyhow!("NVENC initialization: {e}"))?;
     let codec = if hevc {
         NV_ENC_CODEC_HEVC_GUID
@@ -123,11 +140,29 @@ fn nvidia(
         session.create_input_buffer()?,
         session.create_output_bitstream()?,
     ));
+    let mut scaler = None;
     let mut sequence = 0;
     Ok(Box::new(move |pixels, bps, key| {
         if bps != bitrate {
             session.reconfigure(bps)?;
             bitrate = bps;
+        }
+        sequence += 1;
+        let params = EncodePictureParams {
+            input_timestamp: sequence,
+            force_idr: key,
+        };
+        if let Surface::Source(bytes, size) = pixels {
+            ensure!(packed, "CUDA resize requires packed ABGR");
+            if scaler.is_none() {
+                scaler = Some(cuda_resize::Scaler::new(
+                    &cuda, &session, s.width, s.height,
+                )?);
+            }
+            return scaler
+                .as_mut()
+                .unwrap()
+                .encode(&mut session, bytes, size, params);
         }
         let Surface::Bytes(pixels) = pixels else {
             anyhow::bail!("NVENC requires packed input")
@@ -148,16 +183,8 @@ fn nvidia(
                 },
             )?;
         }
-        sequence += 1;
         let frame = session
-            .encode_picture(
-                input,
-                output,
-                EncodePictureParams {
-                    input_timestamp: sequence,
-                    force_idr: key,
-                },
-            )
+            .encode_picture(input, output, params)
             .map_err(|e| e.error)?
             .context("NVENC unexpectedly buffered frame")?;
         let (data, _, input, output) = frame.finish()?;

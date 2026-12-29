@@ -15,7 +15,7 @@ status: active
 
 ## 范围
 
-使用 `fast_image_resize` 的 SIMD bilinear 路径，只在确实需要降低编码分辨率时执行，并复用输出和内部缓冲。原生路径保持 capture Arc 透传和 JPEG 缓存。缩放在 blocking worker 执行，不阻塞异步运行时。JPEG 保留 4:4:4。
+需要缩小时，Linux 的 VA-API 和 NVENC 可在 GPU 上完成缩放和格式转换。设备不支持或导入失败时，同一帧回退到 `fast_image_resize` 的 SIMD 双线性缩放。原生路径保持 capture Arc 透传和 JPEG 缓存。缩放在 blocking worker 执行，不阻塞异步运行时。JPEG 保留 4:4:4。
 
 每帧关联捕获尺寸，浏览器分别维护捕获和编码尺寸；桌面分辨率菜单、自动分辨率去重和原始大小布局使用捕获尺寸。编码尺寸变化重建 H.264 编码器及配置，重置 ACK 窗口，即使画面静止也刷新。隐私状态变化清理缩放缓存并保留现有 epoch 检查。
 

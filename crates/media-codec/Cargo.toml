@@ -45,4 +45,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 libloading = "0.8.9"
 kodecs-vaapi = "0.5"
 kodecs-nvenc = "0.5"
-cudarc = { version = "0.19", default-features = false, features = ["driver", "fallback-dynamic-loading", "cuda-12020"] }
+cudarc = { version = "0.19", default-features = false, features = ["driver", "std", "nvrtc", "fallback-dynamic-loading", "cuda-12020"] }

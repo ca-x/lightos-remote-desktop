@@ -18,6 +18,8 @@ enum Pixels {
     Owned(Arc<[u8]>),
     #[cfg(target_os = "linux")]
     Dma(NativePixelBuffer),
+    #[cfg(target_os = "linux")]
+    Source(Arc<[u8]>, (u32, u32)),
     #[cfg(windows)]
     Shared(Arc<worker_protocol::windows_frame::Reader>),
     #[cfg(windows)]
@@ -28,7 +30,7 @@ impl Pixels {
         match self {
             Self::Owned(data) => Some(data),
             #[cfg(target_os = "linux")]
-            Self::Dma(_) => None,
+            Self::Dma(_) | Self::Source(..) => None,
             #[cfg(windows)]
             Self::Shared(frame) => Some(frame.pixels()),
             #[cfg(windows)]
@@ -44,7 +46,7 @@ struct Request {
 }
 pub(crate) struct Native {
     #[cfg(target_os = "linux")]
-    dma: bool,
+    gpu_input: bool,
     force_key: bool,
     queue: mpsc::SyncSender<Request>,
     settings: EncoderSettings,
@@ -54,6 +56,8 @@ enum Surface<'a> {
     Bytes(&'a [u8]),
     #[cfg(target_os = "linux")]
     Dma(&'a NativePixelBuffer),
+    #[cfg(target_os = "linux")]
+    Source(&'a [u8], (u32, u32)),
     #[cfg(windows)]
     Texture(&'a OwnedHandle),
 }
@@ -122,6 +126,14 @@ pub(crate) fn open(
                                     force_key,
                                 );
                             }
+                            #[cfg(target_os = "linux")]
+                            if let Pixels::Source(data, size) = &req.rgba {
+                                return driver.as_mut().unwrap()(
+                                    Surface::Source(data, *size),
+                                    req.rate.bitrate_bps,
+                                    force_key,
+                                );
+                            }
                             let rgba = req.rgba.bytes().context("missing CPU frame")?;
                             let pixels = if packed {
                                 rgba
@@ -154,6 +166,15 @@ pub(crate) fn open(
                     Ok(EncodedFrame { data, key, codec })
                 })();
                 let failed = result.is_err();
+                #[cfg(target_os = "linux")]
+                let failed = if failed && matches!(req.rgba, Pixels::Dma(_) | Pixels::Source(..)) {
+                    // A rejected GPU import must not kill this worker before
+                    // the caller can resubmit the same frame as CPU pixels.
+                    driver = None;
+                    false
+                } else {
+                    failed
+                };
                 if req.reply.send(result).is_err() || failed {
                     break;
                 }
@@ -161,7 +182,7 @@ pub(crate) fn open(
         })?;
     Ok(Box::new(Native {
         #[cfg(target_os = "linux")]
-        dma: backend == EncoderBackend::Vaapi,
+        gpu_input: true,
         force_key: false,
         queue: tx,
         settings,
@@ -171,28 +192,19 @@ pub(crate) fn open(
 impl VideoEncoder for Native {
     #[cfg(target_os = "linux")]
     fn accepts_native(&self) -> bool {
-        self.dma
+        self.gpu_input
     }
     #[cfg(target_os = "linux")]
     fn encode_native(&mut self, pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
-        Box::pin(async move {
-            ensure!(
-                self.dimensions() == pixels.dimensions(),
-                "invalid DMA-BUF dimensions"
-            );
-            if self.dma {
-                match self.encode_input(Pixels::Dma(pixels.clone())).await {
-                    Ok(output) => return Ok(output),
-                    Err(_) => {
-                        // Import may fail on another GPU or on a driver without
-                        // VPP. Retry this exact frame using the portable path.
-                        self.dma = false;
-                        self.force_key = true;
-                    }
-                }
-            }
-            self.encode(pixels.rgba()?).await
-        })
+        self.encode_scaled(Pixels::Dma(pixels))
+    }
+    #[cfg(target_os = "linux")]
+    fn encode_source(
+        &mut self,
+        rgba: Arc<[u8]>,
+        size: (u32, u32),
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        self.encode_scaled(Pixels::Source(rgba, size))
     }
     fn request_keyframe(&mut self) -> bool {
         self.force_key = true;
@@ -212,6 +224,48 @@ impl VideoEncoder for Native {
 }
 
 impl Native {
+    #[cfg(target_os = "linux")]
+    fn encode_scaled(&mut self, input: Pixels) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(async move {
+            let target = self.dimensions();
+            let (source, retry) = match &input {
+                Pixels::Dma(buf) => (buf.dimensions(), Pixels::Dma(buf.clone())),
+                Pixels::Source(bytes, (w, h)) => {
+                    ensure!(
+                        *w <= 8192
+                            && *h <= 8192
+                            && u64::from(*w) * u64::from(*h) <= 33_554_432
+                            && bytes.len() == *w as usize * *h as usize * 4,
+                        "invalid GPU source"
+                    );
+                    ((*w, *h), Pixels::Source(bytes.clone(), (*w, *h)))
+                }
+                _ => bail!("missing GPU input"),
+            };
+            ensure!(
+                source.0 >= target.0 && source.1 >= target.1,
+                "GPU resize cannot upscale"
+            );
+            if self.gpu_input {
+                if let Ok(frame) = self.encode_input(input).await {
+                    return Ok(frame);
+                }
+                self.gpu_input = false;
+                self.force_key = true;
+            }
+            let rgba = tokio::task::spawn_blocking(move || {
+                let bytes = match retry {
+                    Pixels::Dma(buf) => buf.rgba()?,
+                    Pixels::Source(bytes, _) => bytes,
+                    _ => unreachable!(),
+                };
+                RgbaScaler::default().resize(bytes, source, target)
+            })
+            .await??;
+            self.encode(rgba).await
+        })
+    }
+
     async fn encode_input(&mut self, rgba: Pixels) -> Result<EncodedFrame> {
         if let Some(bytes) = rgba.bytes() {
             worker_protocol::validate_pixels(self.settings, bytes)?;

@@ -237,11 +237,16 @@ impl Pipeline {
     }
 
     pub fn direct(&self, frame: &backend::Frame, video: bool, size: (u32, u32)) -> bool {
-        // The NVENC worker can downscale a shared D3D11 texture. VA-API
-        // still needs a same-size surface. Keep JPEG and MFT on CPU pixels.
+        // Linux accepts DMA-BUF and packed RGBA at the original capture
+        // size. Windows NVENC can downscale a shared D3D11 texture.
         let direct = video
             && match self.selected {
                 Some(EncoderBackend::Nvenc) if cfg!(windows) => true,
+                Some(EncoderBackend::Nvenc | EncoderBackend::Vaapi)
+                    if cfg!(target_os = "linux") =>
+                {
+                    true
+                }
                 Some(EncoderBackend::Nvenc | EncoderBackend::Vaapi) => {
                     size == (frame.width, frame.height)
                 }
@@ -253,7 +258,14 @@ impl Pipeline {
                 .is_some_and(|encoder| encoder.accepts_native());
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(demand) = &frame.texture_demand {
-            demand.store(direct, Ordering::Relaxed);
+            demand.store(
+                direct
+                    && (!cfg!(target_os = "linux") || self.selected == Some(EncoderBackend::Vaapi)),
+                Ordering::Relaxed,
+            );
+        }
+        if cfg!(target_os = "linux") && direct && size != (frame.width, frame.height) {
+            return true;
         }
         video
             && frame.has_native_pixels()
@@ -299,11 +311,21 @@ impl Pipeline {
             encoder.set_rate(rate)?;
         }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        let encoded = if pixels.native
-            && encoder.accepts_native()
-            && let Some(surface) = pixels.raw.native.clone()
-        {
-            encoder.encode_native(surface).await?
+        let encoded = if pixels.native && encoder.accepts_native() {
+            if let Some(surface) = pixels.raw.native.clone() {
+                encoder.encode_native(surface).await?
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    encoder
+                        .encode_source(pixels.rgba()?, (pixels.raw.width, pixels.raw.height))
+                        .await?
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    anyhow::bail!("missing native surface")
+                }
+            }
         } else {
             encoder.encode(pixels.rgba()?).await?
         };

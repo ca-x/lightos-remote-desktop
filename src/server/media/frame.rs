@@ -272,6 +272,16 @@ impl Media<'_> {
 
             match pixels.scaled {
                 Some(rgba) => media_codec::encode_jpeg(width, height, &rgba, quality),
+                None if (width, height) != (pixels.raw.width, pixels.raw.height) => {
+                    // A rejected GPU resize still owes the viewer a JPEG
+                    // matching the dimensions advertised for this frame.
+                    let rgba = RgbaScaler::default().resize(
+                        pixels.rgba()?,
+                        (pixels.raw.width, pixels.raw.height),
+                        (width, height),
+                    )?;
+                    media_codec::encode_jpeg(width, height, &rgba, quality)
+                }
                 None => pixels.raw.jpeg(quality),
             }
         })

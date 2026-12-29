@@ -107,6 +107,14 @@ pub trait VideoEncoder: Send {
     fn encode_native(&mut self, _pixels: NativePixelBuffer) -> BoxFuture<'_, Result<EncodedFrame>> {
         Box::pin(async { anyhow::bail!("native pixels are unsupported") })
     }
+    #[cfg(target_os = "linux")]
+    fn encode_source(
+        &mut self,
+        _rgba: Arc<[u8]>,
+        _size: (u32, u32),
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(async { anyhow::bail!("GPU resizing unavailable") })
+    }
     fn set_rate(&mut self, _rate: EncoderRate) -> Result<()> {
         anyhow::bail!("encoder does not support dynamic bitrate changes")
     }
