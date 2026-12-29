@@ -43,7 +43,9 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusConflict, "device_unavailable")
 		return
 	}
-	if record.packageCommand || record.switchingRuntime() {
+	binding := h.consent[id]
+	if record.packageCommand || record.switchingRuntime() ||
+		(action != "stop" && binding.matches(record) && binding.updatingUntil.After(time.Now())) {
 		h.mu.Unlock()
 		writeFailure(w, 409, "desktop_control_busy")
 		return

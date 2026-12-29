@@ -25,10 +25,11 @@ type runtimeArtifact struct {
 	SigningTeam     string `json:"signing_team,omitempty"`
 }
 type runtimeCatalog struct {
-	Version   string                     `json:"version"`
-	Targets   map[string]runtimeArtifact `json:"targets"`
-	Removed   map[string]runtimeArtifact `json:"removed"`
-	directory string
+	WindowsService *windowsServiceBuild       `json:"windows_service,omitempty"`
+	Version        string                     `json:"version"`
+	Targets        map[string]runtimeArtifact `json:"targets"`
+	Removed        map[string]runtimeArtifact `json:"removed"`
+	directory      string
 }
 
 func loadRuntimeCatalog() (*runtimeCatalog, error) {

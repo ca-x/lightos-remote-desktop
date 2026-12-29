@@ -37,8 +37,10 @@ type consentEnrollment struct {
 
 type consentBinding struct {
 	consentEnrollment
-	idle    []*consentStream
-	streams map[*consentStream]bool
+	idle             []*consentStream
+	streams          map[*consentStream]bool
+	updatingUntil    time.Time
+	retryUpdateAfter time.Time
 }
 
 type consentStream struct {
@@ -102,7 +104,8 @@ func (h *hostRegistry) saveConsent() error {
 	return os.Rename(p+".tmp", p)
 }
 
-func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
+func (s *server) consentPeer(w http.ResponseWriter, req *http.Request) {
+	h := s.hosts
 	registration := req.PathValue("registration")
 	if !validHostID(registration) || req.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		writeFailure(w, http.StatusForbidden, "device_unavailable")
@@ -194,6 +197,13 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 		binding.closeStreams()
 		h.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
+	case "update":
+		if !verified || req.Header.Get("Origin") != "" || !binding.allows(record) {
+			h.mu.Unlock()
+			writeFailure(w, http.StatusForbidden, "consent_unavailable")
+			return
+		}
+		s.serviceUpdate(w, req, id, record, binding)
 	case "relay":
 		if !verified || req.Method != http.MethodGet || !binding.allows(record) || len(binding.streams) >= 12 {
 			h.mu.Unlock()
@@ -228,6 +238,10 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 			bridge.Close()
 			remote.Close()
 			return
+		}
+		if binding.updatingUntil.After(time.Now()) && s.runtimes.WindowsService != nil &&
+			req.Header.Get(serviceRevisionHeader) == s.runtimes.WindowsService.version() {
+			binding.updatingUntil = time.Time{}
 		}
 		binding.streams[conn] = true
 		binding.idle = append(binding.idle, conn)
@@ -285,6 +299,11 @@ func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id
 	h.mu.Lock()
 	live := h.hosts[id]
 	binding := h.consent[id]
+	if binding.matches(live) && binding.updatingUntil.After(time.Now()) {
+		h.mu.Unlock()
+		writeFailure(w, http.StatusServiceUnavailable, "desktop_restarting")
+		return true
+	}
 	if !binding.allows(live) || len(binding.streams) == 0 || live.registration.ControlService != current.registration.ControlService {
 		h.mu.Unlock()
 		// The consent feature is optional. A missing private transport must

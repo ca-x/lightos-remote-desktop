@@ -156,7 +156,7 @@ func main() {
 	mux.HandleFunc("/api/runtimes/{target}/{file}", s.serveRuntime)
 	mux.HandleFunc("/api/hosts", s.hosts.register)
 	mux.HandleFunc("POST /api/wake-on-entry", s.hosts.wakeOnEntry)
-	mux.HandleFunc("/api/windows-consent/{registration}/{mode}", s.hosts.consentPeer)
+	mux.HandleFunc("/api/windows-consent/{registration}/{mode}", s.consentPeer)
 	mux.HandleFunc("POST /api/power-worker/{registration}/{phase}", s.hosts.powerWorker)
 	mux.HandleFunc("/api/hosts/{id}/{action}", s.hosts.control)
 	mux.HandleFunc("/api/previews/{id}", s.preview)

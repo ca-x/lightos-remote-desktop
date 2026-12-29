@@ -66,6 +66,9 @@ func (h *hostRegistry) observeWindowsLock(id string, record hostRecord) {
 	if record.registration.Agent["target"] != "win32-x64" || record.removal || record.packageCommand || record.switchingRuntime() {
 		return
 	}
+	if binding := h.consent[id]; binding.matches(record) && binding.updatingUntil.After(time.Now()) {
+		return
+	}
 	p, _ := record.registration.Agent["permissions"].(map[string]any)
 	if p["windows_lock_lifecycle"] != true || powerVerifier(record) == "" || p["requesting"] == true {
 		return
