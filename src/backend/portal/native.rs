@@ -153,13 +153,21 @@ async fn probe_once(target: &SessionTarget) -> Result<bool> {
     )
 }
 
+#[path = "monitor.rs"]
+mod monitor;
+use monitor::{Capture, Monitor};
+type Monitors = Arc<Mutex<(Vec<display_control::DisplayOutput>, String)>>;
+type Startup = sync_mpsc::SyncSender<Result<Monitors>>;
+
 enum Control {
+    Monitor(String, oneshot::Sender<Result<()>>),
     Stop,
     Read(oneshot::Sender<Result<String>>),
     Write(String, oneshot::Sender<Result<()>>),
 }
 
 pub struct Backend {
+    monitors: Monitors,
     cursors: watch::Receiver<Option<Arc<CursorFrame>>>,
     frames: watch::Receiver<Option<Arc<Frame>>>,
     input: mpsc::Sender<InputCommand>,
@@ -216,14 +224,18 @@ impl Backend {
                     result
                 })();
                 if let Some(sender) = ready {
-                    let _ = sender.send(result);
+                    let _ =
+                        sender.send(result.and_then(|_| {
+                            Err(anyhow::anyhow!("Portal ended before initialization"))
+                        }));
                 } else if let Err(error) = result {
                     tracing::warn!(%error, "Portal desktop session stopped");
                 }
             })?;
         let started = initialized.recv_timeout(START_TOTAL_TIMEOUT);
         match started {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(monitors)) => Ok(Self {
+                monitors,
                 cursors,
                 frames,
                 input,
@@ -252,6 +264,18 @@ impl Backend {
 }
 
 impl DesktopBackend for Backend {
+    fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
+        Some(self.monitors.lock().ok()?.clone())
+    }
+    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let (reply, result) = oneshot::channel();
+            self.control
+                .send(Control::Monitor(name.to_owned(), reply))
+                .map_err(|_| anyhow::anyhow!("Portal closed"))?;
+            result.await?
+        })
+    }
     fn kind(&self) -> BackendKind {
         BackendKind::Portal
     }
@@ -336,7 +360,7 @@ async fn run(
     mut control: mpsc::UnboundedReceiver<Control>,
     cancelled_flag: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
-    ready: &mut Option<sync_mpsc::SyncSender<Result<()>>>,
+    ready: &mut Option<Startup>,
 ) -> Result<()> {
     let bus = timeout(PROBE_TIMEOUT, connection(&target))
         .await
@@ -358,14 +382,14 @@ async fn run(
     let session = timeout(CALL_TIMEOUT, desktop.create_session(Default::default()))
         .await
         .context("Portal CreateSession timed out")??;
-    let mut capture = None;
     let mut held_keys = BTreeSet::new();
     let mut held_buttons = BTreeSet::new();
     let result = tokio::select! {
-        result = open_and_serve(bus, &identity, &desktop, &cast, &session, frames.clone(), cursors, &mut input, &mut control, stopped.clone(), &mut capture, &mut held_keys, &mut held_buttons, ready) => result,
+        result = open_and_serve(bus, &identity, &desktop, &cast, &session, frames.clone(), cursors, &mut input, &mut control, stopped.clone(), &mut held_keys, &mut held_buttons, ready) => result,
         _ = cancelled(cancelled_flag, stopped.clone()) => Err(anyhow::anyhow!("Portal session cancelled")),
     };
-    stop_capture_worker(&stopped, &mut capture, &frames);
+    stopped.store(true, Ordering::Release);
+    frames.send_replace(None);
     let _ = timeout(
         CALL_TIMEOUT,
         release_input(&desktop, &session, &mut held_keys, &mut held_buttons),
@@ -403,10 +427,9 @@ async fn open_and_serve(
     input: &mut mpsc::Receiver<InputCommand>,
     control: &mut mpsc::UnboundedReceiver<Control>,
     stopped: Arc<AtomicBool>,
-    capture: &mut Option<JoinHandle<()>>,
     held_keys: &mut BTreeSet<u32>,
     held_buttons: &mut BTreeSet<u32>,
-    ready: &mut Option<sync_mpsc::SyncSender<Result<()>>>,
+    ready: &mut Option<Startup>,
 ) -> Result<()> {
     let mut closed = session.receive_closed().await?;
     let clipboard = timeout(CALL_TIMEOUT, Clipboard::with_connection(bus.clone()))
@@ -440,7 +463,7 @@ async fn open_and_serve(
             SelectSourcesOptions::default()
                 .set_sources(Some(SourceType::Monitor.into()))
                 .set_cursor_mode(CursorMode::Metadata)
-                .set_multiple(false),
+                .set_multiple(true),
         )
         .await?
         .response()?;
@@ -487,67 +510,38 @@ async fn open_and_serve(
                 .contains(DeviceType::Keyboard | DeviceType::Pointer),
             "Portal permission does not include keyboard and pointer"
         );
+        let mut sources = Vec::new();
+        for source in grant.streams() {
+            let Some((width, height)) = source.size().filter(|(w, h)| *w > 0 && *h > 0) else {
+                continue;
+            };
+            let node = source.pipe_wire_node_id();
+            let (x, y) = source.position().unwrap_or_default();
+            let logical = (width as u32, height as u32);
+            sources.push(Monitor {
+                node,
+                logical,
+                output: display_control::DisplayOutput {
+                    name: format!("Portal-{}", sources.len() + 1),
+                    description: String::new(),
+                    width: logical.0,
+                    height: logical.1,
+                    x,
+                    y,
+                    scale: 1.0,
+                },
+            });
+        }
         ensure!(
-            grant.streams().len() == 1,
-            "Portal must grant exactly one capture stream"
+            !sources.is_empty(),
+            "Portal did not grant a monitor with logical dimensions"
         );
-        let source = &grant.streams()[0];
-        let node = source.pipe_wire_node_id();
-        // ScreenCast's size is measured in compositor coordinates; captured
-        // pixel dimensions can differ, including on scaled GNOME monitors.
-        let (width, height) = source
-            .size()
-            .filter(|(width, height)| *width > 0 && *height > 0)
-            .context("Portal stream has no usable logical size for absolute pointer input")?;
-        let logical_size = (width as u32, height as u32);
-        let fd = cast
-            .open_pipe_wire_remote(session, OpenPipeWireRemoteOptions::default())
-            .await?;
-        let (failed_tx, mut failure) = watch::channel(None);
-        let capture_stopped = stopped.clone();
-        let captured = frames.clone();
-        *capture = Some(
-            thread::Builder::new()
-                .name("portal-pipewire".into())
-                .spawn(move || {
-                    if let Err(error) = capture_pipewire(
-                        fd,
-                        node,
-                        captured.clone(),
-                        cursors,
-                        failed_tx.clone(),
-                        capture_stopped,
-                    ) {
-                        let _ = failed_tx.send(Some(format!("{error:#}")));
-                    }
-                    captured.send_replace(None);
-                })?,
-        );
-        let mut first = frames.subscribe();
-        timeout(FIRST_FRAME_TIMEOUT, async {
-            loop {
-                if first.borrow().is_some() {
-                    return Ok::<(), anyhow::Error>(());
-                }
-                tokio::select! {
-                    change = first.changed() => {
-                        change.context("PipeWire capture stopped")?;
-                    },
-                    change = failure.changed() => {
-                        change.context("PipeWire status ended")?;
-                        if let Some(reason) = failure.borrow().as_ref() { bail!("{reason}"); }
-                    },
-                }
-            }
-        })
-        .await
-        .context("Portal produced no initial video frame")??;
+        let capture = Capture::open(cast, session, sources[0].node).await?;
         ensure!(!stopped.load(Ordering::Acquire), "Portal session cancelled");
         Ok::<_, anyhow::Error>((
-            failure,
+            capture,
             clipboard_requested && grant.is_clipboard_enabled(),
-            node,
-            logical_size,
+            sources,
             grant
                 .restore_token()
                 .filter(|token| !token.is_empty() && token.len() <= 4096)
@@ -556,7 +550,7 @@ async fn open_and_serve(
     })
     .await
     .context("Portal permission/start timed out")??;
-    let (failure, clipboard_enabled, node, logical_size, restore_token) = access;
+    let (mut capture, clipboard_enabled, mut sources, restore_token) = access;
     if !clipboard_enabled {
         transfer = None;
         owner = None;
@@ -569,8 +563,17 @@ async fn open_and_serve(
     {
         tracing::warn!(%error, "could not persist approved Portal authorization");
     }
+    let mut active = 0;
+    capture.publish(&mut sources[active], &frames, &cursors);
+    let snapshot = |sources: &[Monitor], active: usize| {
+        (
+            sources.iter().map(|m| m.output.clone()).collect(),
+            sources[active].output.name.clone(),
+        )
+    };
+    let monitors = Arc::new(Mutex::new(snapshot(&sources, active)));
     if let Some(sender) = ready.take() {
-        let _ = sender.send(Ok(()));
+        let _ = sender.send(Ok(monitors.clone()));
     }
     let mut clipboard_text: Option<String> = None;
     let mut clipboard_mime: Option<String> = None;
@@ -581,12 +584,25 @@ async fn open_and_serve(
                 if stopped.load(Ordering::Acquire) { break Ok(()); }
                 timeout(PROBE_TIMEOUT, identity.verify_unchanged(&bus))
                     .await.context("Portal session identity check timed out")??;
-                if let Some(reason) = failure.borrow().as_ref() { break Err(anyhow::anyhow!("PipeWire capture failed: {reason}")); }
+                if let Some(reason) = capture.failure.borrow().as_ref() { break Err(anyhow::anyhow!("PipeWire capture failed: {reason}")); }
             },
+            change=capture.failure.changed()=>{
+                change.context("Portal capture ended")?;
+                if let Some(reason)=capture.failure.borrow().as_ref() {
+                    bail!("Portal capture stopped: {reason}");
+                }
+            }
+            change=capture.frames.changed()=>{
+                change.context("Portal video stopped")?;
+                frames.send_replace(capture.frames.borrow_and_update().clone());
+            }
+            Ok(())=capture.cursors.changed()=>{
+                cursors.send_replace(capture.cursors.borrow_and_update().clone());
+            }
             _ = closed.next() => break Err(anyhow::anyhow!("Portal session was closed")),
             command = input.recv() => match command {
                 Some(command) => {
-                    match timeout(CALL_TIMEOUT, apply_input(desktop, session, node, logical_size, &frames, command, held_keys, held_buttons)).await {
+                    match timeout(CALL_TIMEOUT, apply_input(desktop, session, &sources[active], &frames, command, held_keys, held_buttons)).await {
                         Ok(Ok(())) => {},
                         Ok(Err(error)) => break Err(error),
                         Err(error) => break Err(anyhow::anyhow!("Portal input timed out: {error}")),
@@ -596,6 +612,30 @@ async fn open_and_serve(
             },
             request = control.recv() => match request {
                 Some(Control::Stop) | None => break Ok(()),
+                Some(Control::Monitor(name,mut reply))=>{
+                    let Some(next)=sources.iter().position(|m|m.output.name==name) else {
+                        let _=reply.send(Err(anyhow::anyhow!("monitor was not granted")));
+                        continue;
+                    };
+                    if next!=active {
+                        timeout(CALL_TIMEOUT,release_input(desktop,session,held_keys,held_buttons)).await??;
+                        let next_capture=tokio::select! {
+                            _=reply.closed()=>continue,
+                            result=Capture::open(cast,session,sources[next].node)=>result,
+                        };
+                        let Ok(candidate)=next_capture else {
+                            let _=reply.send(Err(anyhow::anyhow!("monitor is no longer available")));
+                            continue;
+                        };
+                        timeout(PROBE_TIMEOUT,identity.verify_unchanged(&bus)).await??;
+                        if reply.is_closed(){continue;}
+                        capture=candidate;
+                        active=next;
+                        capture.publish(&mut sources[active],&frames,&cursors);
+                        *monitors.lock().unwrap_or_else(|e|e.into_inner())=snapshot(&sources,active);
+                    }
+                    let _=reply.send(Ok(()));
+                },
                 Some(Control::Read(mut reply)) => {
                     let result = while_requested(&mut reply, async {
                         if clipboard_enabled {
@@ -663,8 +703,7 @@ async fn while_requested<T>(
 async fn apply_input(
     desktop: &RemoteDesktop,
     session: &Session<RemoteDesktop>,
-    node: u32,
-    logical_size: (u32, u32),
+    monitor: &Monitor,
     frames: &watch::Sender<Option<Arc<Frame>>>,
     command: InputCommand,
     held_keys: &mut BTreeSet<u32>,
@@ -676,6 +715,8 @@ async fn apply_input(
     if guard.as_ref().is_some_and(|guard| !guard.active()) {
         return Ok(());
     }
+    let node = monitor.node;
+    let logical_size = monitor.logical;
     match command {
         InputCommand::Pen { .. } => {} // Consumed by the physical seat guard.
         InputCommand::Move { x, y } => {
@@ -1112,10 +1153,17 @@ pub(crate) fn capture_pipewire(
     let mut converter = FrameConverter::default();
     let _listener = stream
         .add_local_listener::<()>()
-        .state_changed(move |_, _, _, new| {
+        .state_changed(move |_, _, old, new| {
+            use pw::stream::StreamState;
             tracing::info!(?new, "PipeWire capture state");
-            if let pw::stream::StreamState::Error(reason) = new {
-                let _ = video_failed.send(Some(reason));
+            match new {
+                StreamState::Error(reason) => {
+                    video_failed.send_replace(Some(reason));
+                }
+                StreamState::Unconnected if !matches!(old, StreamState::Unconnected) => {
+                    video_failed.send_replace(Some("Portal monitor disconnected".into()));
+                }
+                _ => {}
             }
         })
         .param_changed(move |stream, _, id, param| {

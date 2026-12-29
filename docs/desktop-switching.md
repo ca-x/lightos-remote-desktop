@@ -160,7 +160,11 @@ Portal requires one verified GNOME/KDE provider whose actual implementation and
 Mutter/KWin compositor match the selected socket. A shared user bus is not proof
 of desktop identity; ambiguous providers are unavailable without opening
 consent. Portal shares RemoteDesktop, ScreenCast and clipboard under one
-authorization session; its local chooser selects a monitor. A directly attached
+authorization session. Its local chooser may grant one or more monitors.
+Only streams with usable logical bounds appear in the viewer. Switching opens
+a new PipeWire stream inside this grant, waits for a frame, and updates the
+pointer mapping. A failed switch keeps the previous capture. Monitor names are
+local to the grant. A directly attached
 Portal service waits for this explicit browser connection before requesting
 consent. Provider restarts terminate the authorization session. Denied/cancelled authorization
 ends that attempt. Closing the Portal ends the active session. When RemoteDesktop

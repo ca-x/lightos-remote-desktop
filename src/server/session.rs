@@ -127,6 +127,11 @@ async fn announce(
         "outputs": state.outputs,
         "output": state.output
     });
+    if let Some((outputs, active)) = state.backend.portal_monitors() {
+        manifest["portal_monitors"] = json!(true);
+        manifest["outputs"] = json!(outputs);
+        manifest["output"] = json!(active);
+    }
     manifest["pen_input"] = json!(extras && state.backend.pen_supported());
     manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);
@@ -326,6 +331,21 @@ impl Stream<'_> {
             }
         }
         match kind {
+            Some("portal_monitor") => {
+                let backend = &self.state.backend;
+                let name = value["output"].as_str().unwrap_or_default();
+                let valid = backend
+                    .portal_monitors()
+                    .is_some_and(|(choices, _)| choices.iter().any(|item| item.name == name));
+                let selected = valid && backend.switch_monitor(name).await.is_ok();
+                if selected {
+                    self.video.invalidate();
+                }
+                let (outputs, active) = backend.portal_monitors().unwrap_or_default();
+                Ok(Some(text(
+                    json!({"type":"portal_monitor","selected":selected,"output":active,"outputs":outputs}),
+                )))
+            }
             Some("virtual_display_setup") => Ok(Some(text(value))),
             Some("video_scale") => Ok(self
                 .video

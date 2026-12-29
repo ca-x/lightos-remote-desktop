@@ -342,6 +342,7 @@ export function createClient(options: ClientOptions = {}) {
   let standbySupported = false;
   let pendingSelection: {source?: DisplaySource; standby: boolean} | undefined;
   let selectedOutput: string | null = null;
+  let portalMonitors = false, changingMonitor = false;
   let desktopChoices: DesktopChoice[] = [];
   let desktopOutputs: DesktopOutput[] = [];
   let nativeViewport = false;
@@ -570,6 +571,14 @@ export function createClient(options: ClientOptions = {}) {
       return;
     }
     if (ready && mode === desktopMode && output === selectedOutput && nextStandby === standby) return;
+    if (ready && portalMonitors && mode === "physical" && output) {
+      if (changingMonitor || !desktopOutputs.some(item => item.name === output)) return;
+      release();
+      setRemoteFocus("none");
+      changingMonitor = send({type:"portal_monitor", output});
+      updateControls();
+      return;
+    }
     pendingSelection = {source: powerChange === undefined ? mode : undefined, standby: nextStandby};
     standby = nextStandby;
     reopenDesktop(mode, output);
@@ -1262,7 +1271,7 @@ export function createClient(options: ClientOptions = {}) {
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
-      switchingDesktop: connection.switching, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
+      switchingDesktop: connection.switching || changingMonitor, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
     for (const id of ["send-text", "clipboard-get", "clipboard-set", "paste-local"] as const) {
       element(id).disabled = !ready || clipboardLocked ||
@@ -1276,7 +1285,7 @@ export function createClient(options: ClientOptions = {}) {
     element("desktop-source").disabled = desktopChoices.length === 0;
     element("desktop-source").value = desktopMode;
     element("monitor-controls").hidden = desktopMode !== "physical" || desktopChoices.length === 0;
-    element("monitor-source").disabled = connection.switching || desktopOutputs.length === 0;
+    element("monitor-source").disabled = connection.switching || changingMonitor || desktopOutputs.length === 0;
     element("audio").disabled = !ready || desktopPaused || lockScreenEpoch !== null || !audio.available;
     const audioLabel = audio.canStop ? "关闭声音" : "开启声音";
     for (const attribute of ["aria-label", "title", "data-tip"]) element("audio").setAttribute(attribute, translate(audioLabel));
@@ -1289,7 +1298,7 @@ export function createClient(options: ClientOptions = {}) {
     // Keep the first frame visible while the host changes mode. Input in
     // the old coordinate space must never land on the new desktop, including
     // via SCTP, and must not be queued for replay. Releases still pass.
-    if ((desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
+    if ((changingMonitor || desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
         ["move", "pen", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
     if (focusProbe && command.pressed === false && (command.type === "button" ||
@@ -1335,6 +1344,8 @@ export function createClient(options: ClientOptions = {}) {
 
   let unlockDialog:HTMLDialogElement|null=null;
   function resetSession() {
+    if (portalMonitors) selectedOutput = null;
+    portalMonitors = changingMonitor = false;
     penInput = false;
     focusProbe = false;
     setRemoteFocus("none");
@@ -1428,7 +1439,7 @@ export function createClient(options: ClientOptions = {}) {
         url.searchParams.set("initial_viewport", `${width}x${height}@${scale}`);
       }
     }
-    if (desktopMode === "physical" && selectedOutput) url.searchParams.set("output", selectedOutput);
+    if (desktopMode === "physical" && !portalMonitors && selectedOutput) url.searchParams.set("output", selectedOutput);
     if (desktopChoices.length) desktopStatus(`正在连接${desktopLabel()}，尚未确认${selectedOutput ? ` · ${selectedOutput}` : ""}。`);
     for (const stage of openingMarks) performance.clearMarks?.("desktop." + stage);
     openingMarks.clear();
@@ -1555,6 +1566,18 @@ export function createClient(options: ClientOptions = {}) {
       }
       return;
     }
+    if (value.type === "portal_monitor" && portalMonitors && changingMonitor) {
+      changingMonitor = false;
+      selectedOutput = value.output;
+      if (value.selected) {
+        waitingForFrame = true;
+        canvas.inert = true;
+        preview.invalidate(false);
+      } else message("Monitor disconnected. Select an available display.");
+      populateDesktops({desktops:desktopChoices,outputs:value.outputs,reason:discoveryReason});
+      updateControls();
+      return;
+    }
     if (value.type === "output_removed" && desktopMode === "physical" && !connection.switching) {
       peer?.input?.stop(false);
       preview.invalidate(false);
@@ -1599,6 +1622,7 @@ export function createClient(options: ClientOptions = {}) {
       if (focusProbe && ready && value.id === focusSequence && lockScreenEpoch === null && !desktopPaused)
         setRemoteFocus(value.kind === "password" || value.kind === "text" ? value.kind : "none", value.rect);
     } else if (value.type === "ready") {
+      portalMonitors = value.portal_monitors === true;
       penInput = value.pen_input === true;
       focusProbe = value.focus_probe === true;
       // A proxy or an older host may have discarded a source request. Do not

@@ -151,7 +151,7 @@ impl<'a> Media<'a> {
 
     // An encoder can retain raw pixels through a complete lock/unlock cycle.
     // Discard the whole reference chain when a privacy boundary is crossed.
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.pipeline.encoder.take();
         self.reset_delivery();
     }

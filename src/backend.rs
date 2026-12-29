@@ -76,6 +76,12 @@ pub trait DesktopBackend: Send + Sync {
     fn pen_supported(&self) -> bool {
         false
     }
+    fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
+        None
+    }
+    fn switch_monitor<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { bail!("live monitor switching unavailable") })
+    }
     #[cfg(target_os = "linux")]
     fn accessibility_bus(&self) -> Option<&str> {
         None

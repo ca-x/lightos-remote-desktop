@@ -697,6 +697,24 @@ impl DesktopBackend for GuardedBackend {
     fn pen_supported(&self) -> bool {
         self.pen.load(Ordering::Acquire)
     }
+    fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
+        self.inner.portal_monitors()
+    }
+    fn switch_monitor<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let generation = self.generation.load(Ordering::Acquire);
+            ensure!(!self.clipboard_blocked(), "desktop locked or unavailable");
+            tokio::select! {
+                result=self.inner.switch_monitor(name)=>result?,
+                _=self.wait_for_lock(generation)=>bail!("desktop locked during monitor switch"),
+            }
+            ensure!(
+                self.generation.load(Ordering::Acquire) == generation && !self.clipboard_blocked(),
+                "desktop changed"
+            );
+            Ok(())
+        })
+    }
     fn accessibility_bus(&self) -> Option<&str> {
         self.bus.as_deref()
     }
