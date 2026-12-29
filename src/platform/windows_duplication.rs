@@ -1,7 +1,7 @@
 //! Desktop Duplication for explicitly selected Windows capture sessions.
 //! Never opened for the lock screen. Only the requested monitor is eligible.
 use super::{Frame, NativeCapture, open_wgc, pack_rgba, session_active};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use media_codec::texture::TexturePool;
 use std::{
     sync::{
@@ -31,10 +31,23 @@ pub(super) struct Capture {
 
 impl Capture {
     pub(super) fn open(monitor: Monitor, fps: u32, size: (u32, u32)) -> Result<Self> {
-        let source = DxgiDuplicationApi::new_options(
-            monitor,
-            &[DxgiDuplicationFormat::Bgra8, DxgiDuplicationFormat::Rgba8],
-        )?;
+        unsafe extern "C" {
+            fn lrd_hdr_display(monitor: *mut std::ffi::c_void) -> bool;
+        }
+        let sdr = || {
+            DxgiDuplicationApi::new_options(
+                monitor,
+                &[DxgiDuplicationFormat::Bgra8, DxgiDuplicationFormat::Rgba8],
+            )
+        };
+        let source = if crate::hdr::ffmpeg().is_some()
+            && unsafe { lrd_hdr_display(monitor.as_raw_hmonitor()) }
+        {
+            DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Rgba16F])
+                .or_else(|_| sdr())?
+        } else {
+            sdr()?
+        };
         // A rotated duplication texture is in the unrotated coordinate space.
         // Let WGC compose it rather than guessing a transform for input.
         ensure!(
@@ -85,9 +98,10 @@ impl Capture {
         let bgra = match frame.format() {
             DxgiDuplicationFormat::Bgra8 => true,
             DxgiDuplicationFormat::Rgba8 => false,
-            _ => bail!("unsupported DXGI texture format"),
+            DxgiDuplicationFormat::Rgba16F => false,
         };
-        let native = if self.demand.load(Ordering::Relaxed) {
+        let hdr = matches!(frame.format(), DxgiDuplicationFormat::Rgba16F);
+        let native = if !hdr && self.demand.load(Ordering::Relaxed) {
             // SAFETY: the acquired texture is owned by this frame until the
             // next acquire. snapshot copies it to an independently held slot.
             unsafe {
@@ -98,7 +112,16 @@ impl Capture {
             self.textures = TexturePool::default();
             None
         };
-        let mut result = if let Some(texture) = native {
+        let mut result = if hdr {
+            let mut buffer = frame.buffer()?;
+            crate::hdr::linear(
+                width,
+                height,
+                buffer.row_pitch() as usize,
+                buffer.as_raw_buffer(),
+                80.,
+            )?
+        } else if let Some(texture) = native {
             let mut next = Frame::new(width, height, Arc::from([]));
             next.native = Some(texture);
             next

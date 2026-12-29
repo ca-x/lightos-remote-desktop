@@ -15,6 +15,7 @@ mod downloads;
 mod focus;
 #[cfg(target_os = "linux")]
 pub mod handoff;
+mod hdr;
 #[cfg(target_os = "linux")]
 mod input_method;
 pub mod install;

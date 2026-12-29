@@ -1093,6 +1093,7 @@ async fn write_clipboard(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PixelFormat {
+    Xrgb10(bool),
     Rgba,
     Rgbx,
     Bgra,
@@ -1100,7 +1101,9 @@ enum PixelFormat {
 }
 impl PixelFormat {
     fn from_spa(format: VideoFormat) -> Option<Self> {
-        if format == VideoFormat::RGBA {
+        if format == VideoFormat::xRGB_210LE {
+            Some(Self::Xrgb10(false))
+        } else if format == VideoFormat::RGBA {
             Some(Self::Rgba)
         } else if format == VideoFormat::RGBx {
             Some(Self::Rgbx)
@@ -1116,6 +1119,7 @@ impl PixelFormat {
     fn copy(self, source: &[u8], pixels: &mut [u8]) {
         use crate::backend::rgba;
         match self {
+            Self::Xrgb10(_) => unreachable!("10-bit buffer uses packed conversion"),
             Self::Rgba => pixels.copy_from_slice(source),
             Self::Rgbx => rgba::copy::<false, false>(source, pixels),
             Self::Bgra => rgba::copy::<true, true>(source, pixels),
@@ -1183,6 +1187,15 @@ impl FrameConverter {
                     .is_some_and(|end| end <= bytes.len()),
             "truncated Portal video frame"
         );
+        if let PixelFormat::Xrgb10(pq) = format {
+            return Ok(crate::hdr::packed(
+                width,
+                height,
+                stride,
+                &bytes[offset..offset + needed],
+                pq,
+            ));
+        }
         let storage = self.writable(length);
         let pixels = Arc::get_mut(storage).context("PipeWire capture slot still in use")?;
         let data = &bytes[offset..offset + needed];
@@ -1344,6 +1357,15 @@ pub(crate) fn capture_pipewire(
             let Some(pixel_format) = PixelFormat::from_spa(format.format()) else {
                 return;
             };
+            // SPA_VIDEO_TRANSFER_SMPTE2084 was added after our minimum
+            // libspa SDK. A 10-bit layout alone is not proof of HDR.
+            let pixel_format = if matches!(pixel_format, PixelFormat::Xrgb10(_)) {
+                PixelFormat::Xrgb10(
+                    format.transfer_function() == 14 && format.color_primaries() == 7,
+                )
+            } else {
+                pixel_format
+            };
             let size = format.size();
             let (offset, length, stride) = (
                 data.chunk().offset() as usize,
@@ -1369,6 +1391,7 @@ pub(crate) fn capture_pipewire(
                     let changed = current.as_ref().is_none_or(|old| {
                         old.width != frame.width
                             || old.height != frame.height
+                            || old.hdr != frame.hdr
                             || old.pixels != frame.pixels
                     });
                     *current = Some(Arc::new(frame));
@@ -1377,6 +1400,11 @@ pub(crate) fn capture_pipewire(
             }
         })
         .register()?;
+    let preferred = if crate::hdr::ffmpeg().is_some() {
+        VideoFormat::xRGB_210LE
+    } else {
+        VideoFormat::BGRA
+    };
     let parameter = pw::spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
@@ -1395,7 +1423,8 @@ pub(crate) fn capture_pipewire(
             Choice,
             Enum,
             Id,
-            VideoFormat::BGRA,
+            preferred,
+            preferred,
             VideoFormat::BGRA,
             VideoFormat::BGRx,
             VideoFormat::RGBA,

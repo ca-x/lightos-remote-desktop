@@ -338,6 +338,29 @@ impl Media<'_> {
         let video = !bootstrap
             && !self.state.backend.windows_consent()
             && (self.pipeline.socket_h264 || self.live());
+        if video && !self.live() && self.want_hdr {
+            let result = crate::hdr::Encoder::encode(
+                &mut self.hdr,
+                &frame,
+                picture.size,
+                self.state.config.fps,
+            )
+            .await;
+            self.guard(picture.epoch)?;
+            match result {
+                Ok(encoded) => {
+                    self.pipeline.encoder.take();
+                    let packet = self.socket_packet(writer, &picture, encoded).await?;
+                    return self.send_socket(writer, picture, packet).await;
+                }
+                Err(error) => {
+                    self.hdr.take();
+                    self.want_hdr = false;
+                    self.pipeline.codec = None;
+                    self.pipeline.fallback_reason = Some(format!("HDR10 unavailable: {error}"));
+                }
+            }
+        }
         let pixels = self.pixels(frame, &picture, video).await?;
         if bootstrap && self.pipeline.socket_h264 {
             // A static desktop still needs a keyframe once probes complete.

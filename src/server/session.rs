@@ -132,6 +132,16 @@ async fn announce(
         manifest["outputs"] = json!(outputs);
         manifest["output"] = json!(active);
     }
+    manifest["hdr10"] = json!(
+        extras
+            && crate::hdr::ffmpeg().is_some()
+            && state
+                .backend
+                .frames()
+                .borrow()
+                .as_ref()
+                .is_some_and(|f| f.hdr.is_some())
+    );
     manifest["pen_input"] = json!(extras && state.backend.pen_supported());
     manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);

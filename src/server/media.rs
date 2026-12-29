@@ -58,6 +58,8 @@ pub(super) struct Media<'a> {
     rtc: Option<rtc::Link>,
     events: rtc::Events,
     last_offer: u64,
+    hdr: Option<crate::hdr::Encoder>,
+    want_hdr: bool,
     pipeline: Pipeline,
     #[cfg(windows)]
     resize: Option<resize::Pending>,
@@ -97,6 +99,8 @@ impl<'a> Media<'a> {
             detail: policy::Refinements::default(),
             rtc: None,
             last_offer: 0,
+            hdr: None,
+            want_hdr: false,
             pipeline: Pipeline::new(capabilities),
             #[cfg(windows)]
             resize: None,
@@ -138,6 +142,7 @@ impl<'a> Media<'a> {
     }
 
     fn reset_delivery(&mut self) {
+        self.hdr.take();
         #[cfg(windows)]
         self.resize.take();
         self.pipeline.reset_delivery();

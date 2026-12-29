@@ -349,6 +349,7 @@ impl DesktopBackend for DeferredBackend {
 
 #[derive(Debug)]
 pub struct Frame {
+    pub(crate) hdr: Option<Arc<[u8]>>,
     pub width: u32,
     pub height: u32,
     pub(crate) jpeg: OnceLock<(u8, Arc<[u8]>)>,
@@ -383,6 +384,7 @@ impl Frame {
             width,
             height,
             pixels,
+            hdr: None,
             jpeg: OnceLock::new(),
             captured_at: now,
             capture_sequence: 0,

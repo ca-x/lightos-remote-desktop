@@ -7,6 +7,7 @@ fn main() {
                 .file("native/viewport.m")
                 .file("native/focus.m")
                 .file("native/pen.m")
+                .file("native/hdr.m")
                 .file("native/permissions.m")
                 .file("native/input-source.m")
                 .file("native/clipboard.m")
@@ -15,6 +16,7 @@ fn main() {
             println!("cargo:rerun-if-changed=native/viewport.m");
             println!("cargo:rerun-if-changed=native/focus.m");
             println!("cargo:rerun-if-changed=native/pen.m");
+            println!("cargo:rerun-if-changed=native/hdr.m");
             println!("cargo:rerun-if-changed=native/permissions.m");
             println!("cargo:rerun-if-changed=native/input-source.m");
             println!("cargo:rerun-if-changed=native/clipboard.m");
@@ -27,13 +29,16 @@ fn main() {
                 .file("native/viewport.cpp")
                 .file("native/focus.cpp")
                 .file("native/pen.cpp")
+                .file("native/hdr.cpp")
                 .file("native/windows-vdd.cpp")
                 .cpp(true)
                 .compile("lrd_viewport");
             println!("cargo:rerun-if-changed=native/viewport.cpp");
             println!("cargo:rerun-if-changed=native/focus.cpp");
             println!("cargo:rerun-if-changed=native/pen.cpp");
+            println!("cargo:rerun-if-changed=native/hdr.cpp");
             println!("cargo:rerun-if-changed=native/windows-vdd.cpp");
+            println!("cargo:rustc-link-lib=dxgi");
             println!("cargo:rustc-link-lib=ole32");
             println!("cargo:rustc-link-lib=setupapi");
             println!("cargo:rustc-link-lib=cfgmgr32");

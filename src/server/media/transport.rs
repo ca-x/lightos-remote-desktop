@@ -152,6 +152,8 @@ impl Media<'_> {
             return Ok(None);
         }
         self.stop_rtc(writer).await?;
+        self.hdr.take();
+        self.want_hdr = value["hdr10"] == true && crate::hdr::ffmpeg().is_some();
         self.pipeline
             .configure(value, &self.flow, self.state.config.quality);
         Ok((!self.pipeline.socket_h264).then(|| self.pipeline.jpeg_config()))
@@ -241,10 +243,16 @@ impl Media<'_> {
             && self.pipeline.codec.as_ref() != Some(&codec)
         {
             self.guard(picture.epoch)?;
+            let hdr = codec == crate::hdr::CODEC;
+            let backend = if hdr {
+                Some("libx265")
+            } else {
+                self.pipeline.selected.map(EncoderBackend::id)
+            };
             let message = text(
                 json!({"type":"video_config","request_id":self.pipeline.request_id,
                 "codec":codec,"width":picture.size.0,"height":picture.size.1,
-                "backend":self.pipeline.selected.map(EncoderBackend::id),"fallback_reason":self.pipeline.fallback_reason}),
+                "hdr10":hdr,"backend":backend,"fallback_reason":self.pipeline.fallback_reason}),
             );
             write(writer, message).await?;
             self.guard(picture.epoch)?;

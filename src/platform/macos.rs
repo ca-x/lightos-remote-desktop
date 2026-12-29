@@ -387,6 +387,15 @@ impl NativePlatform for MacosPlatform {
             && output.width.is_multiple_of(2)
             && output.height.is_multiple_of(2)
         {
+            unsafe extern "C" {
+                fn lrd_hdr_display(display: u32) -> bool;
+            }
+            if crate::hdr::ffmpeg().is_some()
+                && unsafe { lrd_hdr_display(display.display_id()) }
+                && let Ok(capture) = open(PixelFormat::RGhA)
+            {
+                return Ok(Box::new(capture));
+            }
             match open(PixelFormat::YCbCr_420v) {
                 Ok(capture) => return Ok(Box::new(capture)),
                 Err(error) if capture_allowed(session_id, surface)? => {
@@ -544,7 +553,16 @@ fn copy_frame(
     if surface == NativeSurface::LockScreen && captured_at.is_none_or(|time| time < opened_at) {
         return Ok(());
     }
-    frame.native = Some(buffer);
+    if buffer.pixel_format() == u32::from_be_bytes(*b"RGhA") {
+        let locked = buffer
+            .lock_read_only()
+            .map_err(|_| anyhow::anyhow!("HDR buffer lock failed"))?;
+        // SAFETY: lock holds this non-planar pixel buffer for the whole copy.
+        let source = unsafe { locked.as_slice() }.context("empty HDR pixel buffer")?;
+        frame = crate::hdr::linear(width, height, locked.bytes_per_row(), source, 100.)?;
+    } else {
+        frame.native = Some(buffer);
+    }
     frame.capture_duration = captured_at.map(|time| time.elapsed());
     frame.captured_at = captured_at.unwrap_or(frame.captured_at);
     frame.cursor_embedded = false;
@@ -621,6 +639,12 @@ impl MacCapture {
             .with_scales_to_fit(false)
             .with_queue_depth(4)
             .with_fps(fps);
+        let config = if format == PixelFormat::RGhA {
+            config.with_capture_dynamic_range(screencapturekit::stream::configuration::SCCaptureDynamicRange::HDRCanonicalDisplay)?
+                .with_color_space_name("kCGColorSpaceExtendedLinearSRGB")?
+        } else {
+            config
+        };
         let events = Arc::new(CaptureEvents::default());
         let mut stream =
             SCStream::new_with_delegate(filter, &config, CaptureDelegate(events.clone()))?;
