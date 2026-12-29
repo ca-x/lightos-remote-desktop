@@ -11,7 +11,7 @@ func TestWindowsAccessAction(t *testing.T) {
 		installed, canStart, paired, driverScope, stale bool
 	}{
 		{"new enrollment", "win32", "ready", "access", true, true, false, false, false},
-		{"driver approval still needed", "win32", "ready", "access", true, true, true, false, false},
+		{"missing driver does not invalidate access", "win32", "ready", "", true, true, true, false, false},
 		{"upgrade retains permission", "win32", "ready", "refresh", true, true, true, true, true},
 		{"current protected service", "win32", "ready", "", true, true, true, true, false},
 		{"locked machine", "win32", "lock_screen_ready", "", true, true, true, true, true},

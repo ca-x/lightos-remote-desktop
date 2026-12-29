@@ -378,16 +378,25 @@ pub fn host_settings(path: &Path, stop_event: Option<&str>) -> Result<Config> {
 /// a remote viewer or a normal user agent can enable this profile.
 #[cfg(feature = "windows-consent")]
 pub async fn configure(disable: bool, managed: bool) -> Result<()> {
-    configure_mode(disable, managed).await.map(|_| ())
+    configure_mode(disable, managed, false).await.map(|_| ())
 }
 
 #[cfg(feature = "windows-consent")]
 pub async fn configure_first_access() -> Result<bool> {
-    configure_mode(false, true).await
+    configure_mode(false, true, false).await
 }
 
 #[cfg(feature = "windows-consent")]
-async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
+pub async fn configure_driver_access(owner: &str, session: u32, logon: i64) -> Result<bool> {
+    ensure!(
+        lock_screen::setup_logon(session, owner)? == logon,
+        "Windows login changed"
+    );
+    configure_mode(false, true, true).await
+}
+
+#[cfg(feature = "windows-consent")]
+async fn configure_mode(disable: bool, managed: bool, driver_only: bool) -> Result<bool> {
     use windows::Win32::{
         Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
         UI::WindowsAndMessaging::{
@@ -451,6 +460,10 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
     }
     let previous = existed.then(|| read_profile(&path)).transpose()?;
     let old_authority = previous.as_ref().and_then(Profile::authority);
+    ensure!(
+        !driver_only || old_authority.is_some(),
+        "driver setup requires existing managed access"
+    );
     // A local opt-out remains effective if the microserver is offline.
     // Remember the old enrollment only to reconcile it on an explicit opt-in;
     // the Windows supervisor never opens this file to launch a host.
@@ -477,7 +490,10 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
     } else {
         None
     };
-    let text = if disable {
+    let text = if driver_only {
+        "允许懒猫远程在使用虚拟显示时安装随包签名的虚拟显示驱动？此操作保留现有远程控制授权。"
+            .into()
+    } else if disable {
         "关闭此电脑的远程 Windows 管理员确认？".into()
     } else if let Some(scope) = &authority {
         format!(
@@ -548,7 +564,25 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
             "Windows logon changed during driver approval"
         );
     }
-    let settings = if disable {
+    ensure!(
+        !driver_only || driver_prepared,
+        "virtual display driver not prepared"
+    );
+    let settings = if driver_only {
+        let Some(Profile::Managed {
+            host, authority, ..
+        }) = previous.as_ref()
+        else {
+            bail!("managed access unavailable");
+        };
+        Some(Profile::Managed {
+            host: HostSettings {
+                arguments: host.arguments.clone(),
+            },
+            authority: authority.clone(),
+            allow_embedded_vdd: true,
+        })
+    } else if disable {
         None
     } else if let Some(scope) = authority.as_ref() {
         let host = HostSettings {
@@ -589,7 +623,8 @@ async fn configure_mode(disable: bool, managed: bool) -> Result<bool> {
         )
         .context("write administrator confirmation profile")?;
     }
-    if let Some(scope) = &authority
+    if !driver_only
+        && let Some(scope) = &authority
         && let Err(error) = scope.enrollment(true, false).await
     {
         let _ = fs::remove_file(&staged);

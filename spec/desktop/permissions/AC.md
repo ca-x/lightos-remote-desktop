@@ -44,6 +44,12 @@ Given Windows 当前账户已批准锁屏访问，服务暂时停止或 Windows 
 When 远程桌面尝试恢复已批准的锁屏访问
 Then 不重新申请授权；锁屏时不能连接且无法恢复时提示在被控电脑上解锁
 
+Given 当前账号已为这台 Windows 电脑和微服授权锁屏访问与 UAC 远控
+When 用户连续更新微服应用、PC 运行时并再次连接
+Then 连接使用新版界面，兼容服务保留已有授权，管理页不要求重新申请设备权限，电脑不因常规更新弹出管理员确认
+When 用户主动撤销远控授权后再次更新
+Then 不恢复已撤销的受保护桌面访问
+
 # 场景 5：按 Windows 本机策略请求安全选项
 ID: SC-WINDOWS-SECURITY-OPTIONS
 Profile: draft

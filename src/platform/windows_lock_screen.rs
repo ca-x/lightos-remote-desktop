@@ -442,7 +442,7 @@ fn record_install(dir: &Path, sid: &str) -> Result<()> {
 
 // Only the user's own unlocked, interactive logon may approve maintenance.
 // The lock worker and security options remain bound to the physical console.
-fn setup_logon(id: u32, owner: &str) -> Result<i64> {
+pub(super) fn setup_logon(id: u32, owner: &str) -> Result<i64> {
     use windows::Win32::System::RemoteDesktop::{
         WTS_PROTOCOL_TYPE_RDP, WTSClientProtocolType, WTSFreeMemory, WTSQuerySessionInformationW,
     };
@@ -523,9 +523,23 @@ fn legacy_setup_result(session: u32, logon: i64, owner: &str) -> Option<&'static
     }
 }
 
-pub(in crate::platform) fn request_setup(unified: bool) -> Result<&'static str> {
-    let state = state();
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::platform) enum Setup {
+    Local,
+    Access,
+    Refresh,
+    Driver,
+}
+
+pub(in crate::platform) fn request_setup(kind: Setup) -> Result<&'static str> {
+    let state = probe_state();
+    let unified = matches!(kind, Setup::Access | Setup::Driver);
     let updating = state == LockState::Running && update_available();
+    if (kind == Setup::Refresh && !updating)
+        || (kind == Setup::Driver && state != LockState::Running)
+    {
+        return Ok("no_action");
+    }
     let repairing = state == LockState::Stopped;
     if !unified
         && repairing
@@ -565,7 +579,9 @@ pub(in crate::platform) fn request_setup(unified: bool) -> Result<&'static str> 
         session.to_string().into(),
         logon.to_string().into(),
     ];
-    if unified {
+    if kind == Setup::Driver {
+        args[0] = "windows-driver-access".into();
+    } else if unified {
         args.push("--authorize-managed-access".into());
     }
     let command = command_line(&args);

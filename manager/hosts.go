@@ -143,7 +143,14 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 			target.Ready = true
 			target.CanLaunch = !target.CurrentDevice
 		}
-		target.WindowsAccessRequest = online && h.windowsAccessAction(id, record) != ""
+		if online {
+			switch action := h.windowsAccessAction(id, record); action {
+			case "access":
+				target.WindowsAccessRequest = true
+			case "refresh", "driver":
+				target.WindowsMaintenance = action
+			}
+		}
 		target.WindowsLock = h.windowsLockJobs[id].snapshot(record, time.Now())
 		if stamp := previewStamp(id); stamp != "" {
 			target.Preview = "/api/previews/" + id + "?v=" + stamp

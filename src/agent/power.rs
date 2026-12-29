@@ -92,6 +92,7 @@ pub async fn dispatch() -> Result<bool> {
             | "windows-lock-recover"
             | "windows-lock-access"
             | "windows-lock-refresh"
+            | "windows-lock-driver"
     ) {
         ensure!(
             work.nonce.len() == 64 && work.nonce.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -104,6 +105,9 @@ pub async fn dispatch() -> Result<bool> {
             "windows-lock-access" => {
                 tokio::task::spawn_blocking(crate::platform::windows::request_unified_access)
                     .await?
+            }
+            "windows-lock-driver" => {
+                tokio::task::spawn_blocking(crate::platform::windows::request_driver_access).await?
             }
             "windows-lock-refresh" => {
                 tokio::task::spawn_blocking(crate::platform::windows::refresh_lock_access).await?

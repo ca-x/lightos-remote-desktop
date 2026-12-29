@@ -78,6 +78,13 @@ enum Action {
     #[cfg(all(windows, feature = "windows-consent"))]
     #[command(hide = true)]
     WindowsConsentSettings,
+    #[cfg(all(windows, feature = "windows-consent"))]
+    #[command(hide = true)]
+    WindowsDriverAccess {
+        owner: String,
+        session: u32,
+        logon: i64,
+    },
     #[cfg(target_os = "windows")]
     #[command(hide = true)]
     InstallLockScreenService {
@@ -223,6 +230,8 @@ async fn main() -> Result<()> {
                 #[cfg(windows)]
                 {
                     report["windows_lock_lifecycle"] = serde_json::json!(true);
+                    report["windows_driver_setup"] =
+                        serde_json::json!(cfg!(feature = "windows-consent"));
                     report["windows_unified_access"] =
                         serde_json::json!(cfg!(feature = "windows-consent"));
                 }
@@ -250,6 +259,21 @@ async fn main() -> Result<()> {
         #[cfg(windows)]
         Action::WindowsInputRecovery { session, ticket } => {
             lightos_remote_desktop::platform::windows::recover_input_focus(session, ticket)
+        }
+        #[cfg(all(windows, feature = "windows-consent"))]
+        Action::WindowsDriverAccess {
+            owner,
+            session,
+            logon,
+        } => {
+            if !lightos_remote_desktop::platform::windows::configure_driver_access(
+                &owner, session, logon,
+            )
+            .await?
+            {
+                std::process::exit(33);
+            }
+            Ok(())
         }
         #[cfg(all(windows, feature = "windows-consent"))]
         Action::WindowsConsentSettings => {

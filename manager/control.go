@@ -18,7 +18,7 @@ type controlFailure struct {
 func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	switch action {
-	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "start", "stop", "permissions", "permissions-check", "install", "update", "update-confirmed":
+	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "start", "stop", "permissions", "permissions-check", "windows-refresh", "windows-driver", "install", "update", "update-confirmed":
 	default:
 		writeFailure(w, http.StatusMethodNotAllowed, "invalid_action")
 		return
@@ -79,7 +79,15 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		h.powerControl(w, r, id, record, strings.TrimPrefix(action, "power-"))
 		return
 	}
-	if kind := h.windowsAccessAction(id, record); action == "permissions" && kind != "" {
+	kind := h.windowsAccessAction(id, record)
+	maintenance := action == "windows-refresh" || action == "windows-driver"
+	// A stale maintenance click must never start a new enrollment.
+	if maintenance && action != "windows-"+kind {
+		h.mu.Unlock()
+		writeFailure(w, http.StatusConflict, "desktop_control_busy")
+		return
+	}
+	if maintenance || (action == "permissions" && kind == "access") {
 		h.cancelPowerRead(id)
 		if job := h.windowsLockJobs[id].snapshot(record, time.Now()); job != nil && job.Phase != "done" {
 			h.mu.Unlock()

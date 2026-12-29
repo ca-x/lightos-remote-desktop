@@ -16,7 +16,7 @@ pub(crate) use windows_service::consent_mode::clipboard_supported;
 pub(super) use windows_service::consent_mode::with_clipboard_user;
 #[cfg(feature = "windows-consent")]
 pub use windows_service::consent_mode::{
-    configure as configure_consent_host, configure_first_access,
+    configure as configure_consent_host, configure_driver_access, configure_first_access,
     managed_enabled as managed_consent_host, show_settings as show_consent_settings,
     start_relay as start_consent_relay,
 };
@@ -321,17 +321,24 @@ pub(crate) fn refresh_lock_access() -> &'static str {
     if !lock_screen::update_available() || !session_active().unwrap_or(false) {
         return "no_action";
     }
-    lock_screen::request_setup(false).unwrap_or_else(|error| {
+    lock_screen::request_setup(lock_screen::Setup::Refresh).unwrap_or_else(|error| {
         tracing::warn!(%error, "Windows remote desktop service update did not complete");
         "failed"
     })
+}
+
+pub(crate) fn request_driver_access() -> &'static str {
+    if !cfg!(feature = "windows-consent") || !session_active().unwrap_or(false) {
+        return "unlock_required";
+    }
+    lock_screen::request_setup(lock_screen::Setup::Driver).unwrap_or("failed")
 }
 
 pub(crate) fn request_unified_access() -> &'static str {
     if !cfg!(feature = "windows-consent") || !session_active().unwrap_or(false) {
         return "unlock_required";
     }
-    lock_screen::request_setup(true).unwrap_or_else(|error| {
+    lock_screen::request_setup(lock_screen::Setup::Access).unwrap_or_else(|error| {
         tracing::warn!(%error, "Windows remote desktop authorization did not complete");
         "failed"
     })
@@ -344,7 +351,7 @@ pub fn request_local_lock_access() -> Result<()> {
         session_active()?,
         "Unlock Windows and run this on the controlled computer"
     );
-    println!("{}", lock_screen::request_setup(false)?);
+    println!("{}", lock_screen::request_setup(lock_screen::Setup::Local)?);
     Ok(())
 }
 

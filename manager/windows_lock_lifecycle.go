@@ -109,11 +109,16 @@ func (h *hostRegistry) windowsAccessAction(id string, record hostRecord) string 
 		return ""
 	}
 	binding := h.consent[id]
-	if !binding.matches(record) || !binding.EmbeddedVDD {
+	if !binding.matches(record) {
 		return "access"
 	}
 	if p["lock_screen_update_available"] == true {
 		return "refresh"
+	}
+	// Optional driver preparation may have been declined or failed. The
+	// desktop grant remains valid and must never be requested again for it.
+	if !binding.EmbeddedVDD && p["windows_driver_setup"] == true {
+		return "driver"
 	}
 	return ""
 }

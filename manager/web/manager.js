@@ -29,6 +29,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     powerTitle: "防止休眠", powerDescription: "即使没有远程连接，也让该设备保持唤醒。",
     uninstallAction: "卸载", uninstallDescription: "移除该设备上的远程桌面程序。再次连接需重新安装。", uninstallInterrupt: "卸载会中断当前远程桌面连接。",
     installAction: "安装", installDescription: "在这台设备上安装远程桌面程序，以便从其他设备连接。", updateAction: "更新", updateDescription: "安装最新构建，保留现有设置。", updateTo: version => `更新至 ${version}，保留现有设置。`,
+    windowsService: "Windows 系统服务", windowsDriver: "虚拟显示驱动", windowsServiceHint: "旧服务缺少新版功能。更新会保留已授予的权限，需在电脑上确认。", windowsDriverHint: "仅使用虚拟显示时需要。现有远程控制权限不受影响。",
     permissionRowTitle: "设备权限", permissionWaiting: "等待确认…", runtimeUnsupported: "当前平台不支持在此安装或更新远程桌面。", unmanagedDevice: "此设备的远程桌面无法在这里管理。",
     cleanupAction: "重试清理", cleanupFailed: "旧文件未清理。请先在被控电脑关闭管理员确认窗口，再重试。", cleanupProgress: "正在清理旧程序…", windowsApprovalHint: "如需从远程操作 Windows 管理员确认，请先在被控电脑上完成本机授权。", copyError: "复制", errorCopied: "已复制", errorSelect: "请手动复制",
     powerPending: "请在被控设备上确认系统授权", power_unknown: "暂时无法读取休眠状态",
@@ -71,6 +72,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     powerTitle: "Prevent sleep", powerDescription: "Keep this device awake even without a remote connection.",
     uninstallAction: "Uninstall", uninstallDescription: "Remove the remote desktop software. Reinstall it to connect again.", uninstallInterrupt: "Uninstalling will disconnect the current remote desktop session.",
     installAction: "Install", installDescription: "Install remote desktop software so you can connect from another device.", updateAction: "Update", updateDescription: "Install the latest build and keep your settings.", updateTo: version => `Update to ${version} and keep your settings.`,
+    windowsService: "Windows service", windowsDriver: "Virtual display driver", windowsServiceHint: "The older service lacks a required feature. Confirm the update on the PC to keep your existing access.", windowsDriverHint: "Optional for virtual displays. Your existing remote access is unaffected.",
     permissionRowTitle: "Device permissions", permissionWaiting: "Waiting…", runtimeUnsupported: "Remote desktop installation and updates are unavailable on this platform.", unmanagedDevice: "Remote desktop on this device cannot be managed here.",
     cleanupAction: "Retry cleanup", cleanupFailed: "Old files could not be removed. Close the administrator approval window on the controlled PC before retrying.", cleanupProgress: "Removing old files…", windowsApprovalHint: "To handle Windows administrator prompts remotely, first approve access on the controlled PC itself.", copyError: "Copy", errorCopied: "Copied", errorSelect: "Copy manually",
     powerPending: "Confirm the system prompt on the device", power_unknown: "Sleep settings unavailable",
@@ -264,7 +266,10 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     setting("permission-row").hidden = !item.installed || !state.permissionAction && !state.permissionNote;
     permission.hidden = !state.permissionAction;
     permission.disabled = state.busy || state.permissionWaiting;
-    text(permission, state.permissionWaiting ? copy.permissionWaiting : state.permissionAction === "details" ? copy.details : copy.permissions);
+    const refresh = state.permissionAction === "refresh", driver = state.permissionAction === "driver";
+    text(setting("permission-title"), refresh ? copy.windowsService : driver ? copy.windowsDriver : copy.permissionRowTitle);
+    text(permission, state.permissionWaiting ? copy.permissionWaiting : refresh ? copy.updateAction : driver ? copy.installAction
+      : state.permissionAction === "details" ? copy.details : copy.permissions);
     note(setting("permissions-note"), state.permissionNote);
     renderPackageSettings(card);
   }
@@ -341,6 +346,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     const action = card.settingsState.permissionAction;
     if (action === "details") showPermissionDetails(item);
     else if (action === "authorize") showPermissionDetails(item, true);
+    else if (action === "refresh" || action === "driver") void act(item.id, "windows-" + action);
     else if (action) void act(item.id, "permissions");
   });
   setting("install").addEventListener("click", () => { if (openMenu) void act(openMenu.card.target.id, "install"); });
@@ -682,18 +688,23 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     p.trigger.ariaLabel = `${copy.menu}: ${item.name}${updateAvailable ? ` · ${copy.updateAvailable}` : ""}`;
     p.trigger.title = updateAvailable ? copy.updateAvailable : copy.menu;
     const windowsAccess = canRequest && item.windows_access_request === true;
-    const windowsAccessPending = ["access", "refresh"].includes(item.windows_lock?.kind) && item.windows_lock.phase !== "done";
+    const windowsAccessPending = ["access", "refresh", "driver"].includes(item.windows_lock?.kind) && item.windows_lock.phase !== "done";
+    const maintenance = windowsAccessPending ? item.windows_lock.kind : canRequest && item.windows_maintenance;
     const linuxRequest = linux && (permissions.request_mode === "system" || deferred);
     const linuxDetails = linux && !linuxRequest && (unavailable || physicalUnavailable);
     const windowsCanRequest = !windows || ["system", "settings"].includes(permissions.request_mode);
     const needsPermission = canRequest && windowsCanRequest && !lockUnavailable && !permissionApproved && (!linux || linuxRequest || linuxDetails);
-    const permissionAction = windowsAccess || windowsAccessPending ? "request" : needsPermission
-      ? linuxDetails ? "details" : linuxRequest || canAskMac(item) ? "authorize" : "request" : "";
+    const permissionAction = windowsAccessPending ? maintenance : windowsAccess ? "request" : needsPermission
+      ? linuxDetails ? "details" : linuxRequest || canAskMac(item) ? "authorize" : "request" : maintenance || "";
     const permissionWaiting = permissions.requesting === true || pendingPermissions.has(item.id) || windowsAccessPending;
     const windowsApprovalResult = windows && !item.windows_consent && item.windows_lock?.kind === "access" && item.windows_lock.phase === "done"
       ? ({timed_out: copy.windowsApprovalTimedOut, declined: copy.windowsApprovalDeclined})[item.windows_lock.result] : "";
-    const permissionError = (card.actionErrorAction === "permissions" ? card.actionError : "") || windowsApprovalResult || "";
+    const maintenanceFailed = maintenance && item.windows_lock?.kind === maintenance && item.windows_lock.phase === "done" &&
+      !["authorized", "no_action", "submitted"].includes(item.windows_lock.result);
+    const permissionError = (card.actionErrorAction === "permissions" ? card.actionError : "") || windowsApprovalResult || (maintenanceFailed ? copy.failed : "");
     const permissionNote = lockUnavailable ? windowsPermissionMessage
+      : permissionAction === "refresh" ? copy.windowsServiceHint
+      : permissionAction === "driver" ? copy.windowsDriverHint
       : linux && unavailable && !deferred ? permissions.reason || permissionHelp(item)
       : (windowsAccess || windowsAccessPending) && !item.windows_consent && !permissionError ? copy.windowsApprovalHint : "";
     const settingsBusy = item.online === false || processing || active;
@@ -772,7 +783,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
       }
       warning.hidden = true;
       const reply = await response.json();
-      if (["install", "update", "update-confirmed", "uninstall"].includes(action)) pendingActions.delete(id);
+      if (["install", "update", "update-confirmed", "uninstall", "windows-refresh", "windows-driver"].includes(action)) pendingActions.delete(id);
       const state = reply?.state;
       controlRevision += 1;
       if (card && typeof reply.wol_enabled === "boolean") {

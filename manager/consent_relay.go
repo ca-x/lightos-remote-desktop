@@ -139,6 +139,13 @@ func (h *hostRegistry) consentPeer(w http.ResponseWriter, req *http.Request) {
 			writeFailure(w, http.StatusBadRequest, "invalid_consent_scope")
 			return
 		}
+		// Driver-only maintenance may extend a verified binding. It must
+		// never recreate access that was revoked during installation.
+		if setup.EmbeddedVDD && !verified {
+			h.mu.Unlock()
+			writeFailure(w, http.StatusConflict, "consent_unavailable")
+			return
+		}
 		if !verified {
 			binding = &consentBinding{consentEnrollment: consentEnrollment{Owner: record.owner, Device: record.registration.DeviceID, Box: record.registration.BoxID, Verifier: verifier}, streams: make(map[*consentStream]bool)}
 			h.consent[id] = binding

@@ -48,6 +48,7 @@ type desktopTarget struct {
 	Status               string             `json:"status,omitempty"`
 	Permissions          map[string]any     `json:"permissions,omitempty"`
 	WindowsConsent       bool               `json:"windows_consent,omitempty"`
+	WindowsMaintenance   string             `json:"windows_maintenance,omitempty"`
 	WindowsAccessRequest bool               `json:"windows_access_request,omitempty"`
 	WindowsLock          *windowsLockStatus `json:"windows_lock,omitempty"`
 	PowerSupported       bool               `json:"power_supported,omitempty"`
