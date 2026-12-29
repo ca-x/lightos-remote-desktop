@@ -40,7 +40,7 @@ for name in ["src", "crates", "web/dist", ".cargo", "native", "config", "scripts
     sources += [p for p in (repo / name).rglob("*") if p.is_file() and not {"target", "__pycache__"}.intersection(p.relative_to(repo / name).parts)]
 # Hyprland plugins must match the compositor ABI. The optional adapter
 # is built on the target distribution with scripts/build-hyprland-cursor.sh.
-cursor = configuration.get("linux", {}).get("hyprland_cursor") if args.experimental_linux_virtual_desktop else None
+cursor = configuration.get("linux", {}).get("hyprland_cursor")
 digest = hashlib.sha256()
 if cursor:
     digest.update(b"hyprland-cursor=" + Path(cursor).read_bytes())

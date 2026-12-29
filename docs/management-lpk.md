@@ -158,6 +158,6 @@ Linux x64 运行包默认支持独立 X11 虚拟桌面。管理页更新被控�
 
 被控电脑需有可用的 systemd 用户会话、已安装的 X11 桌面（例如 Xfce）、Xvfb、xauth、xdpyinfo、xrandr、D-Bus、PipeWire、WirePlumber、pactl 和可用的 PulseAudio 服务程序。GNOME X11 还需要 Xephyr。桌面来源不可用时会显示缺少的组件。程序不自动安装系统软件，也不会在物理桌面失败时自动创建新会话。详见[桌面切换和依赖检查](desktop-switching.md#linux-pc-virtual-desktops)。
 
-只有额外验证独立 Wayland 会话时才需要构建参数 `--experimental-linux-virtual-desktop`。Hyprland 的光标扩展依赖合成器 ABI。在目标发行版运行 `scripts/build-hyprland-cursor.sh`，将产物的本地路径写入构建配置 `linux.hyprland_cursor`。不同版本需要重新编译。若容器没有渲染节点权限，先修正容器设备映射。运行包不修改设备权限。
+只有额外验证独立 Wayland 会话时才需要构建参数 `--experimental-linux-virtual-desktop`。Hyprland 物理桌面也需要光标扩展。配置扩展后，常规 Linux 运行包会包含它，无需启用实验选项。扩展依赖合成器 ABI。在目标发行版运行 `scripts/build-hyprland-cursor.sh`，将产物的本地路径写入构建配置 `linux.hyprland_cursor`。不同版本需要重新编译。若容器没有渲染节点权限，先修正容器设备映射。运行包不修改设备权限。
 
 键鼠回归测试需要一台已解锁、可独占焦点的测试设备。在项目根目录运行 `node --test spec-tests/keyboard.cjs`。可指定 `LRD_TEST_BINARY` 与 `LRD_TEST_BROWSER`。macOS 上测试已签名的应用时可复用单独启动的本机测试服务，将 `LRD_TEST_PORT`、`LRD_TEST_USER` 和 `LRD_TEST_PASSWORD` 指向该服务。测试只对回环地址建立连接，在前台专用编辑框验证内容。移动视口和输入法组合事件由浏览器驱动，实体手机输入法需要另测。

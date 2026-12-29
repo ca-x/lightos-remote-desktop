@@ -277,6 +277,20 @@ async fn request(_: &Path, _: i32, _: &str) -> Result<Vec<u8>> {
     anyhow::bail!("independent cursor metadata unavailable on this backend")
 }
 #[cfg(target_os = "linux")]
+pub(crate) async fn refresh_capture(path: &Path, pid: i32, output: &str) -> Result<bool> {
+    ensure!(
+        !output.is_empty() && !output.contains(['\r', '\n', '\0']),
+        "invalid capture output"
+    );
+    let command = format!("/lightosindependentcursor refresh {output}");
+    match request(path, pid, &command).await?.as_slice() {
+        b"refreshed" => Ok(true),
+        b"idle" => Ok(false),
+        _ => anyhow::bail!("Hyprland adapter does not support capture refresh"),
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) async fn focused_app(backend: &dyn DesktopBackend) -> Result<String> {
     let (runtime, pid, _) = backend.cursor_target()?;
     let mut entries = tokio::fs::read_dir(runtime.join("hypr")).await?;
@@ -322,7 +336,8 @@ pub(crate) async fn source_for_target(
             .parent()
             .context("missing executable directory")?
             .join("lightos-cursor.so");
-        let metadata = std::fs::symlink_metadata(&adapter)?;
+        let metadata = std::fs::symlink_metadata(&adapter)
+            .context("Hyprland cursor adapter lightos-cursor.so unavailable beside the runtime")?;
         ensure!(
             metadata.is_file() && !metadata.file_type().is_symlink(),
             "cursor adapter must be a regular file"

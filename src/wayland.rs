@@ -149,6 +149,37 @@ impl Shared {
     }
 }
 
+// A blocked Wayland dispatch cannot service its own timeout. Keep the
+// adapter's IPC independent, and stop it with this capture worker. No pixels
+// are reused here: readiness still requires a real compositor frame.
+async fn recover_hyprland_frames(shared: Arc<Shared>, path: PathBuf, pid: i32, output: String) {
+    let delay = Duration::from_millis(300);
+    loop {
+        tokio::time::sleep(delay).await;
+        if shared.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let age = shared
+            .frames
+            .borrow()
+            .as_ref()
+            .map(|f| f.captured_at.elapsed());
+        if age.is_some_and(|elapsed| elapsed < delay) {
+            continue;
+        }
+        match crate::cursor::refresh_capture(&path, pid, &output).await {
+            Ok(true) if age.is_none() => {
+                tracing::info!(%output, "requested stalled Hyprland first frame")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, "Hyprland capture refresh unavailable");
+                return;
+            }
+        }
+    }
+}
+
 pub struct Backend {
     pub frames: watch::Receiver<Option<Arc<Frame>>>,
     pub input: mpsc::Sender<InputCommand>,
@@ -364,16 +395,25 @@ impl Backend {
                     // Hyprland's software cursor can already be present in its
                     // shared texture despite overlay_cursor=false. Install and
                     // verify the clean-frame adapter before publishing pixels.
-                    if hyprland {
-                        tokio::runtime::Builder::new_current_thread()
+                    let _adapter = if hyprland {
+                        let runtime = tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(1)
+                            .thread_name("hyprland-capture")
                             .enable_all()
-                            .build()?
-                            .block_on(crate::cursor::source_for_target(
+                            .build()?;
+                        let (path, pid, selected) =
+                            runtime.block_on(crate::cursor::source_for_target(
                                 cursor_runtime,
                                 compositor,
                                 cursor_output,
                             ))?;
-                    }
+                        if let Some(name) = selected {
+                            runtime.spawn(recover_hyprland_frames(shared.clone(), path, pid, name));
+                        }
+                        Some(runtime)
+                    } else {
+                        None
+                    };
                     run_capture(
                         capture_stream,
                         &CaptureTarget { socket, output },
