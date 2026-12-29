@@ -209,6 +209,7 @@ const zh: Record<keyof typeof en, string> = {
 };
 
 const clientPairs: [string, string][] = [
+  ["Pen input stopped. Use the pen as a pointer.", "手写笔输入已停用，可继续用笔移动指针和点击。"],
   ["Authentication failed. Check the account and password.", "认证失败，请检查被控电脑的账号和密码后重试。"],
   ["No unique physical desktop was found. Sign in on the controlled computer and select the correct session.", "未找到唯一的物理桌面。请在被控电脑上登录并选择正确的会话。"],
   ["GNOME is locked. Install pamtester and check the gdm-password PAM service, or unlock locally.", "GNOME 已锁屏。请安装 pamtester 并检查 gdm-password 认证配置，或在被控电脑上解锁。"],

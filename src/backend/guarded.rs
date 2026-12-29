@@ -436,6 +436,7 @@ fn supports_lock_screen(backend: BackendKind) -> bool {
 
 pub struct GuardedBackend {
     pen: Arc<AtomicBool>,
+    pen_failure: CancellationToken,
     inner: Arc<dyn DesktopBackend>,
     frames: watch::Receiver<Option<Arc<Frame>>>,
     input: mpsc::Sender<InputCommand>,
@@ -503,6 +504,17 @@ fn attach_with_source(
     let worker_generation = generation.clone();
     let pen = Arc::new(AtomicBool::new(false));
     let pen_enabled = pen.clone();
+    let pen_failure = CancellationToken::new();
+    let disable_pen = {
+        let failure = pen_failure.clone();
+        let enabled = pen.clone();
+        move |tablet: &mut crate::pen::Device| {
+            *tablet = crate::pen::Device::default();
+            if enabled.swap(false, Ordering::AcqRel) {
+                failure.cancel();
+            }
+        }
+    };
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let worker_inner = inner.clone();
     let worker_stopped = stopped.clone();
@@ -552,16 +564,20 @@ fn attach_with_source(
                                     && tokio::time::timeout(Duration::from_millis(300),monitor.local_seat_active()).await.unwrap_or(false) {
                                     if let Err(error)=tablet.apply(sample,(0,0),(65536.,65536.)) {
                                         tracing::warn!(%error,"tablet unavailable");
-                                        tablet=crate::pen::Device::default();
-                                        pen_enabled.store(false,Ordering::Release);
+                                        disable_pen(&mut tablet);
                                     }
+                                } else if current_access == Access::Desktop {
+                                    disable_pen(&mut tablet);
                                 } else {
                                     tablet=crate::pen::Device::default();
                                 }
                                 continue;
                             }
                             if release_command(&command) {
-                                tablet.release()?;
+                                if let Err(error)=tablet.release() {
+                                    tracing::warn!(%error,"tablet release failed");
+                                    disable_pen(&mut tablet);
+                                }
                                 tokio::time::timeout(Duration::from_millis(500), worker_inner.input().send(unwrapped_release(command))).await.context("input queue timed out")??;
                             } else if allow_input(&command, current_access, worker_generation.load(Ordering::Acquire)) {
                                 let command = match command {
@@ -638,6 +654,7 @@ fn attach_with_source(
     match ready_rx.recv_timeout(Duration::from_secs(4)) {
         Ok(Ok(())) => Ok(Arc::new(GuardedBackend {
             pen,
+            pen_failure,
             inner,
             frames,
             input,
@@ -689,6 +706,9 @@ fn unwrapped_release(command: InputCommand) -> InputCommand {
 impl DesktopBackend for GuardedBackend {
     fn pen_supported(&self) -> bool {
         self.pen.load(Ordering::Acquire)
+    }
+    fn pen_failure(&self) -> Option<CancellationToken> {
+        Some(self.pen_failure.clone())
     }
     fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
         self.inner.portal_monitors()

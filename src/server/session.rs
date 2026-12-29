@@ -391,9 +391,15 @@ impl Stream<'_> {
         let removed = desktop::wait_for_output_removal(self.state);
         let replaced = desktop::wait_for_virtual_replacement(self.state);
         tokio::pin!(removed, replaced);
+        let pen_failure = self.state.backend.pen_failure().unwrap_or_default();
+        let mut pen_notified = false;
         loop {
             let gate = self.video.schedule(writer).await?;
             let outgoing = tokio::select! {
+                _=pen_failure.cancelled(), if !pen_notified=>{
+                    pen_notified=true;
+                    Some(text(json!({"type":"pen_input","available":false})))
+                }
                 Ok(())=self.focus.1.changed()=>{
                     let (id,epoch,focus)=&*self.focus.1.borrow_and_update();
                     if *epoch!=self.state.backend.privacy_epoch() || !crate::focus::allowed(&*self.state.backend) { continue; }

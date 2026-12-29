@@ -70,9 +70,18 @@ export function createPointerInput(hooks: PointerHooks) {
     pendingMove = null;
   }
 
+  function releasePen() {
+    const id = stylus;
+    stylus = null;
+    eraser = false;
+    if (id === null) return;
+    capturedPointers.delete(id);
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  }
+
   function reset() {
     cancelMove();
-    stylus = null; eraser = false;
+    releasePen();
     lastMotion = -Infinity;
     buttons.clear();
     const pointers = [...capturedPointers];
@@ -177,5 +186,5 @@ export function createPointerInput(hooks: PointerHooks) {
     if (x || y) send({ type: "scroll", x, y });
   }, { passive: false });
 
-  return { move, button, cancelMove, reset, held: () => buttons.size > 0 };
+  return { move, button, cancelMove, reset, releasePen, held: () => buttons.size > 0 };
 }

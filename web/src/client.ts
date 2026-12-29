@@ -1622,6 +1622,12 @@ export function createClient(options: ClientOptions = {}) {
       }
       return;
     }
+    if (value.type === "pen_input" && value.available === false && penInput) {
+      penInput = false;
+      pointer.releasePen();
+      notifyViewer("Pen input stopped. Use the pen as a pointer.");
+      return;
+    }
     if (value.type === "portal_monitor" && portalMonitors && changingMonitor) {
       changingMonitor = false;
       selectedOutput = value.output;

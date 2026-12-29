@@ -76,6 +76,9 @@ pub trait DesktopBackend: Send + Sync {
     fn pen_supported(&self) -> bool {
         false
     }
+    fn pen_failure(&self) -> Option<CancellationToken> {
+        None
+    }
     fn portal_monitors(&self) -> Option<(Vec<display_control::DisplayOutput>, String)> {
         None
     }
