@@ -625,7 +625,15 @@ impl Transport {
                         // Opus carries 960 samples per packet. Suppress callback
                         // jitter but preserve real gaps after stalls or drops.
                         let now = Instant::now();
-                        let sampled = audio.as_ref().and_then(|a|a.captured_at()).unwrap_or(now).clamp(start,now);
+                        let sampled = audio.as_ref().and_then(|a|a.captured_at()).unwrap_or(now).max(start);
+                        // Windows and Linux packetizers already count samples
+                        // before queuing. Clamping to wakeup time adds jitter
+                        // back when several packets arrive in one callback.
+                        #[cfg(any(windows, target_os="linux"))]
+                        let at = last_audio.map_or(sampled, |prev| sampled.max(prev + Duration::from_millis(20)));
+                        #[cfg(not(any(windows, target_os="linux")))]
+                        let sampled=sampled.min(now);
+                        #[cfg(not(any(windows, target_os="linux")))]
                         let at = match last_audio {
                             Some(prev) => {
                                 let expected = prev + Duration::from_millis(20);

@@ -331,6 +331,8 @@ impl PcmWriter {
 }
 
 struct Packetizer {
+    #[cfg(any(windows, target_os = "linux"))]
+    next_opus: Option<Instant>,
     pending: Vec<u8>,
     encoder: Option<opus::Encoder>,
     samples: Vec<f32>,
@@ -350,6 +352,8 @@ impl Packetizer {
             None
         };
         Ok(Self {
+            #[cfg(any(windows, target_os = "linux"))]
+            next_opus: None,
             pending: Vec::with_capacity(PACKET_BYTES * 2),
             encoder,
             samples: vec![0.0; 1920],
@@ -399,6 +403,23 @@ impl Packetizer {
                         };
                     }
                     let length = encoder.encode_float(&self.samples, &mut self.encoded)?;
+                    // Stamp before enqueue: a packet evicted from the bounded
+                    // queue must still consume its 960 ticks. Reanchor after
+                    // a capture stall or sustained clock drift, not callback jitter.
+                    #[cfg(any(windows, target_os = "linux"))]
+                    let captured_at = {
+                        let at = self
+                            .next_opus
+                            .filter(|&expected| {
+                                expected
+                                    .max(captured_at)
+                                    .duration_since(expected.min(captured_at))
+                                    < Duration::from_millis(100)
+                            })
+                            .unwrap_or(captured_at);
+                        self.next_opus = Some(at + Duration::from_millis(20));
+                        at
+                    };
                     packets.push(Packet {
                         bytes: Arc::from(&self.encoded[..length]),
                         captured_at,

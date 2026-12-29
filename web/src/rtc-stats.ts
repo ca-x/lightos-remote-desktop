@@ -140,8 +140,10 @@ export class ReceiverStats {
             Number.isFinite(v.nackCount) && v.nackCount === prev.nackCount &&
             v.pliCount === prev.pliCount && v.firCount === prev.firCount;
           for (const track of pc.getReceivers()) {
-            if (!("jitterBufferTarget" in track)) continue;
-            const target = interactive && track === receiver ? 0 : adaptive;
+            // Video jitter must not override the audio receiver's native
+            // playout policy, especially while large keyframes arrive.
+            if (track !== receiver || track.track.kind !== "video" || !("jitterBufferTarget" in track)) continue;
+            const target = interactive ? 0 : adaptive;
             const previous = this.targets.get(track);
             if (previous !== undefined && (target === previous || (target > 0 && Math.abs(target - previous) < 8))) continue;
             try { track.jitterBufferTarget = target; this.targets.set(track,target); } catch { /* browser managed */ }
