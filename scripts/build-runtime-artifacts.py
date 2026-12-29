@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build all native hosts from this source tree and package the LPK runtime catalog."""
 import argparse
+import base64
 import concurrent.futures
 import gzip
 import hashlib
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import tempfile
 from removal_artifacts import build_removal
 
 repo = Path(__file__).resolve().parent.parent
@@ -47,6 +49,38 @@ for path in sorted(sources):
 digest.update(b"linux-session-support=" + str(args.experimental_linux_virtual_desktop).encode())
 windows_features = "bundled-jpeg,windows-consent"
 digest.update(windows_features.encode())
+# Only the public pin is compiled into the Windows host. A build without an
+# explicit signing identity can still run but cannot issue or apply updates.
+signing_key = configuration.get("windows", {}).get("update_signing_key")
+update_pin = ""
+if signing_key:
+    signing_key = Path(signing_key).expanduser().resolve(strict=True)
+    if signing_key.is_relative_to(repo) or (os.name != "nt" and signing_key.stat().st_mode & 0o077):
+        raise ValueError("use an owner-only Ed25519 key outside the repository")
+    spki = subprocess.check_output(["openssl", "pkey", "-in", signing_key, "-pubout", "-outform", "DER"])
+    if len(spki) != 44 or not spki.startswith(bytes.fromhex("302a300506032b6570032100")):
+        raise ValueError("the Windows update signing key must be Ed25519")
+    update_pin = base64.b64encode(spki[-32:]).decode("ascii")
+    digest.update(spki)
+
+def sign_service(binary, sha):
+    revision = int((repo / "config/windows-service-revision").read_text())
+    data = binary.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha or not data.startswith(b"MZ") or len(data) > 64 << 20:
+        raise ValueError("invalid Windows service binary")
+    message = b"lightos/windows-consent/win32-x64/v1\x00" + bytes([revision]) + bytes.fromhex(sha)
+    with tempfile.TemporaryDirectory() as directory:
+        payload = Path(directory) / "service"
+        payload.write_bytes(message)
+        signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", signing_key, "-in", payload])
+        public = Path(directory) / "key.der"
+        public.write_bytes(spki)
+        sig = Path(directory) / "signature"
+        sig.write_bytes(signature)
+        subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", public, "-keyform", "DER",
+                        "-in", payload, "-sigfile", sig], check=True)
+    return {"revision": revision, "signature": base64.b64encode(signature).decode("ascii")}
+
 fingerprint = digest.hexdigest()
 
 def run(command, *, environment=None, cwd=repo, capture=False):
@@ -102,6 +136,7 @@ def build_windows():
         environment["PATH"] = str(Path(tools) / "bin") + os.pathsep + environment.get("PATH", "")
         environment["LD_LIBRARY_PATH"] = str(Path(tools) / "lib") + os.pathsep + environment.get("LD_LIBRARY_PATH", "")
     environment["CARGO_TARGET_DIR"] = str(cache / "windows-target")
+    environment["LIGHTOS_WINDOWS_UPDATE_PIN"] = update_pin
     command = ["cargo", "build"] if platform.system() == "Windows" else ["cargo", "xwin", "build"]
     run(command + ["--release", "--locked", "--target", triples["win32-x64"], "--features", windows_features, "--bin", "lightos-remoted", "--bin", "lightos-vdd-uninstalled"], environment=environment)
     directory = native / "win32-x64"
@@ -185,6 +220,8 @@ for target, triple in triples.items():
             with path.open("rb") as content: archive.addfile(info, content)
     artifact.update(archive_sha256=hashlib.sha256(archive_path.read_bytes()).hexdigest(), archive_size=archive_path.stat().st_size,
         download_path=f"/api/runtimes/{target}/{archive_path.stat().st_size}-{artifact['sha256'][:12]}.tar.gz")
+    if target == "win32-x64" and signing_key:
+        index["windows_service"] = sign_service(directory / build["binary"], build["sha256"])
     index["targets"][target] = artifact
     print(f"{target}: {version}, {artifact['archive_size']} compressed bytes", flush=True)
 (args.output / "index.json").write_text(json.dumps(index, indent=2) + "\n")

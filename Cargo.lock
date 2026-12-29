@@ -1967,6 +1967,7 @@ dependencies = [
  "platform-detect",
  "rand 0.9.5",
  "reqwest",
+ "ring",
  "screencapturekit",
  "serde",
  "serde_json",
