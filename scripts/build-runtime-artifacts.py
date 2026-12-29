@@ -23,7 +23,7 @@ repo = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--config", type=Path, default=repo / ".local/runtime-build.json")
 parser.add_argument("--output", type=Path, default=repo / "content/runtimes")
-parser.add_argument("--experimental-linux-virtual-desktop", action="store_true", help="Package the shared installed-session adapter for Linux PC validation (not release-accepted)")
+parser.add_argument("--experimental-linux-virtual-desktop", action="store_true", help="Also enable experimental Wayland virtual sessions alongside installed X11 desktops")
 args = parser.parse_args()
 configuration = json.loads(args.config.read_text()) if args.config.exists() else {}
 cache = repo / ".local/runtime-build"
@@ -114,14 +114,18 @@ def build_linux():
     shutil.copy2(binary, directory / "lightos-remoted")
     shutil.copy2(result["input"], directory / "lightos-input-capture")
     shutil.copy2(Path(result["input"]).with_name("NOTICE.input.txt"), directory / "NOTICE.input.txt")
+    support = directory / "session-support"
+    (support / "config").mkdir(parents=True)
+    shutil.copy2(repo / "config/90-lightos-audio.conf", support / "config")
+    for name in ("session.sh", "setup-dependencies.sh"):
+        shutil.copy2(repo / "scripts/linux-session" / name, support / name)
+        (support / name).chmod(0o755)
     if args.experimental_linux_virtual_desktop:
-        support = directory / "session-support"
-        shutil.copytree(repo / "scripts/linux-session", support, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        for helper in support.glob("*.sh"):
-            helper.chmod(0o755)
+        for name in ("resize-nested.sh", "sync-wayland-activation.py"):
+            shutil.copy2(repo / "scripts/linux-session" / name, support / name)
+            (support / name).chmod(0o755)
         shutil.copytree(repo / "adapters/gnome-input", support / "gnome-input")
-        (support / "config").mkdir()
-        shutil.copy2(repo / "config/90-lightos-audio.conf", support / "config/90-lightos-audio.conf")
+        (support / "wayland.enabled").write_text("1\n")
     if cursor:
         shutil.copyfile(cursor, directory / "lightos-cursor.so")
         (directory / "lightos-cursor.so").chmod(0o644)
@@ -201,7 +205,7 @@ for target, triple in triples.items():
     shutil.copy2(removed / (target + ".tar.gz"), args.output / ("removed-" + target + ".tar.gz"))
     build = json.loads((directory / ".build.json").read_text())
     artifact = {"target": target, "version": version, "binary": build["binary"], "sha256": build["sha256"], "runtime_protocol": 2, "source_fingerprint": fingerprint}
-    if target == "linux-x64" and args.experimental_linux_virtual_desktop:
+    if target == "linux-x64":
         artifact["virtual_fallback"] = True
     team = directory / ".signing-team"
     if team.exists(): artifact["signing_team"] = team.read_text().strip()

@@ -284,7 +284,11 @@ impl HostPlatform for LinuxHost {
                 "desktop startup cancelled"
             );
             return Ok(HostSession {
-                backend: Arc::new(backend::DeferredPortalBackend::new()),
+                backend: Arc::new(if config.x11_display.is_some() {
+                    backend::DeferredBackend::for_kind(BackendKind::X11)
+                } else {
+                    backend::DeferredPortalBackend::new()
+                }),
                 displays: Arc::new(WaylandDisplay::new(std::path::PathBuf::new())),
                 lifecycle: Box::new(PendingLifecycle),
                 audio: Arc::new(PulseAudio {

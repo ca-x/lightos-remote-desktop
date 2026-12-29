@@ -111,8 +111,11 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn desktop() -> Result<Desktop> {
-    if platform_detect::OmarchyInstallation::detect().is_some() {
+fn desktop(payload: &Path) -> Result<Desktop> {
+    // The physical protocol does not determine what we can launch privately.
+    // Wayland providers require their own packaged helpers and explicit opt-in.
+    let wayland = payload.join("wayland.enabled").is_file();
+    if wayland && platform_detect::OmarchyInstallation::detect().is_some() {
         return Ok(Desktop {
             id: "wayland:hyprland".into(),
             command: "Hyprland".into(),
@@ -120,6 +123,9 @@ fn desktop() -> Result<Desktop> {
     }
     let mut choices = Vec::new();
     for (kind, directory) in [("wayland", "wayland-sessions"), ("x11", "xsessions")] {
+        if kind == "wayland" && !wayland {
+            continue;
+        }
         for prefix in ["/usr/local/share", "/usr/share"] {
             let Ok(entries) = fs::read_dir(Path::new(prefix).join(directory)) else {
                 continue;
@@ -241,10 +247,13 @@ fn desktop() -> Result<Desktop> {
             })
         })
         .unwrap_or(0);
-    ensure!(
-        !choices.is_empty(),
-        "No supported installed desktop session was found"
-    );
+    if choices.is_empty() {
+        ensure!(
+            wayland,
+            "No installed X11 desktop found. Install an X11 session such as Xfce on the remote computer."
+        );
+        bail!("No supported installed desktop session was found");
+    }
     Ok(choices.remove(index))
 }
 
@@ -300,7 +309,7 @@ pub(crate) fn available() -> Result<()> {
 
 fn checked_desktop() -> Result<(PathBuf, Desktop)> {
     let payload = payload()?;
-    let selected = desktop()?;
+    let selected = desktop(&payload)?;
     if uses_private_user_manager(&selected) {
         ensure!(
             platform_detect::find_executable(Path::new("systemd-run")).is_some(),
