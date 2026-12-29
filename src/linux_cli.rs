@@ -4,11 +4,12 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
-    net::{IpAddr, Ipv4Addr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     num::NonZeroU16,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     process::Command as Process,
+    time::{Duration, Instant},
 };
 
 const SERVICE: &str = "lightos-remote-desktop.service";
@@ -41,7 +42,7 @@ pub enum Command {
 
 #[derive(clap::Subcommand)]
 pub enum Direct {
-    /// Show configured listening address and port without credentials.
+    /// Show configuration, systemd state and the transport's actual TCP listeners.
     Status,
     /// Enable direct access on a local interface using existing credentials.
     On {
@@ -92,6 +93,139 @@ fn replace_env(text: &str) -> Result<()> {
     file.persist(ENV)?;
     Ok(())
 }
+struct ServiceState {
+    state: String,
+    pid: u32,
+}
+
+fn service_state() -> Result<ServiceState> {
+    let output = Process::new("/usr/bin/systemctl")
+        .args(["show", "--property=ActiveState,MainPID,LoadState", SERVICE])
+        .output()
+        .context("read systemd state")?;
+    ensure!(output.status.success(), "cannot inspect {SERVICE}");
+    let values = std::str::from_utf8(&output.stdout)?;
+    ensure!(
+        setting(values, "LoadState") == Some("loaded"),
+        "{SERVICE} is not loaded"
+    );
+    Ok(ServiceState {
+        state: setting(values, "ActiveState")
+            .context("missing ActiveState")?
+            .into(),
+        pid: setting(values, "MainPID")
+            .context("missing MainPID")?
+            .parse()?,
+    })
+}
+
+// /proc/<pid>/net covers the entire network namespace. Only report LISTEN
+// sockets whose inode belongs to the transport, never a different process
+// that happens to be occupying the requested port.
+fn listeners(pid: u32) -> Result<Vec<SocketAddr>> {
+    // Standalone units exec the transport directly. Older session.sh units
+    // also own the desktop and start the transport as a direct child. Never
+    // count unrelated desktop applications or another service's port.
+    let mut addresses = process_listeners(pid)?;
+    if fs::read_to_string(format!("/proc/{pid}/comm"))?.trim_end() == "session.sh" {
+        let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))?;
+        for child in children.split_whitespace() {
+            let child = child.parse::<u32>()?;
+            if fs::read_link(format!("/proc/{child}/exe")).is_ok_and(|exe| {
+                exe.file_name()
+                    .is_some_and(|name| name == "lightos-remoted")
+            }) {
+                addresses.extend(process_listeners(child)?);
+            }
+        }
+    }
+    addresses.sort_unstable();
+    addresses.dedup();
+    Ok(addresses)
+}
+
+fn process_listeners(pid: u32) -> Result<Vec<SocketAddr>> {
+    use std::collections::HashSet;
+    let root = format!("/proc/{pid}");
+    let mut sockets = HashSet::new();
+    for fd in fs::read_dir(format!("{root}/fd"))? {
+        let link = match fs::read_link(fd?.path()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if let Some(inode) = link
+            .to_str()
+            .and_then(|s| s.strip_prefix("socket:["))
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            sockets.insert(inode.to_owned());
+        }
+    }
+    let mut result = Vec::new();
+    for table in ["tcp", "tcp6"] {
+        let data = match fs::read_to_string(format!("{root}/net/{table}")) {
+            Err(e) if table == "tcp6" && e.kind() == std::io::ErrorKind::NotFound => continue,
+            data => data?,
+        };
+        for line in data.lines().skip(1) {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            if fields.len() < 10 || fields[3] != "0A" || !sockets.contains(fields[9]) {
+                continue;
+            }
+            let (host, port) = fields[1]
+                .split_once(':')
+                .context("invalid listener address")?;
+            // Linux stores each 32-bit word of the address in native order.
+            let mut octets = [0u8; 16];
+            ensure!(
+                matches!(host.len(), 8 | 32) && host.is_ascii(),
+                "invalid listener IP"
+            );
+            for (chunk, out) in host
+                .as_bytes()
+                .chunks_exact(8)
+                .zip(octets.chunks_exact_mut(4))
+            {
+                out.copy_from_slice(
+                    &u32::from_str_radix(std::str::from_utf8(chunk)?, 16)?.to_ne_bytes(),
+                );
+            }
+            let ip = if host.len() == 8 {
+                IpAddr::V4(Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]))
+            } else {
+                IpAddr::from(octets)
+            };
+            result.push(SocketAddr::new(ip, u16::from_str_radix(port, 16)?));
+        }
+    }
+    Ok(result)
+}
+
+fn wait_for_listener(expected: SocketAddr) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let service = service_state()?;
+        if service.state == "active" && service.pid != 0 {
+            match listeners(service.pid) {
+                Ok(bound) if bound.contains(&expected) => return Ok(()),
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() != std::io::ErrorKind::NotFound) =>
+                {
+                    return Err(e);
+                }
+                _ => {}
+            }
+        }
+        ensure!(
+            Instant::now() < deadline && !matches!(service.state.as_str(), "failed" | "inactive"),
+            "{SERVICE} is {}, listener {expected} not ready",
+            service.state
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn direct(action: Direct) -> Result<()> {
     // The directory lock stays valid across the atomic replacement.
     let dir = fs::File::open("/etc/lightos").context("standalone installation not found")?;
@@ -120,9 +254,24 @@ fn direct(action: Direct) -> Result<()> {
     let configured = |key| setting(&extra, key).or_else(|| setting(&old, key));
     let mut addr: IpAddr = configured(ADDR).unwrap_or("0.0.0.0").parse()?;
     let mut port: NonZeroU16 = configured(PORT).unwrap_or("8766").parse()?;
+    let previous = SocketAddr::new(addr, port.get());
     match action {
         Direct::Status => {
-            println!("{}", std::net::SocketAddr::new(addr, port.get()));
+            println!("Configured: {previous}");
+            let service = service_state()?;
+            println!("Service: {} (MainPID={})", service.state, service.pid);
+            let bound = if service.pid == 0 {
+                Vec::new()
+            } else {
+                listeners(service.pid).context("cannot verify service sockets")?
+            };
+            if bound.is_empty() {
+                println!("Listening: none");
+            }
+            for address in &bound {
+                println!("Listening: {address}");
+            }
+            println!("Configured listener active: {}", bound.contains(&previous));
             return Ok(());
         }
         Direct::On {
@@ -163,10 +312,36 @@ fn direct(action: Direct) -> Result<()> {
     }
     text.push_str(&format!("{ADDR}={addr}\n{PORT}={port}\n"));
     if text != old {
+        let before = service_state()?;
+        ensure!(
+            matches!(before.state.as_str(), "active" | "inactive" | "failed"),
+            "service is {}, retry after it settles",
+            before.state
+        );
         replace_env(&text)?;
-        if let Err(err) = systemctl(&["try-restart", SERVICE]) {
-            replace_env(&old).context("failed to restore listener configuration")?;
-            return Err(err.context("restored prior configuration, check service status"));
+        if before.state == "active" {
+            let expected = SocketAddr::new(addr, port.get());
+            if let Err(err) =
+                systemctl(&["try-restart", SERVICE]).and_then(|_| wait_for_listener(expected))
+            {
+                replace_env(&old).with_context(|| {
+                    format!("listener change failed ({err:#}), could not restore the configuration")
+                })?;
+                match systemctl(&["restart", SERVICE]).and_then(|_| wait_for_listener(previous)) {
+                    Ok(()) => bail!(
+                        "listener change failed ({err:#}). Restored configuration and verified the service on {previous}"
+                    ),
+                    Err(restore) => bail!(
+                        "listener change failed ({err:#}). Restored configuration, service recovery failed: {restore:#}"
+                    ),
+                }
+            }
+            println!("Verified listener: {expected}");
+        } else {
+            println!(
+                "Service remains {}. The change applies at next start.",
+                before.state
+            );
         }
     }
     println!("Configured {}", std::net::SocketAddr::new(addr, port.get()));

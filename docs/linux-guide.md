@@ -19,7 +19,7 @@
 | --- | --- |
 | `sudo lightos-remoted start` | 启动持久桌面和传输服务 |
 | `sudo lightos-remoted stop` | 停止传输，保留桌面和应用 |
-| `sudo lightos-remoted direct status` | 显示配置的地址和端口 |
+| `sudo lightos-remoted direct status` | 分别显示配置地址、服务运行状态、传输进程实际监听地址和匹配结果。修改运行中的服务后会检查监听状态，失败时恢复原配置并报告恢复结果。已停止的服务保持停止。 |
 | `sudo lightos-remoted direct on --address 192.168.1.20 --port 8766` | 绑定本机指定地址。省略地址会监听所有 IPv4 接口 |
 | `sudo lightos-remoted direct off` | 仅监听本机回环地址 |
 | `sudo lightos-remoted direct port 8766` | 保持当前地址并修改端口 |
