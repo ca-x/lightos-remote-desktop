@@ -34,6 +34,9 @@ export function createClipboard(options: ClipboardOptions) {
   let token: string | null = null, synchronize = false;
   let copyError:Error|null=null;
   let localActive=true;
+  let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  let focusPending = false;
+  const focused = () => localActive && !document.hidden && document.hasFocus();
   let supportsCopy=false, available=false;
   let connection: ClipboardState["connection"];
   const access = clipboardAccess(resetBaseline => {
@@ -153,6 +156,8 @@ export function createClipboard(options: ClipboardOptions) {
       synchronize=enabled;
       sharingEpoch++;readEpoch++;
       clearInterval(checkTimer);
+      clearTimeout(focusTimer);
+      focusPending=false;
       cancelMirror();mirroredKey=null;deferred=null;checkAfterTransfer=false;
       if(copy && copy.id>=4_000_000_000_000_000)cancelCopy();
       if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:"clipboard_watch",enabled}));
@@ -207,10 +212,37 @@ export function createClipboard(options: ClipboardOptions) {
     void applyShared(value);
     void mirrorToDesktop(value);
   }
-  async function mirrorLocal() {
-    if(!synchronize||!token||!localActive||document.hidden||!options.ready()||copy||writing)return;
+  function localFocusLeft() {
+    localActive = false;
+    readEpoch++;
+    clearTimeout(focusTimer);
+    if (!synchronize) cancelMirror();
+    if (copy && copy.id < 4_000_000_000_000_000) cancelCopy();
+    copyError = null;
+  }
+  function localFocusEntered() {
+    if (document.hidden || !document.hasFocus()) return;
+    localActive = true;
+    clearTimeout(focusTimer);
+    if (!synchronize || !token) return;
+    focusPending = true;
+    // Visibility and window focus arrive in either order. Some WebViews
+    // also need a moment before the focused document can read the clipboard.
+    const delays = [120, 350, 900, 1800];
+    const check = async (attempt: number) => {
+      const current = sharingEpoch;
+      if (focused()) await mirrorLocal(true);
+      if (current !== sharingEpoch || !localActive || !focusPending ||
+          attempt >= delays.length || !access.granted() || options.signal?.aborted) return;
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => void check(attempt + 1), delays[attempt]);
+    };
+    void check(0);
+  }
+  async function mirrorLocal(recheck = false) {
+    if(!synchronize||!token||!focused()||!options.ready()||copy||writing)return;
     if(busy){checkAfterTransfer=mirrorBusy;return;}
-    if (!access.canRead()) {
+    if (!access.canRead() && !(recheck && access.granted())) {
       // Write access can still work without local read permission.
       const previous=deferred;deferred=null;
       if (previous!==null) await applyShared(previous);
@@ -221,32 +253,36 @@ export function createClipboard(options: ClipboardOptions) {
     try {
       value = await readLocal();
     } catch (error) {
-      if (epoch===readEpoch && localActive && !document.hidden) access.failed("read", error);
+      if (epoch===readEpoch && focused()) access.failed("read", error);
       return;
     }
     try {
       const key=await localKey(value);
-      if(epoch!==readEpoch||!synchronize||!localActive||!options.ready()||copy||busy||writing)return;
+      if(epoch!==readEpoch||!synchronize||!focused()||!options.ready()||copy||busy||writing)return;
+      access.succeeded("read");
       const changed=mirroredKey!==null && key!==mirroredKey;
-      mirroredKey=key;
       const previous=deferred;deferred=null;
-      if(!changed){if(previous!==null)await applyShared(previous);return;}
-      if(!value)return;
+      if(!changed || !value) {
+        mirroredKey = key;
+        focusPending = false;
+        if(!changed && previous!==null)await applyShared(previous);
+        return;
+      }
       copyError=null;
       const selection=isRich(value)?value.text:typeof value==="string"?value:await png(value);
-      if(epoch!==readEpoch||!synchronize||!localActive||!options.ready()||copy||busy)return;
+      if(epoch!==readEpoch||!synchronize||!focused()||!options.ready()||copy||busy)return;
       if(typeof selection==="string" && (selection.includes("\0") || new TextEncoder().encode(selection).length>65536)) {
         options.message("Clipboard text is invalid or exceeds 64 KiB.");
         return;
       }
       relay.publish(selection);
-      await mirrorToDesktop(selection);
+      await mirrorToDesktop(selection, key);
     } catch(error) {
       if(epoch!==readEpoch)return;
       options.message("Clipboard: " + (error instanceof Error ? error.message : String(error)));
     }
   }
-  async function mirrorToDesktop(value:SharedSelection) {
+  async function mirrorToDesktop(value:SharedSelection, localKey?:string) {
     if(!synchronize||!options.ready()||copy||busy||socket?.readyState!==WebSocket.OPEN)return;
     if (typeof value !== "string" && !options.images()) return;
     const epoch=++mirrorEpoch,session=options.session(),current=++operation,id=++sequence;
@@ -260,6 +296,12 @@ export function createClipboard(options: ClipboardOptions) {
       if(epoch!==mirrorEpoch||current!==operation||session!==options.session()||!options.ready())return;
       if(typeof value==="string")await request({type:"clipboard_set",text:value,mirror:true},id,1);
       else await transfer(value,session,false,current,id);
+      // Reading local data is not proof that the host accepted it.
+      if (localKey !== undefined && epoch === mirrorEpoch && current === operation &&
+          session === options.session() && options.ready()) {
+        mirroredKey = localKey;
+        focusPending = false;
+      }
     } catch(error) {
       if(epoch===mirrorEpoch&&session===options.session()&&options.ready())options.message(`Clipboard synchronization: ${error instanceof Error?error.message:String(error)}`);
     } finally {
@@ -269,8 +311,8 @@ export function createClipboard(options: ClipboardOptions) {
       }
     }
   }
-  navigator.clipboard?.addEventListener?.("clipboardchange",()=>{void mirrorLocal();},{signal:options.signal});
-  options.signal?.addEventListener("abort",()=>relay.close(),{once:true});
+  navigator.clipboard?.addEventListener?.("clipboardchange",()=>{void mirrorLocal(true);},{signal:options.signal});
+  options.signal?.addEventListener("abort",()=>{clearTimeout(focusTimer);relay.close();},{once:true});
 
   function cancelCopy(error?:Error) {
     if(!copy)return;
@@ -542,8 +584,11 @@ export function createClipboard(options: ClipboardOptions) {
   return {
     receive, reset, connect, copyKey, send, setSharing,
     copying:()=>copy!==null&&copy.id<4_000_000_000_000_000,
-    localFocusLeft:()=>{localActive=false;readEpoch++;if(!synchronize)cancelMirror();if(copy && copy.id<4_000_000_000_000_000)cancelCopy();copyError=null;},
-    localFocusEntered:()=>{localActive=true;void mirrorLocal();},
+    localFocusLeft, localFocusEntered,
+    // Raw keyboard capture otherwise forwards Ctrl+V before the bulk socket
+    // has acknowledged the copy made in a different application.
+    needsLocalPaste: () => synchronize && !!token && (focusPending || mirrorBusy) && focused(),
+    canReadLocal: () => access.canRead() || access.granted(),
     localChanged:()=>{cancelCopy();copyError=null;cancelMirror();setTimeout(()=>{void mirrorLocal();},0);},
     paste(event: ClipboardEvent) {
       cancelMirror();

@@ -361,10 +361,10 @@ pub(in crate::platform) fn authorized() -> bool {
 const RECEIPT: &str = "lock-screen.protocol";
 #[cfg(not(feature = "windows-consent"))]
 const INSTALL_PROTOCOL: u8 = 7;
-// v18 refreshes the managed host so existing installations gain the
-// user-scoped clipboard channel on the unlocked console.
+// The managed service embeds its own viewer. Refresh v18 installations
+// to include clipboard reconciliation after returning to the foreground.
 #[cfg(feature = "windows-consent")]
-const INSTALL_PROTOCOL: u8 = 18;
+const INSTALL_PROTOCOL: u8 = 19;
 
 fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);

@@ -398,8 +398,27 @@ export function createClient(options: ClientOptions = {}) {
   const tabletInput = document.getElementById("tablet-input") as HTMLTextAreaElement | null;
   const keyboardFocused = () => document.activeElement === canvas || document.activeElement === keyboardInput ||
     (tabletInput !== null && document.activeElement === tabletInput);
+  function pasteAfterFocus(code: number, repeat: boolean, event?: KeyboardEvent) {
+    if (code !== KEY_CODES.KeyV || !clipboard.needsLocalPaste()) return false;
+    const ctrl = keys.has(KEY_CODES.ControlLeft) || keys.has(KEY_CODES.ControlRight);
+    const meta = keys.has(KEY_CODES.MetaLeft) || keys.has(KEY_CODES.MetaRight);
+    if (keys.has(KEY_CODES.AltLeft) || keys.has(KEY_CODES.AltRight) ||
+        (remoteMac ? !meta || ctrl : !ctrl || meta)) return false;
+    const shift = keys.has(KEY_CODES.ShiftLeft) || keys.has(KEY_CODES.ShiftRight);
+    if (!clipboard.canReadLocal() && event && appleClipboard === remoteMac) {
+      // A user-initiated paste event can carry the selection even when this
+      // browser does not grant permission to read it in the background.
+      localPasteShift = shift;
+      release();
+      return true;
+    }
+    event?.preventDefault();
+    if (!repeat) void clipboard.read(false, shift);
+    return true;
+  }
   const nativeInput = createNativeInput((code, pressed) => {
     if (!remoteInput || !canCaptureKeyboard(nativeInput.ownsWaylandFocus())) return;
+    if (pressed && pasteAfterFocus(code, keys.has(code))) return;
     if (pressed) pressKey(code, keys.has(code));
     else liftKey(code);
   }, (reason) => {
@@ -2404,7 +2423,9 @@ export function createClient(options: ClientOptions = {}) {
       if (mobilePlatform && (event.isComposing || event.keyCode === 229)) return false;
       const code = Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined;
       if (code === undefined) return false;
-      event.preventDefault();syncModifiers(event);
+      syncModifiers(event);
+      if (pasteAfterFocus(code, event.repeat, event)) return event.defaultPrevented;
+      event.preventDefault();
       pressKey(code, event.repeat);
       return true;
     }

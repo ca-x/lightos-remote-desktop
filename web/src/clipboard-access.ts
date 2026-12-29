@@ -16,7 +16,8 @@ export function clipboardAccess(changed: (resetBaseline: boolean) => void, signa
   const readable = () => !!(navigator.clipboard?.read || navigator.clipboard?.readText);
   const canRead = () => readable() && !requesting && !readIssue &&
     (read ? read.state === "granted" : gestureGranted);
-  const canPoll = () => canRead() && read?.state === "granted";
+  const granted = () => readable() && !requesting && read?.state === "granted";
+  const canPoll = () => granted() && !readIssue;
   function status(enabled: boolean, images: boolean): ClipboardAccessStatus | undefined {
     if (globalThis.isSecureContext === false) return "clipboardInsecure";
     if (!readable()) return "clipboardUnavailable";
@@ -60,14 +61,16 @@ export function clipboardAccess(changed: (resetBaseline: boolean) => void, signa
         read?.state === "denied" ? "clipboardBlocked" : "clipboardGesture";
       gestureGranted = false;
     }
-    changed(direction === "read");
+    // A focused-document check can fail while the permission itself is still
+    // granted. Keep the old comparison key until a real permission transition.
+    changed(direction === "read" && !granted());
   }
   function succeeded(direction: "read" | "write") {
     if (direction === "write" && writeIssue) { writeIssue = undefined; changed(false); }
     if (direction === "read" && (readIssue || (!read && !gestureGranted))) {
       readIssue = undefined;
       gestureGranted = true;
-      changed(true);
+      changed(!granted());
     }
   }
   async function request(baseline: () => Promise<void>) {
@@ -95,5 +98,5 @@ export function clipboardAccess(changed: (resetBaseline: boolean) => void, signa
       if (!signal?.aborted) changed(false);
     }
   }
-  return {observe, status, canRead, canPoll, request, failed, succeeded};
+  return {observe, status, canRead, canPoll, granted, request, failed, succeeded};
 }
