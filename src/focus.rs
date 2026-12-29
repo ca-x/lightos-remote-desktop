@@ -1,7 +1,7 @@
 //! Only report focus metadata on an authorized, unlocked desktop. No accessible
 //! names, field values, document contents, or window titles leave the host.
 use crate::backend::DesktopBackend;
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use tokio::sync::watch;
 
 #[derive(Default)]
@@ -22,8 +22,19 @@ pub(crate) fn allowed(backend: &dyn DesktopBackend) -> bool {
 pub(crate) type Response = (u64, u64, Focus);
 
 pub(crate) fn service(
-    backend: Arc<dyn DesktopBackend>,
+    state: &crate::server::AppState,
 ) -> (watch::Sender<u64>, watch::Receiver<Response>) {
+    let backend = state.backend.clone();
+    // Use the selected session for both physical and private desktops.
+    // The transport's ambient D-Bus might belong to another login.
+    #[cfg(target_os = "linux")]
+    let address = state
+        .session
+        .lock()
+        .ok()
+        .and_then(|s| s.accessibility_bus());
+    #[cfg(not(target_os = "linux"))]
+    let address: Option<String> = None;
     let (requests, mut incoming) = watch::channel(0);
     let (results, outgoing) = watch::channel((0, 0, Focus::default()));
     tokio::spawn(async move {
@@ -36,7 +47,7 @@ pub(crate) fn service(
             }
             let focus = tokio::select! {
                 _ = results.closed() => return,
-                result = tokio::time::timeout(Duration::from_millis(900), probe(&*backend)) =>
+                result = tokio::time::timeout(Duration::from_millis(900), probe(address.as_deref())) =>
                     result.ok().flatten().unwrap_or_default()
             };
             if results.send((id, epoch, focus)).is_err() {
@@ -48,7 +59,7 @@ pub(crate) fn service(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-async fn probe(_: &dyn DesktopBackend) -> Option<Focus> {
+async fn probe(_: Option<&str>) -> Option<Focus> {
     // A stalled accessibility provider must not occupy another worker per probe.
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let permit = LIMIT.try_acquire().ok()?;
@@ -66,14 +77,10 @@ async fn probe(_: &dyn DesktopBackend) -> Option<Focus> {
 }
 
 #[cfg(target_os = "linux")]
-async fn probe(backend: &dyn DesktopBackend) -> Option<Focus> {
+async fn probe(bus_address: Option<&str>) -> Option<Focus> {
     use zbus::{Proxy, connection::Builder, zvariant::OwnedObjectPath};
     type Node = (String, OwnedObjectPath);
-    let bus = Builder::address(backend.accessibility_bus()?)
-        .ok()?
-        .build()
-        .await
-        .ok()?;
+    let bus = Builder::address(bus_address?).ok()?.build().await.ok()?;
     let registry = Proxy::new(&bus, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
         .await
         .ok()?;
@@ -118,7 +125,10 @@ async fn probe(backend: &dyn DesktopBackend) -> Option<Focus> {
             continue;
         }
         if bits & (1 << 12) != 0 && bits & (1 << 7) != 0 {
-            let role: String = node.call("GetRoleName", &()).await.ok()?;
+            // Qt and GTK can expose the same password role as "text" or
+            // "text box". The AT-SPI role ID is toolkit-independent.
+            const ATSPI_ROLE_PASSWORD_TEXT: u32 = 40;
+            let role: u32 = node.call("GetRole", &()).await.ok()?;
             let component = Proxy::new(
                 &at,
                 name.as_str(),
@@ -132,7 +142,11 @@ async fn probe(backend: &dyn DesktopBackend) -> Option<Focus> {
                 .await
                 .unwrap_or_default();
             return Some(Focus {
-                kind: if role == "password text" { 2 } else { 1 },
+                kind: if role == ATSPI_ROLE_PASSWORD_TEXT {
+                    2
+                } else {
+                    1
+                },
                 rect: [x, y, w, h],
             });
         }

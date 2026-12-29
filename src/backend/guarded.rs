@@ -436,7 +436,6 @@ fn supports_lock_screen(backend: BackendKind) -> bool {
 
 pub struct GuardedBackend {
     pen: Arc<AtomicBool>,
-    bus: Option<String>,
     inner: Arc<dyn DesktopBackend>,
     frames: watch::Receiver<Option<Arc<Frame>>>,
     input: mpsc::Sender<InputCommand>,
@@ -496,11 +495,6 @@ fn attach_with_source(
     source: LockSource,
     allow_lock_screen: bool,
 ) -> Result<Arc<dyn DesktopBackend>> {
-    let bus = match &source {
-        LockSource::Discover(target) => target.bus_address.clone(),
-        #[cfg(test)]
-        LockSource::Known(_) => None,
-    };
     let (frames_tx, frames) = watch::channel(None);
     let (input, mut commands) = mpsc::channel::<InputCommand>(128);
     let (access_tx, access) = watch::channel(Access::Blocked);
@@ -644,7 +638,6 @@ fn attach_with_source(
     match ready_rx.recv_timeout(Duration::from_secs(4)) {
         Ok(Ok(())) => Ok(Arc::new(GuardedBackend {
             pen,
-            bus,
             inner,
             frames,
             input,
@@ -714,9 +707,6 @@ impl DesktopBackend for GuardedBackend {
             );
             Ok(())
         })
-    }
-    fn accessibility_bus(&self) -> Option<&str> {
-        self.bus.as_deref()
     }
     fn clipboard_text_input(&self) -> bool {
         self.inner.clipboard_text_input()

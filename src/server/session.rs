@@ -261,7 +261,7 @@ pub(super) async fn stream_connection(
         codec_capabilities,
     );
     let stream = Stream {
-        focus: crate::focus::service(state.backend.clone()),
+        focus: crate::focus::service(&state),
         state: &state,
         connection_id,
         connection_started,

@@ -36,6 +36,10 @@ pub mod permissions;
 pub trait SessionLifecycle: Send {
     fn healthy(&mut self) -> bool;
     fn is_owned(&self) -> bool;
+    #[cfg(target_os = "linux")]
+    fn accessibility_bus(&self) -> Option<String> {
+        None
+    }
 }
 
 pub struct HostSession {

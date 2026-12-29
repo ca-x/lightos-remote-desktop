@@ -4,7 +4,7 @@
 
 ## 文本焦点与手写笔
 
-客户端通过 `remote-text-focus` 事件提供 `text`、`password` 或 `none`，可选的矩形使用被控端桌面坐标。探测依赖 Windows UI Automation、macOS 辅助功能或 Linux AT-SPI。未获权限、控件不支持或失焦时仍可手动打开键盘。
+客户端通过 `remote-text-focus` 事件提供 `text`、`password` 或 `none`，可选的矩形使用被控端桌面坐标。探测依赖 Windows UI Automation、macOS 辅助功能或 Linux AT-SPI。Linux 在所选桌面的会话总线上查询 AT-SPI，需有可用的 org.a11y.Bus 和支持辅助功能的应用。密码框按 AT-SPI 标准角色编号识别。未获权限、控件不支持或失焦时仍可手动打开键盘。
 
 在桌面画面上使用支持 Pointer Events 的笔，可发送压感、倾斜、悬停、侧键和橡皮擦。Windows 依赖系统合成指针接口，macOS 依赖辅助功能权限。Linux 仅在当前活动的本机物理登录、原生输入后端和已有 `/dev/uinput` 写权限时使用虚拟数位板。Portal、虚拟桌面和不支持笔输入的设备保留原来的指针交互。
 

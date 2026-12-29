@@ -49,6 +49,9 @@ struct OwnedLifecycle {
     session: Session,
 }
 impl SessionLifecycle for OwnedLifecycle {
+    fn accessibility_bus(&self) -> Option<String> {
+        self.session.target().bus_address
+    }
     fn healthy(&mut self) -> bool {
         self.session.healthy()
     }
@@ -58,6 +61,9 @@ impl SessionLifecycle for OwnedLifecycle {
 }
 
 impl SessionLifecycle for Session {
+    fn accessibility_bus(&self) -> Option<String> {
+        self.target().bus_address
+    }
     fn healthy(&mut self) -> bool {
         Session::healthy(self)
     }
