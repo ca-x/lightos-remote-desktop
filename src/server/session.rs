@@ -127,6 +127,7 @@ async fn announce(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);
     manifest["stream_strategies_v2"] = json!(true);
     manifest["standby"] = state.standby.into();
@@ -243,6 +244,7 @@ pub(super) async fn stream_connection(
         codec_capabilities,
     );
     let stream = Stream {
+        focus: crate::focus::service(state.backend.clone()),
         state: &state,
         connection_id,
         connection_started,
@@ -279,6 +281,7 @@ pub(super) async fn stream_connection(
 }
 
 struct Stream<'a> {
+    focus: (watch::Sender<u64>, watch::Receiver<crate::focus::Response>),
     state: &'a AppState,
     connection_id: u64,
     connection_started: Instant,
@@ -311,6 +314,10 @@ impl Stream<'_> {
             match kind {
                 Some("rtc_offer" | "rtc_stop" | "rtc_audio" | "rtc_refresh" | "rtc_presented") => {
                     self.video.signal(writer, id, &value).await?;
+                    return Ok(None);
+                }
+                Some("focus_probe") => {
+                    self.focus.0.send_replace(id);
                     return Ok(None);
                 }
                 Some("ping") => return Ok(Some(self.video.metrics(id, &value))),
@@ -355,6 +362,13 @@ impl Stream<'_> {
         loop {
             let gate = self.video.schedule(writer).await?;
             let outgoing = tokio::select! {
+                Ok(())=self.focus.1.changed()=>{
+                    let (id,epoch,focus)=&*self.focus.1.borrow_and_update();
+                    if *epoch!=self.state.backend.privacy_epoch() || !crate::focus::allowed(&*self.state.backend) { continue; }
+                    let kind=match focus.kind {2=>"password",1=>"text",_=>"none"};
+                    let rect=(focus.rect[2]>0 && focus.rect[3]>0).then_some(focus.rect);
+                    Some(text(json!({"type":"text_focus","id":id,"kind":kind,"rect":rect})))
+                }
                 choices=&mut self.menu, if self.menu_pending=>{
                     self.menu_pending=false;
                     let Ok(items)=choices else{continue};

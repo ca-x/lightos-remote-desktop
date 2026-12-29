@@ -74,6 +74,10 @@ pub struct ClipboardRevision {
 pub trait DesktopBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
     #[cfg(target_os = "linux")]
+    fn accessibility_bus(&self) -> Option<&str> {
+        None
+    }
+    #[cfg(target_os = "linux")]
     fn file_manager(&self) -> tokio::process::Command {
         crate::uploads::file_manager()
     }

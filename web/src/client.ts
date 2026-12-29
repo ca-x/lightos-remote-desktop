@@ -60,6 +60,32 @@ export function createClient(options: ClientOptions = {}) {
   const appleClipboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
   let ready = false;
   let desktopPaused = false;
+  let focusProbe = false, focusSequence = 0;
+  let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  let focusRefresh: ReturnType<typeof setTimeout> | undefined;
+  function setRemoteFocus(kind: "text" | "password" | "none", rect: unknown = null) {
+    clearTimeout(focusTimer);
+    clearTimeout(focusRefresh);
+    ++focusSequence;
+    if (kind === "none" && !keyboardInput.dataset?.remoteFocus) return;
+    if (kind === "none") delete keyboardInput.dataset.remoteFocus;
+    else keyboardInput.dataset.remoteFocus = kind;
+    const bounds = Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite) ? rect : null;
+    canvas.dispatchEvent(new CustomEvent("remote-text-focus", {bubbles:true, detail:{kind, rect:bounds}}));
+    if (kind !== "none") focusRefresh = setTimeout(probeRemoteFocus, 2000);
+  }
+  function probeRemoteFocus() {
+    clearTimeout(focusRefresh);
+    clearTimeout(focusTimer);
+    if (document.hidden || !focusProbe) {setRemoteFocus("none");return;}
+    const id = ++focusSequence;
+    focusTimer = setTimeout(() => {
+      if (id === focusSequence && ready && !desktopPaused && lockScreenEpoch === null) {
+        send({type:"focus_probe", id});
+        focusTimer = setTimeout(() => setRemoteFocus("none"), 2000);
+      }
+    }, 60);
+  }
   let protectedDesktop = false;
   let windowsInputRestricted = false;
   let windowsConsent = false;
@@ -1265,6 +1291,8 @@ export function createClient(options: ClientOptions = {}) {
     if ((desktopPaused || (waitingForFrame && canvas.inert) || adjustingDisplay()) &&
         ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text", "clipboard_get", "clipboard_set", "clipboard_paste_text", "clipboard_image_start", "clipboard_image_chunk", "clipboard_image_paste", "resize"].includes(String(command.type))) return false;
     if (lockScreenEpoch !== null && String(command.type).startsWith("clipboard_")) return false;
+    if (focusProbe && command.pressed === false && (command.type === "button" ||
+        (command.type === "key" && [15, 28, 1].includes(Number(command.code))))) probeRemoteFocus();
     if (strictDesktopEpoch && ["move", "button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) {
       if (desktopEpoch === null || canvas.hidden) return false;
       if (command.type === "lock_screen_text") command = {type:"text", text:command.text};
@@ -1306,6 +1334,8 @@ export function createClient(options: ClientOptions = {}) {
 
   let unlockDialog:HTMLDialogElement|null=null;
   function resetSession() {
+    focusProbe = false;
+    setRemoteFocus("none");
     unlockDialog?.remove();unlockDialog=null;
     securityOptionsSupported = false;
     virtualDisplaySocketSetup = false;
@@ -1563,7 +1593,11 @@ export function createClient(options: ClientOptions = {}) {
       // Portal consent and first-frame capture have a bounded server deadline.
       // A broken initialization must not automatically reopen consent.
       connection.armReadinessTimeout(connection.socket, 60000);
+    } else if (value.type === "text_focus") {
+      if (focusProbe && ready && value.id === focusSequence && lockScreenEpoch === null && !desktopPaused)
+        setRemoteFocus(value.kind === "password" || value.kind === "text" ? value.kind : "none", value.rect);
     } else if (value.type === "ready") {
+      focusProbe = value.focus_probe === true;
       // A proxy or an older host may have discarded a source request. Do not
       // display or control the physical screen under a virtual desktop label.
       if ((desktopMode === "virtual" && (pendingSelection?.source ?? preferredSource) === "virtual" && value.desktop !== "virtual") ||
@@ -1694,6 +1728,7 @@ export function createClient(options: ClientOptions = {}) {
         cursor.setAlwaysVisible(macCursor === "always");
         cursor.connect(value.cursor_session, remoteMac && lockScreenEpoch === null);
       }
+      if (focusProbe && lockScreenEpoch === null) probeRemoteFocus();
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync);
       else preview.invalidate(true);
       updateControls();
@@ -1767,6 +1802,7 @@ export function createClient(options: ClientOptions = {}) {
       lockScreenEpoch = nextLockScreen;
       const nextDesktop = value.available ? lockEpoch(value.desktop_epoch) : null;
       const desktopChanged = strictDesktopEpoch && desktopEpoch !== nextDesktop;
+      if (desktopChanged || lockChanged || desktopPaused) setRemoteFocus("none");
       if (desktopChanged) desktopEpoch = nextDesktop;
       if (desktopChanged || (lockChanged && (wasConsent || windowsConsent))) {
         discardPicture();
