@@ -123,11 +123,12 @@ function harness(pathname = "/", storage = new Map(), clientOptions = {}, pixelR
     sent = [];
     constructor(url) { this.url = String(url); sockets.push(this); }
     send(data) { assert.equal(this.readyState, 1); this.sent.push(JSON.parse(data)); }
-    close(code) {
-      assert.ok(code === undefined || code === 1000 || (code >= 3000 && code <= 4999), "Browser-legal close code");
+    close(code = 1000, reason = "") {
+      assert.ok(code === 1000 || (code >= 3000 && code <= 4999), "Browser-legal close code");
+      this.closeFrame ??= { code, reason };
       this.readyState = 2;
     }
-    finishClose() { this.readyState = 3; this.onclose?.({ code: 1000 }); }
+    finishClose() { this.readyState = 3; this.onclose?.(this.closeFrame ?? { code: 1000, reason: "" }); }
     open() { this.readyState = 1; this.onopen?.(); }
     json(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
     binary(data) { this.onmessage?.({ data }); }
@@ -2104,7 +2105,7 @@ test("late audio permission cannot enable audio on a replacement socket", async 
   assert.deepEqual(next.sent, []);
 });
 
-test("backpressure closes instead of queueing input; destroy removes listeners and timers", () => {
+test("echoed backpressure close retries without taking over or replaying input", () => {
   const app = harness();
   const socket = app.ready();
   socket.bufferedAmount = 300000;
@@ -2112,7 +2113,11 @@ test("backpressure closes instead of queueing input; destroy removes listeners a
   assert.equal(socket.readyState, 2);
   assert.deepEqual(socket.sent, []);
   socket.finishClose();
-  assert.equal(app.timers.size, 1);
+  app.tick();
+  assert.equal(app.sockets.length, 2);
+  const next = app.ready();
+  assert.equal(new URL(next.url).searchParams.has("takeover"), false);
+  assert.deepEqual(next.sent, []);
   app.run("client.destroy()");
   assert.equal(app.timers.size, 0);
   for (const target of [app.window, app.document, ...Object.values(app.nodes)]) {

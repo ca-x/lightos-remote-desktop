@@ -84,7 +84,8 @@ export function createDesktopConnection(hooks: ConnectionHooks) {
     }, 3000);
   }
 
-  function close(current: WebSocket, code = 1000, reason = "") {
+  // The peer can echo our close frame. Reserve 4001 for host-initiated takeover.
+  function close(current: WebSocket, code: 1000 | 4000 | 4002 | 4003 = 1000, reason = "") {
     waitForClose(current);
     current.close(code, reason);
   }
@@ -190,7 +191,11 @@ export function createDesktopConnection(hooks: ConnectionHooks) {
     };
     current.onclose = (event) => {
       if (current !== socket) return;
-      if (event.code === 4001 && connection.wanted) hooks.json('{"type":"controller_replaced"}');
+      // A host may close before its controller_replaced message arrives.
+      if (connection.wanted && event.code === 4001 &&
+          (event.reason === "Controller replaced" || (!event.reason && closing === null))) {
+        hooks.json('{"type":"controller_replaced"}');
+      }
       detach(current);
       if (connection.connectedAt !== null && performance.now() - connection.connectedAt >= 10_000) recovery.stable();
       connection.connectedAt = null;

@@ -898,7 +898,7 @@ export function createClient(options: ClientOptions = {}) {
     cursorFreeFrame, resizeCanvas, recordFrame, acknowledgeFrame, acknowledges: () => frameAcknowledgements,
     message,
     invalidUpdate() {
-      if (connection.socket) connection.close(connection.socket, 4001, "Invalid desktop update");
+      if (connection.socket) connection.close(connection.socket, 4003, "Invalid desktop update");
       resetSession();
     },
     canDefer(id) {
@@ -1363,7 +1363,7 @@ export function createClient(options: ClientOptions = {}) {
     if (openingVideo && ["button", "key", "chord", "scroll", "text", "lock_screen_text"].includes(String(command.type))) openingVideo.input = true;
     if (connection.socket.bufferedAmount > 262144) {
       message("Connection is too slow; reconnecting to release input safely.");
-      connection.close(connection.socket, 4001, "Input backpressure");
+      connection.close(connection.socket, 4002, "Input backpressure");
       resetSession();
       return false;
     }
