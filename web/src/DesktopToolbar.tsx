@@ -92,9 +92,8 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
     wasEditing.current = editing;
   }, [editing, open, tab]);
   const currentSource = controls.choices.find(choice => choice.mode === controls.desktopMode);
-  const sharedPrimary = controls.choices.find(choice => choice.mode === "virtual" && choice.shared_session);
-  const sourceHint = sharedPrimary && !sharedPrimary.available && !sharedPrimary.setup
-    ? translateClient(sharedPrimary.reason ?? "") : "";
+  const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
+  const sourceHint = translateClient(unavailable?.reason ?? "");
   const connectionState = controls.protectedDesktop ? t("protectedDesktopPaused") : controls.ready ? translateClient("Connected")
     : controls.authorizationPending ? t("authorizationWaiting") : controls.recovery ? t("connectionLost")
     : t(controls.wanted ? "connectingDesktop" : "desktopNotConnected");

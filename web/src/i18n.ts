@@ -304,6 +304,9 @@ const clientPairs: [string, string][] = [
   ["Enter your password on the system lock screen to unlock.", "在系统锁屏界面输入密码以解锁。"],
   ["Monitor disconnected. Select an available display.", "显示器已断开，请选择可用的显示器。"],
   ["Monitor standby could not be verified.", "未能确认本机显示器已停用，请检查虚拟显示器或切回物理桌面。"],
+  ["No installed X11 desktop found. Install an X11 session such as Xfce on the remote computer.", "被控电脑没有可用的 X11 桌面。请先安装支持 X11 的桌面环境，例如 Xfce。"],
+  ["Installed virtual desktop requires systemd-run to isolate its user manager", "被控电脑缺少 systemd-run，无法创建独立虚拟桌面。"],
+  ["Virtual desktop dependency check timed out.", "虚拟桌面组件检查超时，请稍后重试。"],
   ["Virtual desktop was not activated.", "未能切换到虚拟桌面，请重试或切回物理桌面。"],
   ["Choose a physical monitor", "选择一块物理显示器"],
 ];
@@ -316,6 +319,7 @@ export function translateClient(text: string): string {
     if (text.startsWith(prefix)) return (chinese ? chinesePrefix : prefix) + translateClient(text.slice(prefix.length));
   }
   if (chinese) return text
+    .replace(/^Missing virtual desktop components: /, "请在被控电脑上补齐虚拟桌面组件：")
     .replace(/^Automatic reconnect stopped after two retries\. /, "自动重连已尝试两次并停止。")
     .replace(/^Reconnecting in (.+)s$/, "$1 秒后重连")
     .replace(/^Could not connect: /, "无法连接：")

@@ -88,6 +88,7 @@ type DockSettingsProps = {
 
 export function DockSettings({meterVisible,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,strategy,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
   const { t } = useTranslation();
+  const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
   return <>
     <section className="settings-section dock-choices">{strategy}{mode}{inputPickers}
       <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutSettings")}<ChevronRight size={16}/></button>
@@ -98,6 +99,7 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
         <select value={controls.desktopMode} disabled={controls.switchingDesktop} onChange={e=>choose("desktop-source",e.target.value)}>
           {controls.choices.map(c=><option key={c.mode} value={c.mode} disabled={!c.available && !c.setup}>{translateClient(c.label)}</option>)}
         </select></label>}
+      {unavailable?.reason && <p role="status">{translateClient(unavailable.reason)}</p>}
       {controls.desktopMode==="physical" && controls.outputs.length>0 && <label className="touch-option">{t("monitor")}
         <select value={view.output} disabled={controls.switchingDesktop} onChange={e=>choose("monitor-source",e.target.value)}>
           {controls.outputs.map(o=><option key={o.name} value={o.name}>{o.name} · {o.width} × {o.height}</option>)}
