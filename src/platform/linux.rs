@@ -244,11 +244,13 @@ impl HostPlatform for LinuxHost {
                 || !error
                     .downcast_ref::<backend::CapabilityError>()
                     .is_some_and(|e| e.code == "session_locked")
-                || !report
-                    .candidates
-                    .iter()
-                    .any(|c| c.backend == selected && c.authorized == Some(true))
-                || !backend::guarded::unlock::available(&target)
+                || !backend::guarded::unlock::available(
+                    &target,
+                    report
+                        .candidates
+                        .iter()
+                        .any(|c| c.backend == selected && c.authorized == Some(true)),
+                )?
             {
                 return Err(error);
             }

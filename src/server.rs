@@ -995,7 +995,9 @@ async fn upgrade(
                     outcome=timeout(Duration::from_secs(120),crate::backend::guarded::unlock::before_capture(state.config.clone(),&mut socket))=>outcome,
                 };
                 if !matches!(unlocked,Ok(Ok(()))){
-                    let _=socket.send(Message::Text(json!({"type":"error","message":"GNOME unlock failed. Unlock locally or retry later.","retryable":false}).to_string().into())).await;
+                    let error=unlocked.ok().and_then(Result::err);
+                    let (code,message)=crate::backend::guarded::unlock::failure(error.as_ref());
+                    let _=socket.send(Message::Text(json!({"type":"error","code":code,"message":message,"retryable":false}).to_string().into())).await;
                     return;
                 }
             }

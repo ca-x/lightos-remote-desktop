@@ -176,14 +176,22 @@ fn physical_report(config: &Config, request: bool) -> Result<PermissionReport> {
                 let code = error
                     .downcast_ref::<crate::backend::CapabilityError>()
                     .map_or("session_unavailable", |error| error.code);
-                if code == "session_locked"
-                    && selected == crate::backend::BackendKind::Portal
-                    && selection
+                if code == "session_locked" && selected == crate::backend::BackendKind::Portal {
+                    let authorized = selection
                         .candidates
                         .iter()
-                        .any(|c| c.backend == selected && c.authorized == Some(true))
-                    && crate::backend::guarded::unlock::available(&target)
-                {
+                        .any(|c| c.backend == selected && c.authorized == Some(true));
+                    match crate::backend::guarded::unlock::available(&target, authorized) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return Ok(PermissionReport::unavailable(format!("{error:#}"), code));
+                        }
+                        Err(failure) => {
+                            let (reason, message) =
+                                crate::backend::guarded::unlock::failure(Some(&failure));
+                            return Ok(PermissionReport::unavailable(message.into(), reason));
+                        }
+                    }
                     let mut report = PermissionReport::new(
                         Permissions {
                             screen: PermissionState::Granted,
