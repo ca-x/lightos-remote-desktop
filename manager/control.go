@@ -150,7 +150,7 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "connect" {
-		if binding := h.consent[id]; binding.allows(record) && len(binding.streams) != 0 {
+		if h.consent[id].ready(record) {
 			h.mu.Unlock()
 			if record.isCurrentDevice(currentDeviceID(r)) {
 				writeFailure(w, http.StatusConflict, "consent_unavailable")

@@ -138,7 +138,7 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 			CanLaunch:      online && record.canLaunch() && !record.isCurrentDevice(currentDevice),
 			CanUninstall:   record.manifestDevice != "", Removing: record.removal,
 			AccessEnabled: record.accessEnabled(), Managed: r.ControlService != "", Online: online, Enabled: r.Desktop.Enabled, Ready: online && record.desktopReady(), Status: state, Permissions: permissions}
-		if binding := h.consent[id]; binding.allows(record) && len(binding.streams) != 0 {
+		if h.consent[id].ready(record) {
 			target.WindowsConsent = true
 			target.Ready = true
 			target.CanLaunch = !target.CurrentDevice
@@ -389,7 +389,7 @@ func (h *hostRegistry) proxy(w http.ResponseWriter, r *http.Request, catalog *ru
 		return
 	}
 	viewerInput := path == "viewer-input"
-	if viewerInput && (currentDeviceID(r) == "" || currentDeviceID(r) != record.registration.DeviceID) {
+	if viewerInput && !record.isCurrentDevice(currentDeviceID(r)) {
 		writeFailure(w, http.StatusForbidden, "viewer_identity_required")
 		return
 	}

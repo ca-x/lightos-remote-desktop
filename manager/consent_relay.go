@@ -58,6 +58,12 @@ func (c *consentBinding) allows(r hostRecord) bool {
 		r.stop == nil && r.sessions == nil && !r.starting && !r.removal && !r.switchingRuntime() && !r.packageCommand
 }
 
+// The Windows relay serves the desktop while the regular controller is
+// stopped. Count connected streams too, since the viewer can already be using one.
+func (c *consentBinding) ready(r hostRecord) bool {
+	return c.allows(r) && len(c.streams) != 0
+}
+
 func (c *consentBinding) closeStreams() {
 	if c == nil {
 		return
@@ -304,7 +310,7 @@ func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id
 		writeFailure(w, http.StatusServiceUnavailable, "desktop_restarting")
 		return true
 	}
-	if !binding.allows(live) || len(binding.streams) == 0 || live.registration.ControlService != current.registration.ControlService {
+	if !binding.ready(live) || live.registration.ControlService != current.registration.ControlService {
 		h.mu.Unlock()
 		// The consent feature is optional. A missing private transport must
 		// not block the ordinary desktop or its protected-desktop wait state.

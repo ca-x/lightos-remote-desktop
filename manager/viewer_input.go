@@ -24,12 +24,13 @@ func (s *server) viewerInput(w http.ResponseWriter, r *http.Request, targetID st
 	var viewer hostRecord
 	viewerID := ""
 	for id, record := range s.hosts.hosts {
-		if record.source == nil && record.owner == uid && record.registration.DeviceID == device && record.until.After(time.Now()) && (record.desktopReady() || record.canLaunch()) {
+		if record.source == nil && record.owner == uid && record.isCurrentDevice(device) && record.until.After(time.Now()) && (record.desktopReady() || record.canLaunch()) {
 			viewer, viewerID = record, id
 			break
 		}
 	}
-	if !allowed || target.owner != uid || target.source == nil && !target.until.After(time.Now()) || !target.desktopReady() || viewerID == "" || viewerID == targetID {
+	targetReady := target.desktopReady() || s.hosts.consent[targetID].ready(target)
+	if !allowed || target.owner != uid || target.source == nil && !target.until.After(time.Now()) || !targetReady || viewerID == "" || viewerID == targetID {
 		s.hosts.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "reason": "Viewing-device keyboard capture is unavailable; use browser fullscreen keyboard capture"})
 		return
