@@ -1357,6 +1357,7 @@ export function createClient(options: ClientOptions = {}) {
       switchAppShortcut: remoteMac && mobile?.isTouch()
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
+      legacyWindowsAudio: ready && !clipboardLocked && remoteWindows && strictDesktopEpoch && !audio.available && !audio.hasSession,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop: connection.switching || changingMonitor, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;

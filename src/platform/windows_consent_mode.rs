@@ -51,7 +51,11 @@ impl Profile {
             config.password.len() >= 32,
             "set a separate strong password for the service-backed host"
         );
-        config.audio = false;
+        // Only the paired relay can access the signed-in user's audio.
+        // Preserve an explicit opt-out and keep private test listeners silent.
+        if matches!(self, Self::Direct(_)) {
+            config.audio = false;
+        }
         Ok(config)
     }
 
@@ -353,10 +357,13 @@ pub fn enabled() -> bool {
     CONSENT_CONSOLE.get().is_some()
 }
 
+pub(in crate::platform) fn matches_console(id: u32, logon: i64) -> bool {
+    CONSENT_CONSOLE.get() == Some(&(id, logon)) && active_console_session_id() == Some(id)
+}
+
 pub(in crate::platform) fn current_console() -> bool {
-    CONSENT_CONSOLE.get().is_some_and(|&(id, logon)| {
-        active_console_session_id() == Some(id)
-            && session_details(id).is_ok_and(|s| s.active && s.logon_time == logon)
+    CONSENT_CONSOLE.get().is_some_and(|&(id, _)| {
+        session_details(id).is_ok_and(|s| s.active && matches_console(id, s.logon_time))
     })
 }
 

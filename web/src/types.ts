@@ -43,6 +43,7 @@ export interface ControlState {
   recovery?: { showAfter: number; retryAt: number; retry: () => void };
   wanted: boolean;
   audioAvailable: boolean;
+  legacyWindowsAudio?: boolean;
   audioEnabled: boolean;
   resizeAvailable: boolean;
   desktopMode: string;

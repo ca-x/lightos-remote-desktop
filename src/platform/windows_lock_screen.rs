@@ -369,12 +369,13 @@ const INSTALL_PROTOCOL: u8 = 7;
 // Service revisions are independent of PC and viewer releases. v18 added
 // console-user clipboard access. v19 changed only the embedded fallback UI.
 // v20 supports signed maintenance. v21 adds console-user file transfers.
+// v22 adds console-user audio on the managed relay.
 #[cfg(feature = "windows-consent")]
 const INSTALL_PROTOCOL: u8 = include!("../../config/windows-service-revision");
-// Offer manual maintenance for services missing file transfer. This is not
-// an admission check: older services keep their authorization and relay.
+// Offer maintenance for services missing desktop capabilities. Older
+// services keep their authorization and relay until the update succeeds.
 #[cfg(feature = "windows-consent")]
-const MAINTENANCE_BELOW: u8 = 21;
+const MAINTENANCE_BELOW: u8 = 22;
 #[cfg(not(feature = "windows-consent"))]
 const MAINTENANCE_BELOW: u8 = INSTALL_PROTOCOL;
 

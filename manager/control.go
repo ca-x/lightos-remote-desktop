@@ -18,7 +18,7 @@ type controlFailure struct {
 func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	switch action {
-	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "connect-files", "start", "stop", "permissions", "permissions-check", "windows-refresh", "windows-driver", "install", "update", "update-confirmed":
+	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "connect-ordinary", "connect-files", "start", "stop", "permissions", "permissions-check", "windows-refresh", "windows-driver", "install", "update", "update-confirmed":
 	default:
 		writeFailure(w, http.StatusMethodNotAllowed, "invalid_action")
 		return
@@ -149,12 +149,14 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"accepted": true, "access_enabled": enable})
 		return
 	}
-	var fileLaunch *desktopSessions
-	if action == "connect" || action == "connect-files" {
-		// A paired service may predate file transfer. Only an explicit
+	// Keep connect-files for open viewers from the previous release.
+	ordinary := action == "connect-ordinary" || action == "connect-files"
+	var ordinaryLaunch *desktopSessions
+	if action == "connect" || ordinary {
+		// A paired service may predate audio or file transfer. Only an explicit
 		// request may switch this session to the user's ordinary desktop.
 		// Never trigger a permission prompt or change the pairing here.
-		if action == "connect-files" {
+		if ordinary {
 			if !binding.allows(record) || !record.ordinaryWindowsDesktop() || h.windowsLockPending(id, record) {
 				h.mu.Unlock()
 				writeFailure(w, http.StatusConflict, "desktop_unavailable")
@@ -189,10 +191,10 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 			writeFailure(w, 500, "desktop_preference_save_failed")
 			return
 		}
-		if action == "connect-files" {
+		if ordinary {
 			// The regular desktop registration retires the relay. Keep its
 			// idle streams intact until the PC has accepted the start.
-			fileLaunch = h.hosts[id].sessions
+			ordinaryLaunch = h.hosts[id].sessions
 		}
 		// A successful permissions probe can clear the crash code while
 		// the same previously ready desktop is still on its restart timer.
@@ -221,15 +223,15 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	reply, failure := forwardHostControl(ctx, record, action)
 	if failure != nil {
-		if fileLaunch != nil {
+		if ordinaryLaunch != nil {
 			// A rejected launch must not hide a working service for the
 			// full unused-launch timeout. A late start is stopped by register.
 			h.mu.Lock()
 			current := h.hosts[id]
-			if current.sessions == fileLaunch && !current.registration.Desktop.Enabled && len(fileLaunch.connections) == 0 {
+			if current.sessions == ordinaryLaunch && !current.registration.Desktop.Enabled && len(ordinaryLaunch.connections) == 0 {
 				current.sessions = nil
-				if h.saveDesktopState(id, current) == nil && fileLaunch.timer != nil {
-					fileLaunch.timer.Stop()
+				if h.saveDesktopState(id, current) == nil && ordinaryLaunch.timer != nil {
+					ordinaryLaunch.timer.Stop()
 				}
 			}
 			h.mu.Unlock()

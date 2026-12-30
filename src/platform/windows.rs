@@ -856,7 +856,7 @@ impl NativePlatform for WindowsPlatform {
 
     fn audio(&self) -> Arc<dyn AudioCaptureFactory> {
         Arc::new(WasapiAudio {
-            available: probe_audio().is_ok(),
+            available: AtomicBool::new(probe_audio().is_ok()),
         })
     }
 }
@@ -926,20 +926,25 @@ mod pointer_tests {
 }
 
 struct WasapiAudio {
-    available: bool,
+    available: AtomicBool,
 }
 
 impl AudioCaptureFactory for WasapiAudio {
     fn available(&self) -> bool {
-        self.available
+        // This host may have been created on the lock screen. SessionAudio
+        // only reaches the source again once the ordinary desktop is visible.
+        if self.available.load(Ordering::Acquire) {
+            return true;
+        }
+        let available = probe_audio().is_ok();
+        self.available.store(available, Ordering::Release);
+        available
     }
 
     fn start(&self, format: AudioFormat) -> Result<Box<dyn AudioCapture>> {
-        ensure!(
-            self.available,
-            "WASAPI loopback is unavailable in this session"
-        );
-        probe_audio().context("initialize Windows system audio loopback")?;
+        let probe = probe_audio();
+        self.available.store(probe.is_ok(), Ordering::Release);
+        probe.context("initialize Windows system audio loopback")?;
         Ok(Box::new(AudioStream::capture(
             "wasapi-loopback",
             format,
@@ -994,22 +999,30 @@ impl Loopback {
     }
 }
 
-fn probe_audio() -> Result<()> {
+fn require_audio_desktop() -> Result<()> {
     ensure!(
         session_active()?,
         "interactive desktop is unavailable for audio"
     );
+    Ok(())
+}
+
+fn probe_audio() -> Result<()> {
+    require_audio_desktop()?;
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("wasapi-probe".into())
         .spawn(move || {
-            let result = (|| -> Result<()> {
+            // The WASAPI COM objects must be opened and released on the
+            // impersonating thread, including during the availability probe.
+            let result = with_desktop_user(|| {
+                require_audio_desktop()?;
                 let _com = ComApartment::enter()?;
                 let loopback = Loopback::open()?;
                 loopback.client.start_stream()?;
                 loopback.client.stop_stream()?;
-                Ok(())
-            })();
+                require_audio_desktop()
+            });
             let _ = sender.send(result);
         })
         .context("start WASAPI probe")?;
@@ -1019,24 +1032,23 @@ fn probe_audio() -> Result<()> {
 }
 
 fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
+    with_desktop_user(|| capture_desktop_audio(stop, writer))
+}
+
+fn capture_desktop_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
+    require_audio_desktop()?;
     let _com = ComApartment::enter()?;
     let loopback = Loopback::open()?;
     loopback.client.start_stream()?;
     let mut buffer = Vec::new();
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Acquire) {
-            ensure!(
-                session_active()?,
-                "interactive desktop locked during audio capture"
-            );
+            require_audio_desktop()?;
             while let Some(frames) = loopback.capture.get_next_packet_size()? {
                 if frames == 0 {
                     break;
                 }
-                ensure!(
-                    session_active()?,
-                    "interactive desktop locked during audio capture"
-                );
+                require_audio_desktop()?;
                 let bytes = usize::try_from(frames)?
                     .checked_mul(8)
                     .context("WASAPI packet overflow")?;
@@ -1048,10 +1060,7 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
                 if info.flags.silent {
                     buffer[..size].fill(0);
                 }
-                ensure!(
-                    session_active()?,
-                    "interactive desktop locked during audio capture"
-                );
+                require_audio_desktop()?;
                 writer.push(&buffer[..size])?;
             }
             match loopback.event.wait_for_event(100) {
@@ -1731,7 +1740,11 @@ fn session_active() -> Result<bool> {
         return Ok(false);
     }
     let details = session_details(id)?;
-    if !details.active || !details.unlocked {
+    if !details.active
+        || !details.unlocked
+        || (consent_host_enabled()
+            && !windows_service::consent_mode::matches_console(id, details.logon_time))
+    {
         return Ok(false);
     }
     input_desktop_is_default()

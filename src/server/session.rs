@@ -45,7 +45,9 @@ async fn announce(
     (width, height): (u32, u32),
 ) -> Option<Ready> {
     let audio_available = state.config.audio && state.audio.available();
-    let audio_source = audio_available.then_some("available");
+    // Legacy control-socket audio may be enabled after an initial lock.
+    // Check the live source and privacy epoch when capture is requested.
+    let audio_source = state.config.audio.then_some("desktop");
     let audio_session = state.config.audio.then(|| {
         let backend = state.backend.clone();
         state.audio_hub.start(

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { managedDesktopID } from "./recovery";
 import type { ControlState } from "./types";
+import type { DesktopToolTab } from "./DesktopToolbar";
 
 interface Device {
   id: string;
@@ -28,7 +29,7 @@ async function device(id: string, signal: AbortSignal): Promise<Device> {
   return host;
 }
 
-async function control(id: string, action: "update-confirmed" | "connect-files" | "connect", signal: AbortSignal) {
+async function control(id: string, action: "update-confirmed" | "connect-ordinary" | "connect", signal: AbortSignal) {
   const deadline = Date.now() + 4000;
   for (;;) {
     const response = await fetch("/api/hosts/" + id + "/" + action, {
@@ -38,24 +39,28 @@ async function control(id: string, action: "update-confirmed" | "connect-files" 
     const reply = await response.json();
     if (response.ok && reply.accepted) return;
     // The relay can still be finishing the previous socket's close handshake.
-    if (action !== "connect-files" || reply.error !== "desktop_control_busy" || Date.now() >= deadline) throw Error();
+    if (action !== "connect-ordinary" || reply.error !== "desktop_control_busy" || Date.now() >= deadline) throw Error();
     await new Promise(resolve => setTimeout(resolve, 250));
   }
 }
 
 // Keep the operation alive across drawer closes. Suspend ordinary recovery
 // during installation so a retry cannot reopen the old relay mid-switch.
-export function useFileSetup(visible: boolean, controls: ControlState,
+export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlState,
   client: RefObject<{ disconnect(): void } | null>, resume: () => void) {
   const { t } = useTranslation();
   const id = managedDesktopID();
-  const missing = controls.ready && !controls.clipboardLocked && !controls.fileSession;
+  const files = tab === "files" && controls.ready && !controls.clipboardLocked && !controls.fileSession;
+  // A missing device on a capable host still has an audio session. Offer
+  // the switch only for managed Windows relays that lack the channel.
+  const audio = tab === "display" && controls.legacyWindowsAudio && !!id;
   const [target, setTarget] = useState<Device>();
   const [attempt, retry] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<DesktopToolTab | null>(null);
+  const failed = failure !== null && failure === tab;
   const [progress, setProgress] = useState("");
   const operation = useRef<AbortController | null>(null);
-  const check = visible && missing && !progress;
+  const check = (files || audio) && !progress;
 
   useEffect(() => {
     if (!check || !id) return;
@@ -63,26 +68,27 @@ export function useFileSetup(visible: boolean, controls: ControlState,
     setTarget(undefined);
     device(id, request.signal).then(host => {
       if (!request.signal.aborted) setTarget(host);
-    }).catch(() => { if (!request.signal.aborted) setFailed(true); });
+    }).catch(() => { if (!request.signal.aborted) setFailure(tab); });
     return () => request.abort();
-  }, [check, id, attempt]);
+  }, [check, id, attempt, tab]);
   useEffect(() => () => operation.current?.abort(), []);
   useEffect(() => {
-    if (controls.fileSession) setFailed(false);
-  }, [controls.fileSession]);
+    if ((failure === "files" && controls.fileSession) || (failure === "display" && controls.audioAvailable)) setFailure(null);
+  }, [controls.fileSession, controls.audioAvailable, failure]);
 
   // An older service says nothing about the PC runtime's file support.
   // Try the installed desktop first, then trust its own ready message.
   const relay = target?.windows_consent;
-  const update = !relay && target?.update_available;
+  const update = files && !relay && target?.update_available;
   async function enable() {
     const current = client.current;
-    if (!current || !target || !id || !missing || operation.current) return;
+    if (!current || !target || !id || (!files && !audio) || operation.current) return;
+    if (audio && (!relay || !target.ordinary_desktop || !window.confirm(t("audioReconnectConfirm")))) return;
     if (update && !window.confirm(t("filesConfirmUpdate", { version: target.available_version }))) return;
     const request = new AbortController();
     operation.current = request;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(180000)]);
-    setFailed(false);
+    setFailure(null);
     current.disconnect();
     try {
       if (update) {
@@ -98,9 +104,9 @@ export function useFileSetup(visible: boolean, controls: ControlState,
         }
       }
       setProgress(t("retrying"));
-      await control(id, relay ? "connect-files" : "connect", signal);
+      await control(id, relay ? "connect-ordinary" : "connect", signal);
     } catch {
-      if (!request.signal.aborted) setFailed(true);
+      if (!request.signal.aborted) setFailure(tab);
     } finally {
       operation.current = null;
       if (!request.signal.aborted && current === client.current) {
@@ -113,7 +119,7 @@ export function useFileSetup(visible: boolean, controls: ControlState,
   let panel = null;
   if (progress) {
     panel = <p className="desktop-drawer-hint" role="status">{progress}</p>;
-  } else if (visible && missing) {
+  } else if (files) {
     const blocked = relay && !target.ordinary_desktop;
     const hint = !id ? "filesStandalone" : !target ? "fileLoading" : blocked ? "filesUnlock"
       : update && !target.can_install ? "filesPCUpdate" : relay ? "filesSwitchHint"
@@ -123,7 +129,7 @@ export function useFileSetup(visible: boolean, controls: ControlState,
       {(!failed || target) && <p role="status">{t(hint)}</p>}
       {!blocked && (relay || update && target?.can_install) &&
         <button type="button" className="recovery-primary" onClick={enable}>{t(update ? "filesUpdate" : "filesSwitch")}</button>}
-      {(failed && !target || blocked) && <button type="button" onClick={() => { setFailed(false); retry(n => n + 1); }}>{t("retryNow")}</button>}
+      {(failed && !target || blocked) && <button type="button" onClick={() => { setFailure(null); retry(n => n + 1); }}>{t("retryNow")}</button>}
       {id && <>
         {target?.windows_maintenance === "refresh" && <p>{t("filesServiceHint")}</p>}
         <a href={"/#settings-" + id} target="_blank" rel="noopener">{t("filesSettings")}</a>
@@ -131,5 +137,8 @@ export function useFileSetup(visible: boolean, controls: ControlState,
       {!id && <button type="button" onClick={() => location.reload()}>{t("reconnectDesktop")}</button>}
     </section>;
   }
-  return { panel, progress };
+  const audioAction = audio && relay && target.ordinary_desktop ? enable : undefined;
+  const audioNotice = progress || (audio && failed ? t("audioReconnectFailed")
+    : audio && relay && !target.ordinary_desktop ? t("audioDesktopUnavailable") : "");
+  return { panel, progress, audioAction, audioNotice };
 }

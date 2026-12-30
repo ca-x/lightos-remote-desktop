@@ -4,6 +4,10 @@ import { languageKey, languages, readPreference, resolveLanguage } from "./prefe
 
 const en = {
   portalPaused:"Desktop sharing paused",
+  audioReconnect:"Reconnect to enable",
+  audioReconnectConfirm:"This Windows service does not support sound. Reconnect to the same desktop to enable playback? During this session, administrator prompts must be handled on the remote PC.",
+  audioReconnectFailed:"Could not reconnect for audio. Check the remote PC and try again.",
+  audioDesktopUnavailable:"To play sound, unlock the remote PC and finish any administrator prompts.",
   portalResumeHint:"Unlock the controlled computer to resume, or reconnect to check whether remote unlock is available.",
   inputAndClipboard:"Input & clipboard", toRemote:"Upload to remote Downloads", fromRemote:"Download to this device",
   browseFiles:"Download files", filesLocked:"Unlock or resume the remote desktop to transfer files.",
@@ -123,6 +127,10 @@ const en = {
 };
 const zh: Record<keyof typeof en, string> = {
   portalPaused:"桌面共享已暂停",
+  audioReconnect:"重连启用",
+  audioReconnectConfirm:"当前 Windows 系统服务不支持声音。重新连接同一桌面后即可开启播放，本次连接中的管理员弹窗需要在被控电脑上处理。是否重新连接？",
+  audioReconnectFailed:"未能为声音重新连接，请检查被控电脑后重试。",
+  audioDesktopUnavailable:"请先解锁被控电脑并处理管理员弹窗，再开启声音。",
   portalResumeHint:"在被控电脑上解锁后可恢复共享。也可以重新连接，检查是否支持远程解锁。",
   inputAndClipboard:"输入与剪贴板", toRemote:"上传到远端下载目录", fromRemote:"下载到本机",
   browseFiles:"下载文件", filesLocked:"解锁或恢复远程桌面后即可传输文件。",

@@ -71,13 +71,15 @@ interface DesktopToolbarProps {
     changeLayout: (mobile: boolean) => void; homeHref: string; homeLabel: string; leaveForHome: MouseEventHandler<HTMLAnchorElement> };
   displaySettings: ReactNode;
   fileSetup?: ReactNode;
+  audioSetup?: () => void;
+  audioNotice?: string;
   clipboardSettings: ReactNode;
   appearanceSettings: ReactNode;
   about: ReactNode;
 }
 
 export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, setRemoteInput, mobileControls,
-    displaySettings, fileSetup, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
+    displaySettings, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -135,7 +137,10 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
                 <Toggle label={t("adaptPicture")} checked={view.mode === "fit"} onClick={() => invoke("mode-fit")} />
                 <Action label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} onClick={() => invoke("fullscreen")}
                   trailing={view.fullscreen ? <Shrink size={16} aria-hidden="true" /> : <Expand size={16} aria-hidden="true" />} />
-                <Toggle label={t("remoteAudio")} checked={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable} onClick={() => invoke("audio")} />
+                {audioSetup
+                  ? <Action label={t("remoteAudio")} trailing={t("audioReconnect")} onClick={audioSetup} opens />
+                  : <Toggle label={t("remoteAudio")} checked={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable} onClick={() => invoke("audio")} />}
+                {audioNotice && <p className="desktop-drawer-note" role="status">{audioNotice}</p>}
                 {controls.choices.length > 0 && <Row label={<label htmlFor="drawer-source-trigger">{t("source")}</label>}>
                   <Select id="drawer-source" active={displayActive} value={currentSource?.mode ?? ""} disabled={controls.switchingDesktop} aria-label={t("source")}
                     onChange={event => choose("desktop-source", event.target.value)}>

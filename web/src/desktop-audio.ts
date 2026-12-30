@@ -304,6 +304,7 @@ export function createDesktopAudio(hooks: AudioHooks) {
   return {
     stopAudio, toggleAudio, resumeAudioOnGesture, configure,
     get available() { return audioAvailable; },
+    get hasSession() { return audioSession !== null; },
     get enabled() { return audioEnabled; },
     get playing() { return audioEnabled && audioContext?.state === "running"; },
     get canStop() { return audioContext && (!audioEnabled || audioContext.state === "running"); },
