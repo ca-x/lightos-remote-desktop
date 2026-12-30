@@ -50,7 +50,7 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
   client: RefObject<{ disconnect(): void } | null>, resume: () => void) {
   const { t } = useTranslation();
   const id = managedDesktopID();
-  const files = tab === "files" && controls.ready && !controls.clipboardLocked && !controls.fileSession;
+  const files = tab === "general" && controls.ready && !controls.clipboardLocked && !controls.fileSession;
   // A missing device on a capable host still has an audio session. Offer
   // the switch only for managed Windows relays that lack the channel.
   const windowsAudio = tab === "display" && controls.legacyWindowsAudio && !!id;
@@ -74,7 +74,7 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
   }, [check, id, attempt, tab]);
   useEffect(() => () => operation.current?.abort(), []);
   useEffect(() => {
-    if ((failure === "files" && controls.fileSession) || (failure === "display" && controls.audioAvailable)) setFailure(null);
+    if ((failure === "general" && controls.fileSession) || (failure === "display" && controls.audioAvailable)) setFailure(null);
   }, [controls.fileSession, controls.audioAvailable, failure]);
 
   // An older service says nothing about the PC runtime's file support.
@@ -120,13 +120,13 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
 
   let panel = null;
   if (progress) {
-    panel = <p className="desktop-drawer-hint" role="status">{progress}</p>;
+    panel = <p className="desktop-drawer-note" role="status">{progress}</p>;
   } else if (files) {
     const blocked = relay && !target.ordinary_desktop;
     const hint = !id ? "filesStandalone" : !target ? "fileLoading" : blocked ? "filesUnlock"
       : update && !target.can_install ? "filesPCUpdate" : relay ? "filesSwitchHint"
       : update ? "filesRuntimeHint" : "filesSettingsHint";
-    panel = <section className="file-setup desktop-drawer-rows">
+    panel = <section className="file-setup">
       {failed && <p role="alert">{t("filesSetupFailed")}</p>}
       {(!failed || target) && <p role="status">{t(hint)}</p>}
       {!blocked && (relay || update && target?.can_install) &&

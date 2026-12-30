@@ -22,7 +22,7 @@ ID: SC-DESKTOP-BROWSE-DOWNLOAD
 Profile: draft
 Gate: required
 Given 用户持有已解锁桌面的控制权
-When 打开「文件 → 下载文件」
+When 打开「通用 → 文件 → 下载文件」
 Then 文件窗口从远端用户主目录开始，显示当前路径、文件夹、文件名和大小
 When 用户进入有权访问的本机磁盘和子目录，返回上级目录后选择一个普通文件并下载
 Then 浏览器收到名称和内容与所选文件一致的文件，无需先在远端复制

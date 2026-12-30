@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { ChevronRight, Download, Expand, FileUp, Folder, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
+import { ChevronRight, Download, Expand, FileUp, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
 import { UploadPicker } from "./UploadPicker";
 import { FileBrowser } from "./FileBrowser";
 import { DesktopDrawerHandle } from "./DesktopDrawerHandle";
@@ -15,7 +15,6 @@ import "./desktop-toolbar.css";
 
 const tabs = [
   { id: "display", label: "displayMenu", icon: Monitor },
-  { id: "files", label: "files", icon: Folder },
   { id: "general", label: "general", icon: SlidersHorizontal },
 ] as const;
 export type DesktopToolTab = (typeof tabs)[number]["id"];
@@ -83,26 +82,27 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
     displaySettings, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const generalActive = open && tab === "general";
   const [browsing, setBrowsing] = useState(false);
   const [picking, setPicking] = useState(false);
   useLayoutEffect(() => {
-    if (!open || tab !== "files" || !controls.upload) setPicking(false);
-  }, [open, tab, controls.upload?.session]);
+    if (!generalActive || !controls.upload) setPicking(false);
+  }, [generalActive, controls.upload?.session]);
   useLayoutEffect(() => {
-    if (!open || tab !== "files" || !controls.fileSession) setBrowsing(false);
-  }, [open, tab, controls.fileSession]);
+    if (!generalActive || !controls.fileSession) setBrowsing(false);
+  }, [generalActive, controls.fileSession]);
   const shortcutHost = useRef<HTMLDivElement>(null);
   const shortcutEditor = mobileControls?.shortcutEditor;
   const editing = !!shortcutEditor;
   const wasEditing = useRef(false);
   useLayoutEffect(() => {
-    if (open && tab === "general" && editing !== wasEditing.current) {
+    if (generalActive && editing !== wasEditing.current) {
       const focus = editing ? shortcutHost.current?.querySelector<HTMLButtonElement>("header button")
         : document.getElementById("drawer-edit-shortcuts");
       focus?.focus();
     }
     wasEditing.current = editing;
-  }, [editing, open, tab]);
+  }, [editing, generalActive]);
   const currentSource = controls.choices.find(choice => choice.mode === controls.desktopMode);
   const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
   const sourceHint = translateClient(unavailable?.reason ?? "");
@@ -170,20 +170,6 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
               </DrawerGroup>}
               {displaySettings}
             </DrawerPage>
-            <DrawerPage label={t("files")}>
-              {fileSetup}
-              {(!fileSetup || controls.upload) && <DrawerGroup title={t("toRemote")}>
-                <Action label={t("uploadFiles")} trailing={<FileUp size={17} />} disabled={!controls.upload} onClick={() => setPicking(true)} />
-              </DrawerGroup>}
-              {!fileSetup && <DrawerGroup title={t("fromRemote")}>
-                <Action label={t("browseFiles")} trailing={<Download size={17} />} disabled={!controls.fileSession} onClick={() => setBrowsing(true)} />
-              </DrawerGroup>}
-              {controls.clipboardLocked && controls.ready && <p className="desktop-drawer-hint" role="status">{t("filesLocked")}</p>}
-              {picking && open && tab === "files" && controls.upload &&
-                <UploadPicker key={controls.upload.session} target={controls.upload} close={() => setPicking(false)} />}
-              {browsing && open && tab === "files" && controls.fileSession &&
-                <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
-            </DrawerPage>
             <DrawerPage label={t("general")}>
               <DrawerGroup title={t("inputAndClipboard")} id="drawer-input">
                 <Toggle label={t("remoteInput")} checked={view.remoteInput ?? true} disabled={!controls.ready} onClick={() => setRemoteInput(!(view.remoteInput ?? true))} />
@@ -191,11 +177,22 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
                 {mobileControls && !editing && <Action id="drawer-edit-shortcuts" label={t("shortcutToolbarSettings")} opens onClick={mobileControls.editShortcuts} />}
               </DrawerGroup>
               {editing && <div ref={shortcutHost} className="desktop-drawer-shortcuts">{shortcutEditor}</div>}
+              <DrawerGroup title={t("files")}>
+                {(!fileSetup || controls.upload) && <Action label={t("uploadFiles")} trailing={<FileUp size={17} />}
+                  disabled={!controls.upload} onClick={() => setPicking(true)} />}
+                {fileSetup || <Action label={t("browseFiles")} trailing={<Download size={17} />}
+                  disabled={!controls.fileSession} onClick={() => setBrowsing(true)} />}
+                {controls.clipboardLocked && controls.ready && <p className="desktop-drawer-note" role="status">{t("filesLocked")}</p>}
+              </DrawerGroup>
+              {picking && generalActive && controls.upload &&
+                <UploadPicker key={controls.upload.session} target={controls.upload} close={() => setPicking(false)} />}
+              {browsing && generalActive && controls.fileSession &&
+                <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
               {appearanceSettings}
               <DrawerGroup title={t("session")}>
                 <details className="desktop-drawer-disclosure" onToggle={event => setDetailsOpen(event.currentTarget.open)}>
                   <summary className="desktop-drawer-row desktop-drawer-action"><span className="desktop-drawer-label">{t("connectionInfo")}</span><ChevronRight className="desktop-drawer-chevron" size={15} aria-hidden="true" /></summary>
-                  {open && tab === "general" && detailsOpen && <div className="desktop-drawer-details">
+                  {generalActive && detailsOpen && <div className="desktop-drawer-details">
                     {controls.ready && <><PerformanceMeter /><p>{status.performance}</p><p>{status["video-details"]}</p></>}
                     {controls.wanted && <p role="status">{status["desktop-status"] || connectionState}</p>}
                     {status.message !== status["desktop-status"] && <p role="status">{status.message}</p>}

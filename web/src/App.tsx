@@ -615,7 +615,7 @@ function Workspace({opening}: AppProps) {
           </div>
         </div>
         <div className="about-links">
-          <a href="https://github.com/ponzS/lightos-remote-desktop" target="_blank" rel="noreferrer">{t("projectRepository")}</a>
+          <a href="https://github.com/ca-x/lightos-remote-desktop" target="_blank" rel="noreferrer">{t("projectRepository")}</a>
           <a href="https://github.com/ponzS/lightos-remote-desktop/releases" target="_blank" rel="noreferrer">{t("releaseNotes")}</a>
           <a href="https://github.com/ponzS/lightos-remote-desktop/issues" target="_blank" rel="noreferrer">{t("reportIssue")}</a>
         </div>

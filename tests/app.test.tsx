@@ -40,7 +40,7 @@ describe("React shell and settings drawer", () => {
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
     const drawer = await screen.findByRole("dialog", { name: "Settings" });
-    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Files", "General"]);
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "General"]);
     expect(within(drawer).getByRole("tab", { name: "Display", selected: true })).toBeDefined();
     expect(within(drawer).getByRole("switch", { name: "Fit picture to screen", checked: false })).toBeDefined();
     expect(within(drawer).getByRole("switch", { name: "Play remote audio" })).toBeDefined();
@@ -111,7 +111,7 @@ describe("React shell and settings drawer", () => {
     expect(screen.getByRole("button", { name: "Open desktop tools" })).toBe(handle);
     fireEvent.click(handle!);
     const drawer = await screen.findByRole("dialog", { name: "Settings" });
-    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Files", "General"]);
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "General"]);
     const picker = within(drawer).getByRole("group", { name: "Controls" });
     const keyboard = within(drawer).getByRole("button", { name: "Open system keyboard" });
     expect(within(picker).getByRole("button", { name: "PC", pressed: true })).toBeDefined();
@@ -195,18 +195,19 @@ describe("React shell and settings drawer", () => {
     expect(within(drawer).queryByRole("switch", { name: "Shortcut toolbar" })).toBeNull();
     expect(within(drawer).getByRole("button", { name: "Fullscreen" })).toBeTruthy();
     expect(within(drawer).getByRole("button", { name: "Video transport" })).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole("tab", { name: "Files" }));
-    expect(within(drawer).queryByRole("button", { name: "Upload folder" })).toBeNull();
-    for (const name of ["Upload files", "Download files"]) {
-      expect(within(drawer).getByRole("button", { name })).toBeDefined();
-    }
     fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
+    const files = within(drawer).getByRole("region", { name: "Files" });
+    expect(within(files).queryByRole("button", { name: "Upload folder" })).toBeNull();
+    for (const name of ["Upload files", "Download files"]) {
+      expect(within(files).getByRole("button", { name })).toBeDefined();
+    }
     expect(within(drawer).getByRole("switch", { name: "Use remote input method" })).toBeDefined();
     expect(within(drawer).getByRole("switch", { name: "Automatically sync clipboard across devices" })).toBeDefined();
     expect(within(drawer).queryByRole("button", { name: "Shortcut toolbar settings" })).toBeNull();
     expect(document.getElementById("text")).toBeNull();
     expect(screen.getAllByRole("dialog")).toEqual([drawer]);
     expect(within(drawer).getByRole("heading", { name: "LightOS Remote Desktop" })).toBeTruthy();
+    expect(within(drawer).getByRole("link", { name: "Source code" }).getAttribute("href")).toBe("https://github.com/ca-x/lightos-remote-desktop");
     expect(within(drawer).getByRole("link", { name: "Release notes" }).getAttribute("href")).toContain("/releases");
     expect(within(drawer).getByText("PolyForm Noncommercial License 1.0.0")).toBeTruthy();
   });
