@@ -11,7 +11,7 @@ static AXUIElementRef window;
 static NSString *title;
 static CFAbsoluteTime pulse;
 static bool held[256];
-static bool commandSpaceDown;
+static bool consumed[128];
 static IOHIDManagerRef capsMonitor;
 static IOHIDDeviceRef capsDevice;
 static CFAbsoluteTime lastPhysicalCaps;
@@ -79,35 +79,47 @@ static void startCapsMonitor(void) {
     IOHIDManagerScheduleWithRunLoop(capsMonitor, CFRunLoopGetMain(), kCFRunLoopCommonModes);
 }
 
-// A remapped keyboard may post Space with the Command flag but no physical
-// Command transition. Handle only that chord, within the active viewer lease.
-// Do not replay other events posted by applications or change system hotkeys.
-static bool commandSpace(CGEventType type, CGEventRef e, unsigned key) {
-    if (key != 49 || (type != kCGEventKeyDown && type != kCGEventKeyUp)) return false;
-    if (commandSpaceDown) {
-        if (type == kCGEventKeyUp) commandSpaceDown = false;
-        return true;
+// Keyboard remappers can deliver a modified key without separate modifier
+// transitions. Complete only the missing transitions, preserving any held
+// left/right modifiers. Never forward unmodified text posted by applications.
+static bool modifiedKey(CGEventType type, CGEventRef e, unsigned key, bool posted) {
+    if (key >= 128 || (type != kCGEventKeyDown && type != kCGEventKeyUp)) return false;
+    if (type == kCGEventKeyUp) {
+        bool swallow = consumed[key];
+        consumed[key] = false;
+        return swallow;
     }
-    const CGEventFlags modifiers = kCGEventFlagMaskCommand | kCGEventFlagMaskControl |
-        kCGEventFlagMaskAlternate | kCGEventFlagMaskShift | kCGEventFlagMaskSecondaryFn;
-    const unsigned space = mac_keys[49], left = mac_keys[55], right = mac_keys[54];
-    if (type != kCGEventKeyDown || held[space] ||
-        (CGEventGetFlags(e) & modifiers) != kCGEventFlagMaskCommand ||
-        CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return false;
-    commandSpaceDown = true;
-    const bool supplyCommand = !held[left] && !held[right];
-    if (supplyCommand) emit(left, true);
-    emit(space, true);
-    emit(space, false);
-    if (supplyCommand) emit(left, false);
+    if (CGEventGetIntegerValueField(e, kCGKeyboardEventAutorepeat)) return consumed[key];
+    consumed[key] = false;
+    CGEventFlags flags = CGEventGetFlags(e);
+    if (!(flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate))) return false;
+    static const struct { CGEventFlags mask; unsigned left, right; } modifiers[] = {
+        {kCGEventFlagMaskCommand, 55, 54}, {kCGEventFlagMaskControl, 59, 62},
+        {kCGEventFlagMaskAlternate, 58, 61}, {kCGEventFlagMaskShift, 56, 60}
+    };
+    unsigned missing[sizeof(modifiers) / sizeof(modifiers[0])], count = 0;
+    for (unsigned i = 0; i < sizeof(modifiers) / sizeof(modifiers[0]); i++) {
+        unsigned left = mac_keys[modifiers[i].left], right = mac_keys[modifiers[i].right];
+        if ((flags & modifiers[i].mask) && !held[left] && !held[right]) missing[count++] = left;
+    }
+    // Physical keys normally follow the raw down/up path below.
+    if (!posted && !count) return false;
+    consumed[key] = true;
+    unsigned code = mac_keys[key];
+    if (!code || held[code]) return true;
+    for (unsigned i = 0; i < count; i++) emit(missing[i], true);
+    emit(code, true);
+    emit(code, false);
+    while (count) emit(missing[--count], false);
     return true;
 }
 static CGEventRef event(CGEventTapProxy proxy,CGEventType type,CGEventRef e,void *ctx){
     if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput){CFRunLoopStop(CFRunLoopGetMain());return e;}
     if (!focused()) return e;
     unsigned k = (unsigned)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
-    if (commandSpace(type, e, k)) return NULL;
-    if (CGEventGetIntegerValueField(e, kCGEventSourceUnixProcessID) != 0) return e;
+    bool posted = CGEventGetIntegerValueField(e, kCGEventSourceUnixProcessID) != 0;
+    if (modifiedKey(type, e, k, posted)) return NULL;
+    if (posted) return e;
     unsigned code = k < 128 ? mac_keys[k] : 0;
     if (!code) return NULL;
     if (code == 58) {

@@ -346,6 +346,8 @@ export function createClient(options: ClientOptions = {}) {
   let keyboardCaptureWanted = true;
   let keyboardRequest: "native" | "browser" | null = null;
   let keyboardToken = 0;
+  let captureRetry: Timer | null = null;
+  let captureRetries = 0;
   let desktopMode: DisplaySource = "virtual";
   let virtualDisplayRequest: AbortController | undefined;
   let virtualDisplayNotice = "";
@@ -425,6 +427,15 @@ export function createClient(options: ClientOptions = {}) {
   }, (reason) => {
     keyboardCaptured = false;release();updateKeyboardCapture();
     if (reason === "escape") { remoteInput = false; keyboardCaptureWanted = false; updateKeyboardCapture();setToolsOpen(true);toolHandle.focus(); }
+    else if (reason === "interrupted" && remoteInput && canCaptureKeyboard() && captureRetries < 3) {
+      // A previous window's lease may still be closing, or the local runtime
+      // may be restarting. Never retry a permission refusal or an explicit stop.
+      cancelTimer(captureRetry);
+      captureRetry = setTimeout(() => {
+        captureRetry = null;
+        void captureKeyboard(true);
+      }, 250 * (1 << captureRetries++));
+    }
   });
   function focusDesktopInput() {
     if (mobile?.isTouch()) return;
@@ -711,6 +722,9 @@ export function createClient(options: ClientOptions = {}) {
   function isDesktopFullscreen() { return fullscreenFallback || nativeDesktopFullscreen(); }
 
   function unlockKeyboard() {
+    cancelTimer(captureRetry);
+    captureRetry = null;
+    captureRetries = 0;
     keyboardToken += 1;
     if (keyboardRequest === "native") keyboardRequest = null;
     nativeInput.stop();
@@ -727,8 +741,20 @@ export function createClient(options: ClientOptions = {}) {
       !(options.isToolsOpen?.() ?? !element("tool-panel").hidden);
   }
 
-  async function captureKeyboard() {
-    if (keyboardRequest || keyboardCaptured || !canCaptureKeyboard()) return;
+  function refreshDesktopCapture() {
+    // A stationary pointer can already be over the picture when the first
+    // frame becomes visible, or when focus returns after a window change.
+    if (ready && !desktopPaused && !destroyed && appleClipboard && remoteInput && !mobile?.isTouch() &&
+        keyboardCaptureWanted && document.hasFocus() && !document.hidden && !options.isToolsOpen?.() &&
+        canvas.matches?.(":hover") && (document.activeElement === document.body || document.activeElement === canvas)) {
+      pointerInsideDesktop = true;
+      focusDesktopInput();
+    }
+    void captureKeyboard();
+  }
+
+  async function captureKeyboard(retryNative = false) {
+    if (keyboardRequest || (keyboardCaptured && !retryNative) || nativeInput.active() || !canCaptureKeyboard()) return;
     const token = keyboardToken;
     if (remoteInput && !mobile?.isTouch() && typeof fetch === "function") {
       // Focus, pointer entry and fullscreen share one probe. Do not let
@@ -743,6 +769,11 @@ export function createClient(options: ClientOptions = {}) {
           if (token !== keyboardToken) return;
           if (!remoteInput || !canCaptureKeyboard(nativeInput.ownsWaylandFocus())) { release();unlockKeyboard();return; }
           keyboardCaptured = result.ok && nativeInput.active();
+          if (keyboardCaptured) {
+            captureRetries = 0;
+            cancelTimer(captureRetry);
+            captureRetry = null;
+          }
           updateKeyboardCapture();
           setText("keyboard-state", keyboardCaptured ? "Remote keyboard active. Shortcuts and input methods are handled by the remote computer. Ctrl+Alt+Shift+Esc releases capture." : result.reason || "Native keyboard capture unavailable.");
           if (keyboardCaptured || !isDesktopFullscreen()) return;
@@ -1012,6 +1043,7 @@ export function createClient(options: ClientOptions = {}) {
       canvas.inert = false;
       connection.recovery.clear();
       updateControls();
+      refreshDesktopCapture();
     }
     if (previewAllowed && lockScreenEpoch === null) preview.frame();
   }
@@ -1839,15 +1871,9 @@ export function createClient(options: ClientOptions = {}) {
       if (lockScreenEpoch === null) clipboard.connect(clipboardSession,clipboardSync,desktopEpoch);
       else preview.invalidate(true);
       updateControls();
-      // The desktop can become ready underneath a stationary pointer.
-      if (appleClipboard && remoteInput && !mobile?.isTouch() && keyboardCaptureWanted &&
-          document.hasFocus() && !document.hidden && !options.isToolsOpen?.() && canvas.matches?.(":hover") &&
-          (document.activeElement === document.body || document.activeElement === canvas)) {
-        pointerInsideDesktop = true;
-        focusDesktopInput();
-      } else if (document.activeElement === canvas) focusDesktopInput();
+      if (document.activeElement === canvas) focusDesktopInput();
       scheduleAutoResize();
-      void captureKeyboard();
+      refreshDesktopCapture();
     } else if (value.type === "desktop_choices" && ready) {
       // Never let late discovery replace the output geometry or the user's
       // more recent manual refresh.
@@ -2643,7 +2669,7 @@ export function createClient(options: ClientOptions = {}) {
   for (const type of ["copy","cut"] as const) listen(document,type,(event)=>{
     if(event.target!==canvas&&event.target!==keyboardInput&&event.target!==tabletInput&&!event.defaultPrevented)clipboard.localChanged();
   });
-  listen(window, "focus", () => { clipboard.localFocusEntered(); void captureKeyboard(); });
+  listen(window, "focus", () => { clipboard.localFocusEntered(); refreshDesktopCapture(); });
   listen(canvas, "blur", (event) => { if (!event.relatedTarget && nativeInput.ownsWaylandFocus()) return; if (event.relatedTarget !== keyboardInput) { release(); unlockKeyboard(); } });
   listen(window, "blur", () => { if (nativeInput.ownsWaylandFocus()) return; composing = false; clipboard.localFocusLeft(); release(); unlockKeyboard(); });
   listen(document, "pointermove", (event) => {
@@ -2665,6 +2691,7 @@ export function createClient(options: ClientOptions = {}) {
       closeVideo(); waitingForBackend = true;
     } else {
       clipboard.localFocusEntered(); scheduleAutoResize(); scheduleVideoScale();
+      refreshDesktopCapture();
       if (ready && !desktopPaused) requestPreferredVideo();
     }
   });
@@ -2924,7 +2951,16 @@ export function createClient(options: ClientOptions = {}) {
     // Virtual desktops may temporarily follow fullscreen. The default PC
     // mode keeps the host resolution even when the browser is fullscreen.
     if (entering || !fullscreen) fullscreenFit = fullscreen && !nativeViewport;
-    if (!fullscreen) { if (!mobileLandscape) screenRotation.reset(); release(); unlockKeyboard(); }
+    if (!fullscreen) {
+      if (!mobileLandscape) screenRotation.reset();
+      // Native capture is scoped to the focused desktop, independent of
+      // browser fullscreen. Do not tear it down during a display transition.
+      if (!canCaptureKeyboard(nativeInput.ownsWaylandFocus()) || (!nativeInput.active() && keyboardRequest !== "native")) {
+        release();
+        unlockKeyboard();
+      }
+      if (remoteInput && !mobile?.isTouch()) refreshDesktopCapture();
+    }
     updateDisplayMode();
     scheduleAutoResize();
     if (entering) {

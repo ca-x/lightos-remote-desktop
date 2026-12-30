@@ -47,7 +47,13 @@ export function createNativeInput(key: (code: number, pressed: boolean) => void,
         const url = new URL(endpoint);url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
         const current = new WebSocket(url);socket = current;let settled = false;
         const finish = (ok: boolean, reason?: string) => {if (!settled) {settled = true;clearTimeout(timer);cancelStart = undefined;resolve({ok,reason});}};
-        const timer = setTimeout(() => {finish(false,"Viewing-device keyboard capture timed out");stop();},4000);
+        const interrupted = (message: string) => {
+          if (generation !== epoch) return;
+          finish(false, message);
+          stop();
+          released("interrupted");
+        };
+        const timer = setTimeout(() => interrupted("Viewing-device keyboard capture timed out"),4000);
         cancelStart = () => finish(false,"Keyboard capture cancelled");
         current.onopen = () => {
           if(generation!==epoch)return current.close();
@@ -62,8 +68,8 @@ export function createNativeInput(key: (code: number, pressed: boolean) => void,
           else if(event.type==="key"&&active&&Number.isInteger(event.code)&&typeof event.pressed==="boolean")key(event.code!,event.pressed);
           else if(event.type==="error"||event.type==="released"){finish(false,event.message);stop();released(event.reason||"capture_ended");}
         };
-        current.onerror = () => {if(generation===epoch){finish(false,"Viewing-device keyboard capture is unavailable");stop();released("capture_ended");}};
-        current.onclose = () => {if(generation===epoch){finish(false,"Keyboard capture ended");stop();released("capture_ended");}};
+        current.onerror = () => interrupted("Viewing-device keyboard capture is unavailable");
+        current.onclose = () => interrupted("Keyboard capture ended");
       });
     },
     stop,
