@@ -44,6 +44,7 @@ export interface ControlState {
   wanted: boolean;
   audioAvailable: boolean;
   legacyWindowsAudio?: boolean;
+  retryMacAudio?: () => void;
   audioEnabled: boolean;
   resizeAvailable: boolean;
   desktopMode: string;

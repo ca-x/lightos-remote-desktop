@@ -44,7 +44,6 @@ async fn announce(
     transport: VideoTransport,
     (width, height): (u32, u32),
 ) -> Option<Ready> {
-    let audio_available = state.config.audio && state.audio.available();
     // Legacy control-socket audio may be enabled after an initial lock.
     // Check the live source and privacy epoch when capture is requested.
     let audio_source = state.config.audio.then_some("desktop");
@@ -82,6 +81,7 @@ async fn announce(
         Err(_) => (json!([]), true),
     };
     let lock_screen_epoch = state.backend.lock_screen_epoch();
+    let audio_available = state.config.audio && state.audio.available();
     #[cfg(windows)]
     let extras = !crate::platform::windows::consent_host_enabled();
     #[cfg(not(windows))]

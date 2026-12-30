@@ -5,6 +5,8 @@ import { languageKey, languages, readPreference, resolveLanguage } from "./prefe
 const en = {
   portalPaused:"Desktop sharing paused",
   audioReconnect:"Reconnect to enable",
+  audioUpdate:"Update and reconnect", audioRetry:"Reconnect to retry",
+  macAudioConfirm:"The Mac could not start system audio. Reconnect to the same desktop to try again?",
   audioReconnectConfirm:"This Windows service does not support sound. Reconnect to the same desktop to enable playback? During this session, administrator prompts must be handled on the remote PC.",
   audioReconnectFailed:"Could not reconnect for audio. Check the remote PC and try again.",
   audioDesktopUnavailable:"To play sound, unlock the remote PC and finish any administrator prompts.",
@@ -128,6 +130,8 @@ const en = {
 const zh: Record<keyof typeof en, string> = {
   portalPaused:"桌面共享已暂停",
   audioReconnect:"重连启用",
+  audioUpdate:"更新并重连", audioRetry:"重连重试",
+  macAudioConfirm:"Mac 暂时无法采集系统声音。要重新连接当前桌面并重试吗？",
   audioReconnectConfirm:"当前 Windows 系统服务不支持声音。重新连接同一桌面后即可开启播放，本次连接中的管理员弹窗需要在被控电脑上处理。是否重新连接？",
   audioReconnectFailed:"未能为声音重新连接，请检查被控电脑后重试。",
   audioDesktopUnavailable:"请先解锁被控电脑并处理管理员弹窗，再开启声音。",

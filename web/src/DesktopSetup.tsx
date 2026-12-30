@@ -53,14 +53,15 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
   const files = tab === "files" && controls.ready && !controls.clipboardLocked && !controls.fileSession;
   // A missing device on a capable host still has an audio session. Offer
   // the switch only for managed Windows relays that lack the channel.
-  const audio = tab === "display" && controls.legacyWindowsAudio && !!id;
+  const windowsAudio = tab === "display" && controls.legacyWindowsAudio && !!id;
+  const macAudio = tab === "display" && !!controls.retryMacAudio;
   const [target, setTarget] = useState<Device>();
   const [attempt, retry] = useState(0);
   const [failure, setFailure] = useState<DesktopToolTab | null>(null);
   const failed = failure !== null && failure === tab;
   const [progress, setProgress] = useState("");
   const operation = useRef<AbortController | null>(null);
-  const check = (files || audio) && !progress;
+  const check = (files || windowsAudio || (macAudio && !!id)) && !progress;
 
   useEffect(() => {
     if (!check || !id) return;
@@ -79,11 +80,12 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
   // An older service says nothing about the PC runtime's file support.
   // Try the installed desktop first, then trust its own ready message.
   const relay = target?.windows_consent;
-  const update = files && !relay && target?.update_available;
+  const update = (files || macAudio) && !relay && target?.update_available;
   async function enable() {
     const current = client.current;
-    if (!current || !target || !id || (!files && !audio) || operation.current) return;
-    if (audio && (!relay || !target.ordinary_desktop || !window.confirm(t("audioReconnectConfirm")))) return;
+    if (!current || !target || !id || (!files && !windowsAudio && !macAudio) || operation.current) return;
+    if (macAudio && (!update || !target.can_install)) return;
+    if (windowsAudio && (!relay || !target.ordinary_desktop || !window.confirm(t("audioReconnectConfirm")))) return;
     if (update && !window.confirm(t("filesConfirmUpdate", { version: target.available_version }))) return;
     const request = new AbortController();
     operation.current = request;
@@ -137,8 +139,14 @@ export function useDesktopSetup(tab: DesktopToolTab | null, controls: ControlSta
       {!id && <button type="button" onClick={() => location.reload()}>{t("reconnectDesktop")}</button>}
     </section>;
   }
-  const audioAction = audio && relay && target.ordinary_desktop ? enable : undefined;
-  const audioNotice = progress || (audio && failed ? t("audioReconnectFailed")
-    : audio && relay && !target.ordinary_desktop ? t("audioDesktopUnavailable") : "");
+  const audioAction = windowsAudio && relay && target.ordinary_desktop
+    ? {label: t("audioReconnect"), run: enable}
+    : macAudio && update && target.can_install
+      ? {label: t("audioUpdate"), run: enable}
+      : macAudio ? {label: t("audioRetry"), run: () => {
+        if (window.confirm(t("macAudioConfirm"))) controls.retryMacAudio?.();
+      }} : undefined;
+  const audioNotice = progress || ((windowsAudio || macAudio) && failed ? t("audioReconnectFailed")
+    : windowsAudio && relay && !target.ordinary_desktop ? t("audioDesktopUnavailable") : "");
   return { panel, progress, audioAction, audioNotice };
 }

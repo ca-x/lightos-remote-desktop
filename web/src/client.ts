@@ -1358,6 +1358,10 @@ export function createClient(options: ClientOptions = {}) {
         ? (isAndroidPlatform() ? "Ctrl+Alt+Tab" : "Ctrl+Option+Tab") : undefined,
       requestSecurityOptions: ready && remoteWindows && lockScreenEpoch === null ? requestSecurityOptions : undefined,
       legacyWindowsAudio: ready && !clipboardLocked && remoteWindows && strictDesktopEpoch && !audio.available && !audio.hasSession,
+      // Older Mac hosts latch a failed audio probe until the desktop reopens.
+      // An explicit host opt-out has no audio session and must stay disabled.
+      retryMacAudio: ready && !clipboardLocked && remoteMac && audio.hasSession && !audio.available
+        ? () => reopenDesktop(desktopMode, selectedOutput) : undefined,
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop: connection.switching || changingMonitor, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;

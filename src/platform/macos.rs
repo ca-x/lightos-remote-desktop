@@ -408,9 +408,7 @@ impl NativePlatform for MacosPlatform {
     }
 
     fn audio(&self) -> Arc<dyn AudioCaptureFactory> {
-        Arc::new(SckAudio {
-            available: probe_audio().is_ok(),
-        })
+        Arc::new(SckAudio)
     }
 }
 
@@ -714,34 +712,38 @@ impl Drop for MacCapture {
     }
 }
 
-struct SckAudio {
-    available: bool,
-}
+struct SckAudio;
 impl AudioCaptureFactory for SckAudio {
     fn available(&self) -> bool {
-        self.available && audio_allowed().unwrap_or(false)
+        // SessionAudio already gates this on a live, unlocked desktop. Do not
+        // open a second SCK stream during connection or cache a startup error.
+        GuiSession::current().is_ok_and(|session| session.capture_allowed(NativeSurface::Desktop))
     }
     fn start(&self, format: AudioFormat) -> Result<Box<dyn AudioCapture>> {
+        let session = GuiSession::current()?;
         ensure!(
-            self.available(),
+            session.capture_allowed(NativeSurface::Desktop),
             "ScreenCaptureKit system audio is unavailable in this GUI session"
         );
-        let stream = AudioStream::capture("sck-system-audio", format, run_audio)?;
-        Ok(Box::new(GuardedAudio(Some(stream))))
+        let session_id = session.id;
+        let (started, ready) = std::sync::mpsc::sync_channel(1);
+        let stream = AudioStream::capture("sck-system-audio", format, move |stop, writer| {
+            run_audio(stop, writer, session_id, started)
+        })?;
+        // A spawned worker alone does not mean the OS accepted capture.
+        ready
+            .recv_timeout(Duration::from_secs(3))
+            .context("start ScreenCaptureKit system audio")?;
+        Ok(Box::new(GuardedAudio {
+            session_id,
+            stream: Some(stream),
+        }))
     }
-}
-
-fn audio_allowed() -> Result<bool> {
-    let session = GuiSession::current()?;
-    capture_allowed(session.id, NativeSurface::Desktop)
 }
 
 fn capture_allowed(session_id: i64, surface: NativeSurface) -> Result<bool> {
     let session = GuiSession::current()?;
-    Ok(session.surface() == Some(surface)
-        && session.id == session_id
-        && unsafe { CGPreflightScreenCaptureAccess() }
-        && input_permission().granted())
+    Ok(session.id == session_id && session.capture_allowed(surface))
 }
 
 pub(super) fn pasteboard_attachment() -> Option<Vec<u8>> {
@@ -791,7 +793,7 @@ impl SCStreamDelegateTrait for AudioDelegate {
     }
 }
 
-fn audio_stream(events: Arc<AudioEvents>) -> Result<SCStream> {
+fn audio_stream(events: Arc<AudioEvents>, session_id: i64) -> Result<SCStream> {
     let display = SCShareableContent::get()?
         .displays()
         .into_iter()
@@ -819,7 +821,7 @@ fn audio_stream(events: Arc<AudioEvents>) -> Result<SCStream> {
             if kind != SCStreamOutputType::Audio {
                 return;
             }
-            if !audio_allowed().unwrap_or(false) {
+            if !capture_allowed(session_id, NativeSurface::Desktop).unwrap_or(false) {
                 events.fail("GUI session locked or screen permission revoked".into());
                 return;
             }
@@ -914,87 +916,29 @@ fn interleave_planar(left: &[u8], right: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(interleaved))
 }
 
-static AUDIO_PROBE_BUSY: AtomicBool = AtomicBool::new(false);
-
-fn probe_audio() -> Result<()> {
+fn run_audio(
+    stop: &AtomicBool,
+    writer: &mut PcmWriter,
+    session_id: i64,
+    started: std::sync::mpsc::SyncSender<()>,
+) -> Result<()> {
     ensure!(
-        AUDIO_PROBE_BUSY
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok(),
-        "ScreenCaptureKit audio probe is already running or awaiting OS recovery"
-    );
-    let (reply, response) = std::sync::mpsc::sync_channel(1);
-    let worker = std::thread::Builder::new()
-        .name("macos-audio-probe".into())
-        .spawn(move || {
-            struct Release;
-            impl Drop for Release {
-                fn drop(&mut self) {
-                    AUDIO_PROBE_BUSY.store(false, Ordering::Release);
-                }
-            }
-            let release = Release;
-            let result = probe_audio_inner();
-            drop(release);
-            let _ = reply.send(result);
-        });
-    if let Err(error) = worker {
-        AUDIO_PROBE_BUSY.store(false, Ordering::Release);
-        return Err(error).context("spawn ScreenCaptureKit audio probe");
-    }
-    match response.recv_timeout(Duration::from_secs(2)) {
-        Ok(result) => result,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            bail!("ScreenCaptureKit audio probe timed out")
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            bail!("ScreenCaptureKit audio probe worker stopped")
-        }
-    }
-}
-
-fn probe_audio_inner() -> Result<()> {
-    ensure!(
-        audio_allowed()?,
+        capture_allowed(session_id, NativeSurface::Desktop)?,
         "macOS GUI session or screen permission unavailable"
     );
     let events = Arc::new(AudioEvents::default());
-    let stream = audio_stream(events.clone())?;
-    stream
-        .start_capture()
-        .context("start ScreenCaptureKit audio probe")?;
-    let state = events.state.lock().unwrap_or_else(|e| e.into_inner());
-    let state = events
-        .ready
-        .wait_timeout(state, Duration::from_millis(150))
-        .unwrap_or_else(|e| e.into_inner())
-        .0;
-    let error = state.error.clone();
-    drop(state);
-    stream
-        .stop_capture()
-        .context("stop ScreenCaptureKit audio probe")?;
-    if let Some(error) = error {
-        bail!("{error}");
+    let stream = audio_stream(events.clone(), session_id)?;
+    if stop.load(Ordering::Acquire) || !capture_allowed(session_id, NativeSurface::Desktop)? {
+        return Ok(());
     }
-    Ok(())
-}
-
-fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
-    ensure!(
-        audio_allowed()?,
-        "macOS GUI session or screen permission unavailable"
-    );
-    let events = Arc::new(AudioEvents::default());
-    let stream = audio_stream(events.clone())?;
     stream
         .start_capture()
         .context("start ScreenCaptureKit system audio")?;
     let result = (|| -> Result<()> {
+        if started.send(()).is_err() {
+            return Ok(());
+        }
         while !stop.load(Ordering::Acquire) {
-            if !audio_allowed()? {
-                break;
-            }
             let mut state = events.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(error) = &state.error {
                 bail!("{error}");
@@ -1011,7 +955,10 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
             }
             let packet = state.packets.pop_front();
             drop(state);
-            if stop.load(Ordering::Acquire) || !audio_allowed()? {
+            // Check after waking, including idle timeouts. The capture callback
+            // already checked before enqueueing, and the reader checks delivery.
+            if stop.load(Ordering::Acquire) || !capture_allowed(session_id, NativeSurface::Desktop)?
+            {
                 break;
             }
             match packet {
@@ -1034,24 +981,25 @@ fn run_audio(stop: &AtomicBool, writer: &mut PcmWriter) -> Result<()> {
     result.and(stop_result)
 }
 
-struct GuardedAudio(Option<AudioStream>);
+struct GuardedAudio {
+    session_id: i64,
+    stream: Option<AudioStream>,
+}
 impl AudioCapture for GuardedAudio {
     fn captured_at(&self) -> Option<Instant> {
-        self.0.as_ref()?.captured_at()
+        self.stream.as_ref()?.captured_at()
     }
     fn read<'a>(&'a mut self, buffer: &'a mut [u8]) -> BoxFuture<'a, io::Result<usize>> {
         Box::pin(async move {
-            if !audio_allowed().unwrap_or(false) {
-                self.0.take();
-                return Ok(0);
-            }
-            let Some(stream) = &mut self.0 else {
+            let Some(stream) = &mut self.stream else {
                 return Ok(0);
             };
+            // SessionAudio checks the privacy epoch before polling. Recheck
+            // the OS only when the read completes, not on every cancelled poll.
             let count = stream.read(buffer).await?;
-            if !audio_allowed().unwrap_or(false) {
+            if !capture_allowed(self.session_id, NativeSurface::Desktop).unwrap_or(false) {
                 buffer[..count].fill(0);
-                self.0.take();
+                self.stream.take();
                 return Ok(0);
             }
             Ok(count)
@@ -1071,6 +1019,12 @@ pub(super) fn session_locked() -> bool {
 }
 
 impl GuiSession {
+    fn capture_allowed(&self, surface: NativeSurface) -> bool {
+        self.surface() == Some(surface)
+            && unsafe { CGPreflightScreenCaptureAccess() }
+            && input_permission().granted()
+    }
+
     fn surface(&self) -> Option<NativeSurface> {
         if self.active {
             Some(NativeSurface::Desktop)
