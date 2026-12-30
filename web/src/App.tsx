@@ -376,6 +376,11 @@ function Workspace({opening}: AppProps) {
     (document.getElementById("height") as HTMLInputElement).value = height;
     invoke("apply-size");
   };
+  const standbySettings = controls.toggleStandby && <SettingsGroup mobile={showDeck} title={drawerMode ? t("device") : undefined}>
+    <Switch label={t("displayStandby")} checked={!!controls.standby}
+      disabled={!controls.ready || controls.switchingDesktop || (!controls.standby && !canUseVirtual && controls.desktopMode !== "virtual")}
+      onChange={controls.toggleStandby}/>
+  </SettingsGroup>;
   const resolutionSettings = <SettingsGroup key="resolution" mobile={!drawerMode} id="settings-section" title={t(drawerMode ? "screenSize" : "resolution")}
     className={drawerMode ? "desktop-drawer-resolution" : undefined} hidden={drawerMode && view.mode === "fit"}>
     {!drawerMode && controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
@@ -415,8 +420,6 @@ function Workspace({opening}: AppProps) {
     </div>
     <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={displayVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
     <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
-    {!drawerMode ? <>{strategyField.dialog}<p>{t("transportHelp")}</p>{!showDeck && view.transport === "auto" && <p>{t("streamHelp")}</p>}</>
-      : <details className="desktop-drawer-help desktop-drawer-inline-help"><summary>{t("streamHelpTitle")}</summary><p>{t("transportHelp")}</p>{view.transport === "auto" && <p>{t("streamHelp")}</p>}</details>}
   </SettingsGroup>;
   return <div className="scroll-area workspace-scroll-area"><main ref={viewport} id="viewport" className="fit scroll-viewport" aria-label={t("viewport")} data-input="pointer"
     onPointerDownCapture={(event) => {
@@ -564,14 +567,11 @@ function Workspace({opening}: AppProps) {
       </div>
     </div>)}
     {displayFields.render(<>
-        {controls.toggleStandby && <SettingsGroup mobile={!drawerMode} title={drawerMode ? t("device") : undefined}>
-          <Switch label={t("displayStandby")} checked={!!controls.standby}
-            disabled={!controls.ready || controls.switchingDesktop || (!controls.standby && !canUseVirtual && controls.desktopMode !== "virtual")}
-            onChange={controls.toggleStandby}/>
-        </SettingsGroup>}
+        {showDeck && standbySettings}
         {drawerMode ? [streamingSettings, resolutionSettings] : [resolutionSettings, streamingSettings]}
     </>)}
     {preferences.render(<>
+        {drawerMode && standbySettings}
         <SettingsGroup mobile={!drawerMode} id="preferences-section" title={drawerMode || showDeck ? t("preferences") : undefined}>
           <div className="preference-field"><label htmlFor="language-trigger">{t("language")}</label><Select active={appearanceVisible} id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></div>
           {view.macCursor && <div className="preference-field">
