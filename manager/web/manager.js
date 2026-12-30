@@ -111,6 +111,7 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
   document.querySelectorAll("[data-text]").forEach(node => { node.textContent = copy[node.dataset.text]; });
   const grid = document.getElementById("desktops"), status = document.getElementById("status"), warning = document.getElementById("warning"), empty = document.getElementById("empty");
   const cards = new Map(), pendingActions = new Map(), pendingPermissions = new Set();
+  let requestedSettings = location.hash.match(/^#settings-([a-f0-9]{32})$/)?.[1];
   const settings = document.getElementById("device-settings");
   if (mobile) settings.dataset.layout = "page";
   const settingsScroll = settingsScrollbar(settings.querySelector(".device-settings-content"),
@@ -769,6 +770,10 @@ import { settingsScrollbar } from "./overlay-scrollbar.js";
     }
     order.sync(visible.map(item => cards.get(item.id)));
     empty.hidden = visible.length > 0; status.textContent = copy.count(visible.length);
+    if (requestedSettings && cards.has(requestedSettings)) {
+      cards.get(requestedSettings).parts.trigger.click();
+      requestedSettings = undefined;
+    }
   }
   async function act(id, action) {
     const card = cards.get(id);

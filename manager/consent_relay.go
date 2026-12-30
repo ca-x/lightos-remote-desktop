@@ -47,6 +47,7 @@ type consentStream struct {
 	net.Conn
 	password string
 	done     chan struct{}
+	viewer   bool
 }
 
 func (c *consentBinding) matches(r hostRecord) bool {
@@ -335,6 +336,7 @@ func (h *hostRegistry) proxyConsent(w http.ResponseWriter, req *http.Request, id
 	}
 	stream := binding.idle[0]
 	binding.idle = binding.idle[1:]
+	stream.viewer = path == "ws"
 	h.mu.Unlock()
 	defer close(stream.done)
 	defer stream.Close()

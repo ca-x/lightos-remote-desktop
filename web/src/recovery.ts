@@ -11,6 +11,11 @@ interface RecoveryHooks {
   changed(): void;
 }
 
+export function managedDesktopID() {
+  return document.querySelector?.('meta[name="lazycat-managed-desktop"]')
+    && location.pathname.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1];
+}
+
 export function createRecovery(hooks: RecoveryHooks) {
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retries = 0;
@@ -18,8 +23,7 @@ export function createRecovery(hooks: RecoveryHooks) {
   let failures = 0;
   let retryAt = 0;
   let relaunch: AbortController | null = null;
-  const managedID = document.querySelector?.('meta[name="lazycat-managed-desktop"]')
-    && location.pathname.match(/^\/desktop\/([a-f0-9]{32})\//)?.[1];
+  const managedID = managedDesktopID();
 
   function cancelRetry() {
     if (retryTimer !== null) clearTimeout(retryTimer);

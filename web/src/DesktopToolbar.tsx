@@ -70,13 +70,14 @@ interface DesktopToolbarProps {
     shortcutEditor: ReactNode; editShortcuts: () => void;
     changeLayout: (mobile: boolean) => void; homeHref: string; homeLabel: string; leaveForHome: MouseEventHandler<HTMLAnchorElement> };
   displaySettings: ReactNode;
+  fileSetup?: ReactNode;
   clipboardSettings: ReactNode;
   appearanceSettings: ReactNode;
   about: ReactNode;
 }
 
 export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, setRemoteInput, mobileControls,
-    displaySettings, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
+    displaySettings, fileSetup, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -160,14 +161,15 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
               {displaySettings}
             </DrawerPage>
             <DrawerPage label={t("files")}>
-              <DrawerGroup title={t("toRemote")}>
+              {fileSetup}
+              {(!fileSetup || controls.canUpload) && <DrawerGroup title={t("toRemote")}>
                 <Action label={t("uploadFiles")} trailing={<FileUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-files")} />
                 <Action label={t("uploadDirectory")} trailing={<FolderUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-directory")} />
-              </DrawerGroup>
-              <DrawerGroup title={t("fromRemote")}>
+              </DrawerGroup>}
+              {!fileSetup && <DrawerGroup title={t("fromRemote")}>
                 <Action label={t("browseFiles")} trailing={<Download size={17} />} disabled={!controls.fileSession} onClick={() => setBrowsing(true)} />
-              </DrawerGroup>
-              {controls.ready && !controls.clipboardLocked && !controls.fileSession && <p className="desktop-drawer-hint">{t("fileUpdate")}</p>}
+              </DrawerGroup>}
+              {controls.clipboardLocked && controls.ready && <p className="desktop-drawer-hint" role="status">{t("filesLocked")}</p>}
               {browsing && open && tab === "files" && controls.fileSession &&
                 <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
             </DrawerPage>

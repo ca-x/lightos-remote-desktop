@@ -140,6 +140,7 @@ func (h *hostRegistry) list(owner, currentDevice string) []desktopTarget {
 			AccessEnabled: record.accessEnabled(), Managed: r.ControlService != "", Online: online, Enabled: r.Desktop.Enabled, Ready: online && record.desktopReady(), Status: state, Permissions: permissions}
 		if h.consent[id].ready(record) {
 			target.WindowsConsent = true
+			target.OrdinaryDesktop = record.ordinaryWindowsDesktop() && record.canLaunch() && !target.CurrentDevice
 			target.Ready = true
 			target.CanLaunch = !target.CurrentDevice
 		}

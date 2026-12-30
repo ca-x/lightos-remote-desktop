@@ -371,10 +371,12 @@ const INSTALL_PROTOCOL: u8 = 7;
 // v20 supports signed maintenance. v21 adds console-user file transfers.
 #[cfg(feature = "windows-consent")]
 const INSTALL_PROTOCOL: u8 = include!("../../config/windows-service-revision");
+// Offer manual maintenance for services missing file transfer. This is not
+// an admission check: older services keep their authorization and relay.
 #[cfg(feature = "windows-consent")]
-const MINIMUM_PROTOCOL: u8 = 18;
+const MAINTENANCE_BELOW: u8 = 21;
 #[cfg(not(feature = "windows-consent"))]
-const MINIMUM_PROTOCOL: u8 = INSTALL_PROTOCOL;
+const MAINTENANCE_BELOW: u8 = INSTALL_PROTOCOL;
 
 fn receipt(dir: &Path, sid: &str, protocol: u8) -> Result<String> {
     let exe = dir.join(BINARY_FILE);
@@ -427,7 +429,7 @@ pub(in crate::platform) fn update_available() -> bool {
         let dir = executable_dir()?;
         let sid = current_user_sid()?;
         Ok(existing_service_owner(&dir, &sid)?
-            && installed_protocol(&dir, &sid)?.is_none_or(|v| v < MINIMUM_PROTOCOL))
+            && installed_protocol(&dir, &sid)?.is_none_or(|v| v < MAINTENANCE_BELOW))
     };
     check().unwrap_or(false)
 }

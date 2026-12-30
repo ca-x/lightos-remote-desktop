@@ -18,7 +18,7 @@ type controlFailure struct {
 func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	switch action {
-	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "start", "stop", "permissions", "permissions-check", "windows-refresh", "windows-driver", "install", "update", "update-confirmed":
+	case "wol-enable", "wol-disable", "power-read", "power-enable", "power-restore", "uninstall", "connect", "connect-files", "start", "stop", "permissions", "permissions-check", "windows-refresh", "windows-driver", "install", "update", "update-confirmed":
 	default:
 		writeFailure(w, http.StatusMethodNotAllowed, "invalid_action")
 		return
@@ -149,8 +149,27 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"accepted": true, "access_enabled": enable})
 		return
 	}
-	if action == "connect" {
-		if h.consent[id].ready(record) {
+	var fileLaunch *desktopSessions
+	if action == "connect" || action == "connect-files" {
+		// A paired service may predate file transfer. Only an explicit
+		// request may switch this session to the user's ordinary desktop.
+		// Never trigger a permission prompt or change the pairing here.
+		if action == "connect-files" {
+			if !binding.allows(record) || !record.ordinaryWindowsDesktop() || h.windowsLockPending(id, record) {
+				h.mu.Unlock()
+				writeFailure(w, http.StatusConflict, "desktop_unavailable")
+				return
+			}
+			// Wait for the requesting viewer to release its old socket.
+			// Do not evict a controller that took over in the meantime.
+			for stream := range binding.streams {
+				if stream.viewer {
+					h.mu.Unlock()
+					writeFailure(w, http.StatusConflict, "desktop_control_busy")
+					return
+				}
+			}
+		} else if binding.ready(record) {
 			h.mu.Unlock()
 			if record.isCurrentDevice(currentDeviceID(r)) {
 				writeFailure(w, http.StatusConflict, "consent_unavailable")
@@ -169,6 +188,11 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 			h.mu.Unlock()
 			writeFailure(w, 500, "desktop_preference_save_failed")
 			return
+		}
+		if action == "connect-files" {
+			// The regular desktop registration retires the relay. Keep its
+			// idle streams intact until the PC has accepted the start.
+			fileLaunch = h.hosts[id].sessions
 		}
 		// A successful permissions probe can clear the crash code while
 		// the same previously ready desktop is still on its restart timer.
@@ -197,6 +221,19 @@ func (h *hostRegistry) control(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	reply, failure := forwardHostControl(ctx, record, action)
 	if failure != nil {
+		if fileLaunch != nil {
+			// A rejected launch must not hide a working service for the
+			// full unused-launch timeout. A late start is stopped by register.
+			h.mu.Lock()
+			current := h.hosts[id]
+			if current.sessions == fileLaunch && !current.registration.Desktop.Enabled && len(fileLaunch.connections) == 0 {
+				current.sessions = nil
+				if h.saveDesktopState(id, current) == nil && fileLaunch.timer != nil {
+					fileLaunch.timer.Stop()
+				}
+			}
+			h.mu.Unlock()
+		}
 		if windowsPrompt {
 			h.mu.Lock()
 			if h.permissionPrompts[id] == promptUntil {

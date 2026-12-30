@@ -1,4 +1,5 @@
 import { DesktopToolbar, Toggle, type DesktopToolTab } from "./DesktopToolbar";
+import { useFileSetup } from "./FileSetup";
 import { flushSync } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle } from "@headlessui/react";
@@ -343,6 +344,7 @@ function Workspace({opening}: AppProps) {
       setTrackpadType(next);
     }}/>;
   const invoke = (id: string) => document.getElementById(id)?.click();
+  const fileSetup = useFileSetup(open && desktopTab === "files", controls, lifecycle, () => invoke("connection"));
   const choose = (id: string, value: string) => {
     const node = document.getElementById(id) as HTMLSelectElement;
     node.value = value;
@@ -451,7 +453,8 @@ function Workspace({opening}: AppProps) {
       <strong>{t("protectedDesktopPaused")}</strong><p>{t("protectedDesktopHint")}</p>
     </div>}
     {recovery && <ReconnectPanel deadline={recovery.retryAt} home={homeHref} leave={leaveForHome} retry={recovery.retry}/>}
-    <div id="desktop-recovery" className="desktop-recovery" hidden={leaving || controls.ready || controls.wanted}>
+    {!leaving && fileSetup.progress && !open && <div className="desktop-recovery" role="status">{fileSetup.progress}</div>}
+    <div id="desktop-recovery" className="desktop-recovery" hidden={leaving || controls.ready || controls.wanted || !!fileSetup.progress}>
       <div role="status">
         <strong>{t(ownership === "replaced" ? "desktopReplaced" : ownership ? "desktopOccupied" : "desktopNotConnected")}</strong>
         {(ownership || status.message) && <p className="desktop-recovery-message">
@@ -492,6 +495,7 @@ function Workspace({opening}: AppProps) {
     </div>
     <DesktopToolbar enabled={drawerMode} open={open} onOpen={() => { lifecycle.current?.prepareTools(); setOpen(true); }} onClose={() => close()}
       tab={desktopTab} onTabChange={setDesktopTab} controls={controls} view={view} status={status} invoke={invoke} choose={choose}
+      fileSetup={fileSetup.panel}
       displaySettings={displayFields.dialog}
       clipboardSettings={<>
         <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />

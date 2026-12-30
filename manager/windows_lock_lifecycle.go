@@ -103,12 +103,17 @@ func (h *hostRegistry) startWindowsLockJob(id string, record hostRecord, kind st
 	return true
 }
 
+func (record hostRecord) ordinaryWindowsDesktop() bool {
+	p, _ := record.registration.Agent["permissions"].(map[string]any)
+	return record.registration.Platform == "win32" && p["can_start"] == true &&
+		p["reason_code"] != "session_locked" && p["reason_code"] != "lock_screen_ready" && p["reason_code"] != "windows_protected_desktop"
+}
+
 // The worker still needs local approval; no background operation uses this route.
 func (h *hostRegistry) windowsAccessAction(id string, record hostRecord) string {
 	p, _ := record.registration.Agent["permissions"].(map[string]any)
-	if record.registration.Platform != "win32" || !runtimeInstalled(record.registration.Agent, record.registration.Desktop.Ready) ||
-		powerVerifier(record) == "" || p["windows_unified_access"] != true || p["can_start"] != true ||
-		p["reason_code"] == "session_locked" || p["reason_code"] == "lock_screen_ready" || p["reason_code"] == "windows_protected_desktop" {
+	if !record.ordinaryWindowsDesktop() || !runtimeInstalled(record.registration.Agent, record.registration.Desktop.Ready) ||
+		powerVerifier(record) == "" || p["windows_unified_access"] != true {
 		return ""
 	}
 	binding := h.consent[id]
