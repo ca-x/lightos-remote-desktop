@@ -607,7 +607,7 @@ impl NativeBackend {
                 operation()
             };
             #[cfg(windows)]
-            return super::windows::with_clipboard_user(run);
+            return super::windows::with_desktop_user(run);
             #[cfg(not(windows))]
             run()
         })

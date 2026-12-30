@@ -96,7 +96,7 @@ async fn announce(
         "clipboard_text_input": clipboard && state.backend.clipboard_text_input(),
         "image_clipboard": clipboard && state.backend.supports_image_clipboard(),
         "clipboard_sync": clipboard && state.backend.supports_clipboard_sync(),
-        "upload": extras,
+        "upload": crate::files::supported(),
         "clipboard_binary": clipboard,
         "rich_clipboard": clipboard,
         "clipboard_session": clipboard.then(|| cursor_scope.token()),
@@ -143,6 +143,9 @@ async fn announce(
                 .as_ref()
                 .is_some_and(|f| f.hdr.is_some())
     );
+    if crate::files::supported() {
+        manifest["file_session"] = cursor_scope.token().into();
+    }
     manifest["pen_input"] = json!(extras && state.backend.pen_supported());
     manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);

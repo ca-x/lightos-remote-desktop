@@ -1,6 +1,6 @@
 //! One authenticated, write-only batch per controller. The sender never
 //! supplies a destination directory or an executable command.
-use crate::cursor::UploadLease;
+use crate::{cursor::FileLease, files};
 use anyhow::{Context, Result, bail, ensure};
 use axum::extract::ws::{Message, WebSocket};
 use serde::Deserialize;
@@ -54,40 +54,138 @@ fn relative(name: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(name))
 }
 
-async fn directory(parent: &Path) -> Result<()> {
-    if let Err(error) = fs::create_dir(parent).await
+fn directory(parent: &Path) -> Result<()> {
+    if let Err(error) = std::fs::create_dir(parent)
         && error.kind() != std::io::ErrorKind::AlreadyExists
     {
         return Err(error.into());
     }
-    let meta = fs::symlink_metadata(parent).await?;
-    ensure!(meta.is_dir() && !meta.is_symlink(), "unsafe folder");
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(meta.file_attributes() & 0x400 == 0, "unsafe reparse point");
+    let meta = parent.symlink_metadata()?;
+    ensure!(meta.is_dir() && !files::link(&meta), "unsafe folder");
+    Ok(())
+}
+
+// Never let TempDir's destructor run outside the desktop user's scope on
+// the Windows service, including when the transfer future is cancelled.
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = files::as_user(|| Ok(std::fs::remove_dir_all(&self.0)?));
+    }
+}
+
+// A preflight existence check followed by std::fs::rename can overwrite a
+// concurrent download. Commit each top-level item with the OS's no-replace move.
+#[cfg(unix)]
+fn move_new(from: &Path, to: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
 }
 
-async fn save(ws: &mut WebSocket, lease: &UploadLease) -> Result<()> {
-    let home = std::env::home_dir()
-        .filter(|p| p.is_absolute())
-        .context("home unavailable")?;
+#[cfg(windows)]
+fn move_new(from: &Path, to: &Path) -> Result<()> {
+    use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+    unsafe {
+        MoveFileW(
+            &HSTRING::from(from.as_os_str()),
+            &HSTRING::from(to.as_os_str()),
+        )?;
+    }
+    Ok(())
+}
+
+fn publish_item(source: &Path, downloads: &Path, lease: &FileLease) -> Result<PathBuf> {
+    let original = source.file_name().context("missing name")?;
+    let meta = source.symlink_metadata()?;
+    ensure!(
+        !files::link(&meta) && (meta.is_file() || meta.is_dir()),
+        "unsafe item"
+    );
+    let (stem, extension) = if meta.is_dir() {
+        (original, None)
+    } else {
+        (
+            source.file_stem().context("missing name")?,
+            source.extension(),
+        )
+    };
+    let mut name = original.to_os_string();
+    for n in 1..=10000 {
+        let target = downloads.join(&name);
+        ensure!(lease.current(), "expired");
+        match move_new(source, &target) {
+            Ok(()) => return Ok(target),
+            Err(error) if target.symlink_metadata().is_err() => return Err(error),
+            Err(_) => {
+                name = stem.to_os_string();
+                name.push(format!(" ({n})"));
+                if let Some(ext) = extension {
+                    name.push(".");
+                    name.push(ext);
+                }
+            }
+        }
+    }
+    bail!("too many conflicting names")
+}
+
+fn publish(root: &Path, downloads: &Path, lease: &FileLease) -> Result<Option<PathBuf>> {
+    files::check_directory(root)?;
+    let sources = root
+        .read_dir()?
+        .map(|e| e.map(|child| child.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(!sources.is_empty(), "empty batch");
+    let mut moved = Vec::new();
+    for source in &sources {
+        match publish_item(source, downloads, lease) {
+            Ok(target) => moved.push(target),
+            Err(error) => {
+                for (target, source) in moved.iter().zip(&sources).rev() {
+                    let _ = move_new(target, source);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(if moved.len() == 1 { moved.pop() } else { None })
+}
+
+async fn save(ws: &mut WebSocket, lease: &FileLease) -> Result<()> {
+    let home = files::home().await?;
     let downloads = home.join("Downloads");
-    directory(&downloads).await?;
-    // A fresh private tree prevents collisions with previous drops. No existing
-    // file can be replaced. Drop cleans the complete staging tree on failure.
-    let staging = tempfile::Builder::new()
-        .prefix(".lazycat-upload-")
-        .tempdir_in(&downloads)?;
-    let root = staging.path();
+    let staging = files::run(move || {
+        files::check_directory(&home)?;
+        directory(&downloads)?;
+        let dir = tempfile::Builder::new()
+            .prefix(".lazycat-upload-")
+            .tempdir_in(&downloads)?;
+        Ok(Staging(dir.keep()))
+    })
+    .await?;
+    let root = &staging.0;
     let mut output: Option<fs::File> = None;
     let mut remaining = 0;
     let mut total = 0;
     let mut received = 0u64;
     let mut count = 0u32;
-    let mut first = None;
     while let Some(msg) = timeout(Duration::from_secs(45), ws.recv()).await? {
         ensure!(lease.current(), "expired");
         match msg? {
@@ -96,19 +194,15 @@ async fn save(ws: &mut WebSocket, lease: &UploadLease) -> Result<()> {
                 let (path, size) = match command {
                     Command::Finish => {
                         ensure!(count > 0 && lease.current(), "invalid finish");
-                        let target =
-                            downloads.join(format!("Lazycat-{:016x}", rand::random::<u64>()));
-                        // Commit has no await point between authorization and rename.
-                        std::fs::rename(root, &target)?;
-                        let _ = staging.keep();
-                        let single = if count == 1 {
-                            first.map(|p: PathBuf| target.join(p))
-                        } else {
-                            None
-                        };
+                        let downloads = root.parent().context("missing downloads directory")?;
+                        let single = files::as_user(|| publish(root, downloads, lease))?;
                         let opened =
-                            lease.current() && reveal(lease, &target, single.as_deref()).is_ok();
-                        let result = serde_json::json!({"done":true,"folder":target.file_name().unwrap().to_string_lossy(),"opened":opened});
+                            lease.current() && reveal(lease, downloads, single.as_deref()).is_ok();
+                        let name = single
+                            .as_deref()
+                            .and_then(Path::file_name)
+                            .and_then(|n| n.to_str());
+                        let result = serde_json::json!({"done":true,"folder":"","name":name,"opened":opened});
                         ws.send(Message::Text(result.to_string().into())).await?;
                         return Ok(());
                     }
@@ -117,26 +211,29 @@ async fn save(ws: &mut WebSocket, lease: &UploadLease) -> Result<()> {
                 };
                 count += 1;
                 ensure!(count <= 10000, "too many files");
-                if count == 1 {
-                    first = Some(path.clone());
-                }
-                let mut parent = root.to_path_buf();
-                for name in path.parent().unwrap().iter() {
-                    parent.push(name);
-                    directory(&parent).await?;
-                }
-                ensure!(lease.current(), "expired");
                 if let Some(size) = size {
                     ensure!(size <= LIMIT - total, "too large");
                     total += size;
                     remaining = size;
-                    let file = fs::File::create_new(root.join(path)).await?;
-                    if size > 0 {
-                        output = Some(file);
-                    }
-                } else {
-                    directory(&root.join(path)).await?;
                 }
+                let mut parent = root.to_owned();
+                let file = files::run(move || {
+                    files::check_directory(&parent)?;
+                    for name in path.parent().unwrap().iter() {
+                        parent.push(name);
+                        directory(&parent)?;
+                    }
+                    parent.push(path.file_name().context("missing name")?);
+                    if size.is_some() {
+                        let file = std::fs::File::create_new(parent)?;
+                        Ok((size != Some(0)).then_some(file))
+                    } else {
+                        directory(&parent)?;
+                        Ok(None)
+                    }
+                })
+                .await?;
+                output = file.map(fs::File::from_std);
             }
             Message::Binary(data) if !data.is_empty() && data.len() as u64 <= remaining => {
                 let file = output.as_mut().context("no file")?;
@@ -174,13 +271,21 @@ pub(crate) fn file_manager() -> tokio::process::Command {
     tokio::process::Command::new("xdg-open")
 }
 
-fn reveal(_lease: &UploadLease, folder: &Path, _single: Option<&Path>) -> Result<()> {
+fn reveal(_lease: &FileLease, folder: &Path, _single: Option<&Path>) -> Result<()> {
     #[cfg(target_os = "linux")]
     let mut open = _lease.backend().file_manager();
     #[cfg(target_os = "macos")]
     let mut open = tokio::process::Command::new("/usr/bin/open");
     #[cfg(windows)]
-    let mut open = tokio::process::Command::new("explorer.exe");
+    let mut open = {
+        if crate::platform::windows::consent_host_enabled() {
+            #[cfg(feature = "windows-consent")]
+            return crate::platform::windows::reveal_upload(folder, _single);
+            #[cfg(not(feature = "windows-consent"))]
+            bail!("no interactive shell");
+        }
+        tokio::process::Command::new("explorer.exe")
+    };
     #[cfg(target_os = "macos")]
     if let Some(path) = _single {
         open.arg("-R").arg(path);
@@ -206,12 +311,10 @@ fn reveal(_lease: &UploadLease, folder: &Path, _single: Option<&Path>) -> Result
     Ok(())
 }
 
-pub(crate) async fn connection(mut ws: WebSocket, lease: UploadLease) {
-    let stop = lease.cancellation();
+pub(crate) async fn connection(mut ws: WebSocket, lease: FileLease) {
     let result = tokio::select! {
         biased;
-        _=stop.cancelled()=>return,
-        _=async {while lease.current(){tokio::time::sleep(Duration::from_millis(100)).await;}}=>return,
+        _ = lease.expired() => return,
         result=save(&mut ws,&lease)=>result
     };
     if result.is_err() && lease.current() {

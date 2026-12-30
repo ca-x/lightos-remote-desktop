@@ -13,13 +13,15 @@ mod windows_service;
 #[cfg(feature = "windows-consent")]
 pub(super) use windows_service::consent_mode::can_setup_virtual_display;
 pub(crate) use windows_service::consent_mode::clipboard_supported;
-pub(super) use windows_service::consent_mode::with_clipboard_user;
+#[cfg(feature = "windows-consent")]
+pub(crate) use windows_service::consent_mode::reveal_upload;
 #[cfg(feature = "windows-consent")]
 pub use windows_service::consent_mode::{
     configure as configure_consent_host, configure_driver_access, configure_first_access,
     managed_enabled as managed_consent_host, show_settings as show_consent_settings,
     start_relay as start_consent_relay,
 };
+pub(crate) use windows_service::consent_mode::{desktop_home, with_desktop_user};
 pub use windows_service::consent_mode::{
     enabled as consent_host_enabled, host_settings as service_host_settings,
 };

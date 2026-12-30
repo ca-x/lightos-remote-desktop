@@ -8,7 +8,7 @@ use std::{
 use stream_scheduler::{FrameScheduler, LatencySamples, RateTarget, SchedulingStrategy};
 
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     extract::{
         OriginalUri, Query, State, WebSocketUpgrade,
@@ -35,6 +35,7 @@ use tokio::{
     time::timeout,
 };
 
+use crate::cursor::FileChannel;
 use crate::{
     audio::{AudioCapture, AudioCaptureFactory, AudioFormat},
     audio_channel::{self, AudioHub},
@@ -555,9 +556,18 @@ pub fn router(state: AppState) -> Router {
         desktop = desktop.route("/desktops", axum::routing::post(prepare_virtual_display));
     }
     if !privileged {
+        desktop = desktop.route("/viewer-input", get(crate::viewer_input::route));
+    }
+    if crate::files::supported() {
         desktop = desktop
-            .route("/viewer-input", get(crate::viewer_input::route))
-            .route("/upload", get(upgrade_upload));
+            .route(
+                "/upload",
+                get(upgrade_files).layer(Extension(FileChannel::Upload)),
+            )
+            .route(
+                "/files",
+                get(upgrade_files).layer(Extension(FileChannel::Browse)),
+            );
     }
     if crate::clipboard::supported() {
         desktop = desktop.route("/clipboard", get(upgrade_clipboard));
@@ -1174,7 +1184,8 @@ async fn upgrade_cursor(
         .max_message_size(1024)
         .on_upgrade(move |socket| crate::cursor::connection(socket, lease))
 }
-async fn upgrade_upload(
+async fn upgrade_files(
+    Extension(channel): Extension<FileChannel>,
     State(state): State<AppState>,
     Query(request): Query<CursorRequest>,
     headers: HeaderMap,
@@ -1183,13 +1194,18 @@ async fn upgrade_upload(
     if !origin_allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(lease) = state.cursor_hub.attach_upload(&request.session) else {
+    let Some(lease) = state.cursor_hub.attach_files(&request.session, channel) else {
         return StatusCode::CONFLICT.into_response();
     };
     upgrade
         .max_frame_size(64 * 1024)
         .max_message_size(64 * 1024)
-        .on_upgrade(move |socket| crate::uploads::connection(socket, lease))
+        .on_upgrade(move |socket| async move {
+            match channel {
+                FileChannel::Upload => crate::uploads::connection(socket, lease).await,
+                FileChannel::Browse => crate::file_browser::connection(socket, lease).await,
+            }
+        })
 }
 async fn upgrade_clipboard(
     State(mut state): State<AppState>,

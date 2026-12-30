@@ -215,7 +215,7 @@ pub async fn show_settings() -> Result<()> {
 
 #[cfg(feature = "windows-consent")]
 fn read_console_client_config(path: &Path) -> Result<Vec<u8>> {
-    as_console_user(|| {
+    as_console_user(|_| {
         let mut bytes = Vec::new();
         fs::File::open(path)?
             .take(64 * 1024 + 1)
@@ -224,15 +224,22 @@ fn read_console_client_config(path: &Path) -> Result<Vec<u8>> {
     })
 }
 
-// The token and its impersonation must stay on one synchronous worker thread.
 #[cfg(feature = "windows-consent")]
-fn as_console_user<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
-    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+fn console_token() -> Result<OwnedHandle> {
     ensure!(current_console(), "approved Windows console ended");
     lock_screen::enable_console_token_access()?;
     let mut token = HANDLE::default();
     unsafe { WTSQueryUserToken(current_session_id()?, &mut token)? };
     let token = OwnedHandle::new(token);
+    ensure!(current_console(), "approved Windows console changed");
+    Ok(token)
+}
+
+// The token and its impersonation must stay on one synchronous worker thread.
+#[cfg(feature = "windows-consent")]
+fn as_console_user<T>(operation: impl FnOnce(HANDLE) -> Result<T>) -> Result<T> {
+    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+    let token = console_token()?;
     struct Impersonation;
     impl Drop for Impersonation {
         fn drop(&mut self) {
@@ -241,10 +248,9 @@ fn as_console_user<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
             }
         }
     }
-    ensure!(current_console(), "approved Windows console changed");
     unsafe { ImpersonateLoggedOnUser(token.raw())? };
     let _restricted = Impersonation;
-    operation()
+    operation(token.raw())
 }
 
 pub(crate) fn clipboard_supported() -> bool {
@@ -255,17 +261,92 @@ pub(crate) fn clipboard_supported() -> bool {
     !enabled()
 }
 
-pub(in crate::platform) fn with_clipboard_user<T>(
-    operation: impl FnOnce() -> Result<T>,
-) -> Result<T> {
+pub(crate) fn with_desktop_user<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
     if !enabled() {
         return operation();
     }
     #[cfg(feature = "windows-consent")]
     if managed_enabled() {
-        return as_console_user(operation);
+        return as_console_user(|_| operation());
     }
-    bail!("clipboard unavailable on this Windows service")
+    bail!("desktop user unavailable on this Windows service")
+}
+
+// The service process's environment points at the SYSTEM profile. Resolve
+// the signed-in user's home from the same console token as file operations.
+pub(crate) fn desktop_home() -> Result<PathBuf> {
+    if !enabled() {
+        return std::env::home_dir().context("home unavailable");
+    }
+    #[cfg(feature = "windows-consent")]
+    if managed_enabled() {
+        return as_console_user(|token| {
+            use windows::{Win32::UI::Shell::GetUserProfileDirectoryW, core::PWSTR};
+            let mut buffer = vec![0u16; 32768];
+            let mut len = buffer.len() as u32;
+            unsafe {
+                GetUserProfileDirectoryW(token, Some(PWSTR(buffer.as_mut_ptr())), &mut len)?;
+            }
+            Ok(PathBuf::from(String::from_utf16(
+                &buffer[..len as usize - 1],
+            )?))
+        });
+    }
+    bail!("desktop user unavailable on this Windows service")
+}
+
+// A managed host cannot use Command::spawn here: Explorer would inherit
+// service privileges. Launch only Windows Explorer with the pinned user's
+// token and environment, and only select the item, never open the file.
+#[cfg(feature = "windows-consent")]
+pub(crate) fn reveal_upload(folder: &Path, single: Option<&Path>) -> Result<()> {
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    ensure!(managed_enabled(), "managed desktop required");
+    let token = console_token()?;
+    let mut dir = [0u16; 32768];
+    let len = unsafe { GetWindowsDirectoryW(Some(&mut dir)) } as usize;
+    ensure!(len > 0 && len < dir.len(), "Windows directory unavailable");
+    let system = PathBuf::from(OsString::from_wide(&dir[..len]));
+    let explorer = system.join("explorer.exe");
+    let executable = wide(explorer.as_os_str());
+    let cwd = wide(system.as_os_str());
+    let mut args = vec![explorer.into_os_string()];
+    if let Some(path) = single {
+        args.push("/select,".into());
+        args.push(path.into());
+    } else {
+        args.push(folder.into());
+    }
+    let mut command = command_line(&args);
+    let mut desktop = wide(OsStr::new("winsta0\\default"));
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: PWSTR(desktop.as_mut_ptr()),
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    let mut environment = ptr::null_mut();
+    unsafe {
+        CreateEnvironmentBlock(&mut environment, Some(token.raw()), false)?;
+        let result = CreateProcessAsUserW(
+            Some(token.raw()),
+            PCWSTR(executable.as_ptr()),
+            Some(PWSTR(command.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT,
+            Some(environment.cast_const()),
+            PCWSTR(cwd.as_ptr()),
+            &startup,
+            &mut info,
+        );
+        let _ = DestroyEnvironmentBlock(environment);
+        result?;
+        let _ = CloseHandle(info.hProcess);
+        let _ = CloseHandle(info.hThread);
+    }
+    Ok(())
 }
 
 pub fn enabled() -> bool {

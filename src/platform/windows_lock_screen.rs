@@ -368,7 +368,7 @@ const RECEIPT: &str = "lock-screen.protocol";
 const INSTALL_PROTOCOL: u8 = 7;
 // Service revisions are independent of PC and viewer releases. v18 added
 // console-user clipboard access. v19 changed only the embedded fallback UI.
-// v20 supports signed maintenance, which is optional for existing installs.
+// v20 supports signed maintenance. v21 adds console-user file transfers.
 #[cfg(feature = "windows-consent")]
 const INSTALL_PROTOCOL: u8 = include!("../../config/windows-service-revision");
 #[cfg(feature = "windows-consent")]

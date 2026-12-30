@@ -1,4 +1,4 @@
-//! File offers live only on the originating clipboard connection. The browser
+//! File offers live only on the originating connection. The browser
 //! selects by offer id and index. The server owns the path and validates sequential offsets.
 use anyhow::{Context, Result, ensure};
 use axum::extract::ws::Message;
@@ -9,7 +9,7 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 const CHUNK: usize = 256 * 1024;
-const MAX_FILE: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 128 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(120);
 
 #[cfg(target_os = "linux")]
@@ -40,43 +40,28 @@ struct Entry {
     sent: u64,
 }
 
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':'])
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
 fn open(path: PathBuf) -> Result<Entry> {
-    ensure!(path.is_absolute(), "relative path");
-    #[cfg(unix)]
-    ensure!(
-        unsafe { libc::geteuid() } != 0,
-        "downloads require a user session"
-    );
-    #[cfg(windows)]
-    ensure!(
-        matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_))),
-        "local drives only"
-    );
+    ensure!(crate::files::local(&path), "local path required");
     let meta = path.symlink_metadata()?;
-    ensure!(meta.is_file() && meta.len() <= MAX_FILE, "unsupported file");
-    #[cfg(target_os = "linux")]
-    {
-        let actual = path.canonicalize()?;
-        ensure!(
-            !["/proc", "/sys", "/dev"]
-                .iter()
-                .any(|p| actual.starts_with(p)),
-            "virtual file"
-        );
-    }
+    ensure!(
+        !crate::files::link(&meta) && meta.is_file() && meta.len() <= MAX_FILE,
+        "unsupported file"
+    );
+    #[cfg(unix)]
+    ensure!(crate::files::local(&path.canonicalize()?), "virtual file");
     let name = path
         .file_name()
         .context("missing name")?
         .to_string_lossy()
         .into_owned();
-    ensure!(
-        !name.contains(['/', '\\', ':'])
-            && !name
-                .chars()
-                .any(|c| c.is_control()
-                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
-        "invalid filename"
-    );
+    ensure!(valid_name(&name), "invalid filename");
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -100,7 +85,7 @@ fn open(path: PathBuf) -> Result<Entry> {
         );
     }
     ensure!(
-        actual.is_file() && actual.len() == meta.len(),
+        !crate::files::link(&actual) && actual.is_file() && actual.len() == meta.len(),
         "file changed"
     );
     Ok(Entry {
@@ -120,19 +105,38 @@ pub struct Offer {
 impl Offer {
     pub async fn create(paths: Vec<PathBuf>) -> Result<Self> {
         ensure!((1..=32).contains(&paths.len()), "unsupported file count");
-        let entries = tokio::task::spawn_blocking(move || {
+        let entries = crate::files::run(move || {
             paths
                 .into_iter()
                 .map(open)
                 .map(|r| r.map(Some))
                 .collect::<Result<Vec<_>>>()
         })
-        .await??;
-        Ok(Self {
+        .await?;
+        Ok(Self::new(entries))
+    }
+    pub(crate) async fn selected(path: PathBuf, size: u64, modified: SystemTime) -> Result<Self> {
+        let entry = crate::files::run(move || {
+            crate::files::check_directory(path.parent().context("missing folder")?)?;
+            let entry = open(path)?;
+            ensure!(
+                entry.size == size && entry.modified == modified,
+                "file changed"
+            );
+            Ok(entry)
+        })
+        .await?;
+        Ok(Self::new(vec![Some(entry)]))
+    }
+    fn new(entries: Vec<Option<Entry>>) -> Self {
+        Self {
             id: rand::random::<u64>() >> 12,
             entries,
             touched: Instant::now(),
-        })
+        }
+    }
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
     pub fn expired(&self) -> bool {
         self.touched.elapsed() >= TTL

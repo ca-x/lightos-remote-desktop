@@ -37,6 +37,7 @@ struct Session {
     stop: CancellationToken,
     clipboard_connected: AtomicBool,
     uploading: AtomicBool,
+    browsing: AtomicBool,
     clipboard_gate: Arc<crate::clipboard::Gate>,
     clipboard_tx: tokio::sync::mpsc::Sender<crate::clipboard::CopyRequest>,
     clipboard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::clipboard::CopyRequest>>>,
@@ -48,11 +49,25 @@ pub(crate) struct Scope {
 pub(crate) struct Lease {
     session: Arc<Session>,
 }
-pub(crate) struct UploadLease {
+#[derive(Clone, Copy)]
+pub(crate) enum FileChannel {
+    Upload,
+    Browse,
+}
+impl FileChannel {
+    fn slot(self, session: &Session) -> &AtomicBool {
+        match self {
+            Self::Upload => &session.uploading,
+            Self::Browse => &session.browsing,
+        }
+    }
+}
+pub(crate) struct FileLease {
+    channel: FileChannel,
     session: Arc<Session>,
     epoch: u64,
 }
-impl UploadLease {
+impl FileLease {
     pub(crate) fn current(&self) -> bool {
         let backend = &self.session.backend;
         !self.session.stop.is_cancelled()
@@ -61,17 +76,24 @@ impl UploadLease {
             && backend.lock_screen_epoch().is_none()
             && backend.privacy_epoch() == self.epoch
     }
-    pub(crate) fn cancellation(&self) -> CancellationToken {
-        self.session.stop.clone()
+    pub(crate) async fn expired(&self) {
+        while self.current() {
+            tokio::select! {
+                _ = self.session.stop.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     pub(crate) fn backend(&self) -> &dyn DesktopBackend {
         self.session.backend.as_ref()
     }
 }
-impl Drop for UploadLease {
+impl Drop for FileLease {
     fn drop(&mut self) {
-        self.session.uploading.store(false, Ordering::Release);
+        self.channel
+            .slot(&self.session)
+            .store(false, Ordering::Release);
     }
 }
 pub(crate) struct ClipboardLease {
@@ -155,6 +177,7 @@ impl Hub {
             stop: CancellationToken::new(),
             clipboard_connected: AtomicBool::new(false),
             uploading: AtomicBool::new(false),
+            browsing: AtomicBool::new(false),
             clipboard_gate: Arc::default(),
             clipboard_tx,
             clipboard_rx: Mutex::new(Some(clipboard_rx)),
@@ -189,18 +212,19 @@ impl Hub {
             session: session.clone(),
         })
     }
-    pub(crate) fn attach_upload(&self, token: &str) -> Option<UploadLease> {
+    pub(crate) fn attach_files(&self, token: &str, channel: FileChannel) -> Option<FileLease> {
         let current = self.current.lock().ok()?;
         let session = current.as_ref()?;
         if session.token != token
-            || session
-                .uploading
+            || channel
+                .slot(session)
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         {
             return None;
         }
-        let lease = UploadLease {
+        let lease = FileLease {
+            channel,
             session: session.clone(),
             epoch: session.backend.privacy_epoch(),
         };
