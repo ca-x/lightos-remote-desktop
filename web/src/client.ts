@@ -66,7 +66,7 @@ export function createClient(options: ClientOptions = {}) {
     lockScreenEpoch === null && !windowsConsent;
 
   const viewport = element("viewport");
-  const textBox = element("text");
+  const textBox = document.getElementById("text") as HTMLTextAreaElement | null;
   const controls = ["apply-size", "keyboard-capture", "send-shortcut"] as const;
   const listeners = new AbortController();
   const keyboard = createKeyboardInput({
@@ -444,10 +444,15 @@ export function createClient(options: ClientOptions = {}) {
     } else mobile?.focusDesktop();
   }
   let uploadAvailable=false;
+  let fileSession: string | undefined;
   let richClipboard=false,binaryClipboard=false;
+  function uploadToken() {
+    return uploadAvailable && ready && !connection.switching && !desktopPaused && !destroyed && lockScreenEpoch===null
+      ? fileSession ?? clipboardSession : null;
+  }
   const uploads=createUploads({
     signal:listeners.signal, message,
-    token:()=>uploadAvailable && ready && !connection.switching && !desktopPaused && !destroyed && lockScreenEpoch===null ? clipboardSession : null,
+    token:uploadToken, onStart:()=>setToolsOpen(false),
     pressure:()=>{
       const rtt=latestRtt??0;
       const floor=rttSamples.length ? Math.min(...rttSamples) : 0;
@@ -1339,6 +1344,7 @@ export function createClient(options: ClientOptions = {}) {
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
     const clipboardLocked = lockScreenEpoch !== null || desktopPaused || connection.switching;
     options.onControls?.({ ready: ready && !desktopPaused, clipboardLocked, remoteClipboardUnavailable,
+      canUpload: !!uploadToken(), fileSession: ready && !clipboardLocked ? fileSession : undefined,
       reconnectPortal: portalDesktop && desktopPaused && ready ? () => {
         if (ready && desktopPaused && !connection.switching) reopenDesktop("physical", selectedOutput);
       } : undefined, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,
@@ -1354,7 +1360,7 @@ export function createClient(options: ClientOptions = {}) {
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop: connection.switching || changingMonitor, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
-    for (const id of ["send-text", "clipboard-get", "clipboard-set", "paste-local"] as const) {
+    if (textBox) for (const id of ["send-text", "clipboard-get", "clipboard-set", "paste-local"] as const) {
       element(id).disabled = !ready || clipboardLocked ||
         (remoteClipboardUnavailable && (id === "clipboard-get" || id === "clipboard-set")) ||
         (id === "paste-local" && !navigator.clipboard?.read && !navigator.clipboard?.readText);
@@ -1472,7 +1478,7 @@ export function createClient(options: ClientOptions = {}) {
     decoderLimited = false;
     cancelTimer(videoScaleTimer); videoScaleTimer = null;
     clipboard.reset();
-    uploads.reset();uploadAvailable=false;richClipboard=false;
+    uploads.reset();uploadAvailable=false;fileSession=undefined;richClipboard=false;
     clipboardSession=null;clipboardSync=false;
     keyChords = false;
     imageClipboard = false; textClipboard = false; clipboardTextInput = false;
@@ -1794,6 +1800,7 @@ export function createClient(options: ClientOptions = {}) {
       remoteClipboardUnavailable = value.text_clipboard === false && !imageClipboard;
       clipboardTextInput = value.clipboard_text_input === true;
       uploadAvailable=value.upload===true;
+      fileSession=typeof value.file_session==="string" && /^[0-9a-f]{32}$/.test(value.file_session) ? value.file_session : undefined;
       richClipboard=value.rich_clipboard===true;
       binaryClipboard=value.clipboard_binary===true;
       clipboardSession=typeof value.clipboard_session==="string"&&/^[0-9a-f]{32}$/.test(value.clipboard_session)?value.clipboard_session:null;
@@ -2028,7 +2035,7 @@ export function createClient(options: ClientOptions = {}) {
     } else if (value.type === "video_config" && typeof value.codec === "string") {
       if (!peer?.playing) void configureVideo(value);
     } else if (value.type === "clipboard" && typeof value.text === "string") {
-      if (!clipboardPending) return;
+      if (!textBox || !clipboardPending) return;
       clipboardPending = false;
       if (validText(value.text)) {
         textBox.value = value.text;
@@ -2642,9 +2649,11 @@ export function createClient(options: ClientOptions = {}) {
   });
   listen(canvas, "compositionstart", (event) => { if (usesRemoteInput() || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
   listen(canvas, "compositionend", (event) => { composing = false;if (!usesRemoteInput() && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
-  listen(textBox, "compositionstart", () => { composing = true; });
-  listen(textBox, "compositionend", () => { composing = false; });
-  listen(textBox, "blur", () => { composing = false; });
+  if (textBox) {
+    listen(textBox, "compositionstart", () => { composing = true; });
+    listen(textBox, "compositionend", () => { composing = false; });
+    listen(textBox, "blur", () => { composing = false; });
+  }
   listen(document,"pointerdown",()=>{clipboardKeyEvent=null;},{capture:true});
   // Native browser/Electron menu accelerators can invoke Copy/Cut without
   // delivering the matching keydown. Never copy the hidden IME sentinel.
@@ -3095,14 +3104,16 @@ export function createClient(options: ClientOptions = {}) {
     if (requestSize(width, height)) message("Resize requested; waiting for the server.");
     publishSessionView();
   });
-  listen(element("send-text"), "click", () => { if (!composing) typeText(textBox.value); });
-  listen(element("clipboard-get"), "click", () => {
-    clipboardPending = send({ type: "clipboard_get" });
-  });
-  listen(element("clipboard-set"), "click", () => {
-    if (validText(textBox.value) && send({ type: "clipboard_set", text: textBox.value })) message("Remote clipboard update requested.");
-  });
-  listen(element("paste-local"), "click", () => { localPasteShift = false; void clipboard.read(true, false, () => setToolsOpen(false, true)); });
+  if (textBox) {
+    listen(element("send-text"), "click", () => { if (!composing) typeText(textBox.value); });
+    listen(element("clipboard-get"), "click", () => {
+      clipboardPending = send({ type: "clipboard_get" });
+    });
+    listen(element("clipboard-set"), "click", () => {
+      if (validText(textBox.value) && send({ type: "clipboard_set", text: textBox.value })) message("Remote clipboard update requested.");
+    });
+    listen(element("paste-local"), "click", () => { localPasteShift = false; void clipboard.read(true, false, () => setToolsOpen(false, true)); });
+  }
 
   function destroy() {
     preview.destroy();

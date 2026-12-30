@@ -246,7 +246,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 .session-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; background: #000; }
 .session-loading canvas { width: 84px; height: 84px; }
-#clipboard-section .clipboard-notice {
+:is(#clipboard-section, #drawer-input) .clipboard-notice {
   display: grid;
   justify-items: start;
   gap: 6px;
@@ -257,8 +257,8 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   overflow-wrap: anywhere;
 }
 #clipboard-section .mobile-settings-rows .clipboard-notice { padding-inline: 0; }
-#clipboard-section .clipboard-notice button { background: var(--selected); color: var(--text); font-weight: 550; }
-#clipboard-section .clipboard-notice button:active { background: var(--pressed); }
+:is(#clipboard-section, #drawer-input) .clipboard-notice button { background: var(--selected); color: var(--text); font-weight: 550; }
+:is(#clipboard-section, #drawer-input) .clipboard-notice button:active { background: var(--pressed); }
 #settings-section :is(p, #restore-display) { margin: 0 0 12px; }
 #settings-section #restore-display { width: 100%; }
 

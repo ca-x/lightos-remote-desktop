@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { ChevronRight, Clipboard, Expand, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
+import { ChevronRight, Download, Expand, FileUp, Folder, FolderUp, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
+import { FileBrowser } from "./FileBrowser";
 import { DesktopDrawerHandle } from "./DesktopDrawerHandle";
 import { ModePicker } from "./ControlSettings";
 import { useTranslation } from "react-i18next";
@@ -13,8 +14,7 @@ import "./desktop-toolbar.css";
 
 const tabs = [
   { id: "display", label: "displayMenu", icon: Monitor },
-  { id: "input", label: "inputSettings", icon: Keyboard },
-  { id: "clipboard", label: "clipboardMenu", icon: Clipboard },
+  { id: "files", label: "files", icon: Folder },
   { id: "general", label: "general", icon: SlidersHorizontal },
 ] as const;
 export type DesktopToolTab = (typeof tabs)[number]["id"];
@@ -65,26 +65,30 @@ interface DesktopToolbarProps {
   status: Record<string, string>;
   invoke: (id: string) => void;
   choose: (id: string, value: string) => void;
-  editShortcuts: () => void;
   setRemoteInput: (enabled: boolean) => void;
   mobileControls?: { showKeyboard: () => void; shortcuts: boolean; toggleShortcuts: () => void;
+    shortcutEditor: ReactNode; editShortcuts: () => void;
     changeLayout: (mobile: boolean) => void; homeHref: string; homeLabel: string; leaveForHome: MouseEventHandler<HTMLAnchorElement> };
   displaySettings: ReactNode;
-  shortcutEditor: ReactNode;
   clipboardSettings: ReactNode;
   appearanceSettings: ReactNode;
   about: ReactNode;
 }
 
-export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, editShortcuts, setRemoteInput, mobileControls,
-    displaySettings, shortcutEditor, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
+export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, setRemoteInput, mobileControls,
+    displaySettings, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  useLayoutEffect(() => {
+    if (!open || tab !== "files" || !controls.fileSession) setBrowsing(false);
+  }, [open, tab, controls.fileSession]);
   const shortcutHost = useRef<HTMLDivElement>(null);
+  const shortcutEditor = mobileControls?.shortcutEditor;
   const editing = !!shortcutEditor;
   const wasEditing = useRef(false);
   useLayoutEffect(() => {
-    if (open && tab === "input" && editing !== wasEditing.current) {
+    if (open && tab === "general" && editing !== wasEditing.current) {
       const focus = editing ? shortcutHost.current?.querySelector<HTMLButtonElement>("header button")
         : document.getElementById("drawer-edit-shortcuts");
       focus?.focus();
@@ -155,21 +159,25 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
               </DrawerGroup>}
               {displaySettings}
             </DrawerPage>
-            <DrawerPage label={t("inputSettings")}>
-              <DrawerGroup title={t("keyboardMenu")}>
-                <Toggle label={t("remoteInput")} checked={view.remoteInput ?? true} disabled={!controls.ready} onClick={() => setRemoteInput(!(view.remoteInput ?? true))} />
-                {!editing && <Action id="drawer-edit-shortcuts" label={t("shortcutSettings")} opens onClick={editShortcuts} />}
+            <DrawerPage label={t("files")}>
+              <DrawerGroup title={t("toRemote")}>
+                <Action label={t("uploadFiles")} trailing={<FileUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-files")} />
+                <Action label={t("uploadDirectory")} trailing={<FolderUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-directory")} />
               </DrawerGroup>
-              {editing && <div ref={shortcutHost} className="desktop-drawer-shortcuts">{shortcutEditor}</div>}
-            </DrawerPage>
-            <DrawerPage label={t("clipboardMenu")}>
-              {clipboardSettings}
-              <DrawerGroup title={t("files")}>
-                <Action label={t("uploadFiles")} disabled={!controls.ready} onClick={() => invoke("upload-files")} />
-                <Action label={t("uploadDirectory")} disabled={!controls.ready} onClick={() => invoke("upload-directory")} />
+              <DrawerGroup title={t("fromRemote")}>
+                <Action label={t("browseFiles")} trailing={<Download size={17} />} disabled={!controls.fileSession} onClick={() => setBrowsing(true)} />
               </DrawerGroup>
+              {controls.ready && !controls.clipboardLocked && !controls.fileSession && <p className="desktop-drawer-hint">{t("fileUpdate")}</p>}
+              {browsing && open && tab === "files" && controls.fileSession &&
+                <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
             </DrawerPage>
             <DrawerPage label={t("general")}>
+              <DrawerGroup title={t("inputAndClipboard")} id="drawer-input">
+                <Toggle label={t("remoteInput")} checked={view.remoteInput ?? true} disabled={!controls.ready} onClick={() => setRemoteInput(!(view.remoteInput ?? true))} />
+                {clipboardSettings}
+                {mobileControls && !editing && <Action id="drawer-edit-shortcuts" label={t("shortcutToolbarSettings")} opens onClick={mobileControls.editShortcuts} />}
+              </DrawerGroup>
+              {editing && <div ref={shortcutHost} className="desktop-drawer-shortcuts">{shortcutEditor}</div>}
               {appearanceSettings}
               <DrawerGroup title={t("session")}>
                 <details className="desktop-drawer-disclosure" onToggle={event => setDetailsOpen(event.currentTarget.open)}>

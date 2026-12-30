@@ -123,7 +123,7 @@
 }
 .desktop-drawer-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
   border-radius: 11px;
   padding: 3px;
@@ -255,9 +255,6 @@
 .desktop-drawer-footer-action { position: relative; padding: 6px 11px; }
 .desktop-drawer-footer-action button { padding: 4px 0; background: transparent; min-height: 30px; }
 .desktop-drawer-scroll #apply-size, .desktop-drawer-scroll #send-text { color: var(--surface); background: var(--text); font-weight: 570; }
-.desktop-drawer-scroll #clipboard-section .text-controls { padding: 10px; }
-.desktop-drawer-scroll #text { width: 100%; min-height: 112px; }
-.desktop-drawer-scroll .clipboard-actions button { min-height: 36px; white-space: normal; height: auto; padding: 6px; line-height: 1.3; }
 .desktop-drawer-scroll .about-brand { padding: 12px 11px 4px; gap: 10px; }
 .desktop-drawer-scroll .about-brand h3 { margin: 0 0 3px; font-size: 15px; }
 .desktop-drawer-scroll .about-brand img { width: 36px; height: 36px; border-radius: 9px; }
@@ -267,7 +264,6 @@
 .desktop-drawer-shortcuts .shortcut-editor { max-height: none; height: auto; }
 .desktop-drawer-shortcuts .shortcut-list { overflow: visible; }
 .desktop-drawer-shortcuts .shortcut-editor .custom-select { min-width: 110px; }
-.desktop-drawer-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 380px) {
   .desktop-drawer-panel { --drawer-pad: 12px; }
   .desktop-drawer-tabs button { gap: 3px; font-size: 11px; }

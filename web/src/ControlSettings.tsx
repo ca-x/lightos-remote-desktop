@@ -91,7 +91,7 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
   const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
   return <>
     <section className="settings-section dock-choices">{strategy}{mode}{inputPickers}
-      <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutSettings")}<ChevronRight size={16}/></button>
+      <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutToolbarSettings")}<ChevronRight size={16}/></button>
       {syncFailed && <p role="status">{t("syncRetry")}</p>}
     </section>
     <section className="settings-section"><h3>{t("deviceAndAudio")}</h3>

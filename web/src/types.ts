@@ -28,6 +28,8 @@ export interface ControlState {
   protectedDesktop?: boolean;
   reconnectPortal?: () => void;
   clipboardLocked?: boolean;
+  canUpload?: boolean;
+  fileSession?: string;
   remoteClipboardUnavailable?: boolean;
   windowsInputRestricted?: boolean;
   requestSecurityOptions?: () => void;

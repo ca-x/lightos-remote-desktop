@@ -3,7 +3,7 @@ import "./uploads.css";
 type Item = {path:string; file?:File};
 type Batch = {items:Item[]; token:string; panel:HTMLElement; status:HTMLElement; title:HTMLElement;
   retry:HTMLButtonElement; progress:HTMLProgressElement; stop:AbortController; timer?:number; running:boolean};
-type Options = { token:()=>string|null; signal:AbortSignal; pressure:()=>number; message:(text:string)=>void };
+type Options = { onStart:()=>void; token:()=>string|null; signal:AbortSignal; pressure:()=>number; message:(text:string)=>void };
 const delay = (ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const size = (n:number)=> n<1024 ? n+" B" : n<1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
 
@@ -55,7 +55,8 @@ async function transmit(job:Batch,pressure:Options["pressure"]) {
       job.progress.value=1;
       job.title.textContent="上传完成";
       job.title.removeAttribute("title");
-      job.status.textContent=(ack.opened?"已保存到 ":"请打开 ")+"Downloads/"+ack.folder;
+      const item=ack.name || ack.folder;
+      job.status.textContent="已保存到 Downloads"+(item?"/"+item:"");
     } else error="无法保存，请检查重名、文件名和剩余空间";
   };
   const check=()=>{
@@ -162,6 +163,7 @@ export function createUploads(options:Options) {
     const token=options.token();
     if(!token)return options.message("需要已解锁的远端桌面和控制权");
     if(jobs.size>=12)return options.message("上传队列已满");
+    options.onStart();
     const panel=document.createElement("section");
     const head=document.createElement("div");
     const title=document.createElement("strong");

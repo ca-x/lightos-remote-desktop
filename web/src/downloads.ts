@@ -1,7 +1,27 @@
 import i18n from "./i18n";
 
 type Item = {name:string; size:number};
-type Transfer = {index:number; received:number; parts:ArrayBuffer[]};
+export type Transfer = {index:number; received:number; parts:ArrayBuffer[]};
+
+export function saveDownload(name:string,parts:ArrayBuffer[]) {
+  const link=document.createElement("a");
+  const url=URL.createObjectURL(new Blob(parts,{type:"application/octet-stream"}));
+  link.href=url;link.download=name;
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+
+// Both the file picker and clipboard use sequential, offer-bound packets.
+export function appendDownload(current:Transfer,offer:number,size:number,data:ArrayBuffer) {
+  if(data.byteLength<17 || new Uint8Array(data)[0]!==6)return false;
+  const view=new DataView(data);
+  if(Number(view.getBigUint64(1,true))!==offer || view.getUint32(9,true)!==current.index)return false;
+  const length=data.byteLength-17;
+  if(view.getUint32(13,true)!==current.received || length!==Math.min(size-current.received,256*1024))return false;
+  current.parts.push(data.slice(17));
+  current.received+=length;
+  return true;
+}
 
 // One outstanding chunk per connection bounds the data in flight on cancel.
 // File lists and bytes stay in this tab and never enter the account relay.
@@ -95,21 +115,13 @@ export function createDownloads(send:(command:Record<string,unknown>)=>boolean, 
     const view=new DataView(data);
     if(Number(view.getBigUint64(1,true))!==offer || view.getUint32(9,true)!==current.index)return true;
     const {name,size}=items[current.index];
-    const length=data.byteLength-17;
-    if(view.getUint32(13,true)!==current.received || length!==Math.min(size-current.received,256*1024)){
-      fail();return true;
-    }
-    current.parts.push(data.slice(17));current.received+=length;
+    if(offer===null || !appendDownload(current,offer,size,data)){fail();return true;}
     if(current.received<size){
       status.textContent=Math.floor(100*current.received/size)+"%";
       request();return true;
     }
     clearTimeout(timeout);
-    const link=document.createElement("a");
-    const url=URL.createObjectURL(new Blob(current.parts,{type:"application/octet-stream"}));
-    link.href=url;link.download=name;
-    document.body.append(link);link.click();link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    saveDownload(name,current.parts);
     buttons[current.index].closest("div")?.remove();
     for(const button of buttons)button.disabled=false;
     current=null;status.textContent="";

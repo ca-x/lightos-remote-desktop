@@ -40,7 +40,7 @@ describe("React shell and settings drawer", () => {
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
     const drawer = await screen.findByRole("dialog", { name: "Settings" });
-    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Input", "Clipboard", "General"]);
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Files", "General"]);
     expect(within(drawer).getByRole("tab", { name: "Display", selected: true })).toBeDefined();
     expect(within(drawer).getByRole("switch", { name: "Fit picture to screen", checked: false })).toBeDefined();
     expect(within(drawer).getByRole("switch", { name: "Play remote audio" })).toBeDefined();
@@ -75,7 +75,7 @@ describe("React shell and settings drawer", () => {
   it("keeps client controls mounted while settings are closed and preserves values across tabs", async () => {
     render(<App />);
     await waitFor(() => expect(createClient).toHaveBeenCalledTimes(1));
-    for (const id of ["video-codec", "encoder-backend", "width", "height", "text", "shortcut-key"]) expect(document.getElementById(id)).not.toBeNull();
+    for (const id of ["video-codec", "encoder-backend", "width", "height", "shortcut-key"]) expect(document.getElementById(id)).not.toBeNull();
     const width = document.getElementById("width") as HTMLInputElement;
     width.value = "1920";
     fireEvent.click(screen.getByRole("button", { name: "Open desktop tools" }));
@@ -111,7 +111,7 @@ describe("React shell and settings drawer", () => {
     expect(screen.getByRole("button", { name: "Open desktop tools" })).toBe(handle);
     fireEvent.click(handle!);
     const drawer = await screen.findByRole("dialog", { name: "Settings" });
-    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Input", "Clipboard", "General"]);
+    expect(within(drawer).getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Display", "Files", "General"]);
     const picker = within(drawer).getByRole("group", { name: "Controls" });
     const keyboard = within(drawer).getByRole("button", { name: "Open system keyboard" });
     expect(within(picker).getByRole("button", { name: "PC", pressed: true })).toBeDefined();
@@ -122,8 +122,9 @@ describe("React shell and settings drawer", () => {
     expect(keyboard.closest("section")?.nextElementSibling).toBe(within(drawer).getByRole("region", { name: "Picture" }));
     expect(within(drawer).getByRole("switch", { name: "Fit picture to screen" })).toBeDefined();
     expect(document.querySelector(".remote-toolbar, .session-menubar, .settings-tabs")).toBeNull();
-    fireEvent.click(within(drawer).getByRole("tab", { name: "Clipboard" }));
-    expect(within(drawer).getByRole("textbox", { name: "Text input / clipboard" })).toBe(clipboard);
+    fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
+    expect(within(drawer).getByRole("button", { name: "Shortcut toolbar settings" })).toBeDefined();
+    expect(within(drawer).queryByRole("textbox", { name: "Text input / clipboard" })).toBeNull();
     expect(clipboard.value).toBe("draft");
     fireEvent.click(within(drawer).getByRole("tab", { name: "Display" }));
     expect(document.getElementById("width")).toBe(width);
@@ -154,7 +155,7 @@ describe("React shell and settings drawer", () => {
     act(() => session.onControls?.({ ready: true, wanted: true, audioAvailable: false, audioEnabled: false,
       resizeAvailable: true, desktopMode: "virtual", switchingDesktop: false, refreshingDesktops: false, choices: [], outputs: [] }));
     expect(keyboard.disabled).toBe(false);
-    fireEvent.click(within(drawer).getByRole("tab", { name: "Input" }));
+    fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
     const inputMode = within(drawer).getByRole("switch", { name: "Use remote input method", checked: true });
     fireEvent.click(inputMode);
     expect(setRemoteInput).toHaveBeenLastCalledWith(false);
@@ -191,16 +192,18 @@ describe("React shell and settings drawer", () => {
     const drawer = await screen.findByRole("dialog", { name: "Settings" });
     expect(within(drawer).queryByRole("group", { name: "Controls" })).toBeNull();
     expect(within(drawer).queryByRole("button", { name: "Open system keyboard" })).toBeNull();
-    expect(within(drawer).queryByRole("switch", { name: "Desktop shortcuts" })).toBeNull();
+    expect(within(drawer).queryByRole("switch", { name: "Shortcut toolbar" })).toBeNull();
     expect(within(drawer).getByRole("button", { name: "Fullscreen" })).toBeTruthy();
     expect(within(drawer).getByRole("button", { name: "Video transport" })).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole("tab", { name: "Clipboard" }));
-    expect(within(drawer).getByRole("textbox", { name: "Text input / clipboard" })).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole("tab", { name: "Input" }));
-    const input = within(drawer).getByRole("tabpanel", { name: "Input" });
-    expect(within(input).getByRole("switch", { name: "Use remote input method" })).toBeTruthy();
-    expect(within(input).getAllByRole("button").map(button => button.textContent?.trim())).toEqual(["Customize shortcuts"]);
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Files" }));
+    for (const name of ["Upload files", "Upload folder", "Download files"]) {
+      expect(within(drawer).getByRole("button", { name })).toBeDefined();
+    }
     fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
+    expect(within(drawer).getByRole("switch", { name: "Use remote input method" })).toBeDefined();
+    expect(within(drawer).getByRole("switch", { name: "Automatically sync clipboard across devices" })).toBeDefined();
+    expect(within(drawer).queryByRole("button", { name: "Shortcut toolbar settings" })).toBeNull();
+    expect(document.getElementById("text")).toBeNull();
     expect(screen.getAllByRole("dialog")).toEqual([drawer]);
     expect(within(drawer).getByRole("heading", { name: "LightOS Remote Desktop" })).toBeTruthy();
     expect(within(drawer).getByRole("link", { name: "Release notes" }).getAttribute("href")).toContain("/releases");

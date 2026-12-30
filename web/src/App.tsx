@@ -489,11 +489,15 @@ function Workspace({opening}: AppProps) {
     </div>
     <DesktopToolbar enabled={drawerMode} open={open} onOpen={() => { lifecycle.current?.prepareTools(); setOpen(true); }} onClose={() => close()}
       tab={desktopTab} onTabChange={setDesktopTab} controls={controls} view={view} status={status} invoke={invoke} choose={choose}
-      displaySettings={displayFields.dialog} clipboardSettings={clipboardFields.dialog}
-      appearanceSettings={preferences.dialog} about={about.dialog} shortcutEditor={!showDeck && editor}
-      editShortcuts={() => setEditingShortcuts(true)} setRemoteInput={value => lifecycle.current?.setRemoteInput(value)}
+      displaySettings={displayFields.dialog}
+      clipboardSettings={<>
+        <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />
+        <ClipboardNotice controls={controls} state={clipboardState} />
+      </>}
+      appearanceSettings={preferences.dialog} about={about.dialog} setRemoteInput={value => lifecycle.current?.setRemoteInput(value)}
       mobileControls={mobile && landscape ? { showKeyboard: () => { flushSync(() => close()); lifecycle.current?.showSystemKeyboard(); },
         shortcuts: landscapeShortcuts, toggleShortcuts: () => { setLandscapeShortcuts(!landscapeShortcuts); close(); },
+        shortcutEditor: editor, editShortcuts: () => setEditingShortcuts(true),
         changeLayout: changeMode, homeHref, homeLabel, leaveForHome } : undefined} />
     <div hidden aria-hidden="true">
       <button type="button" id="audio" /><button type="button" id="fullscreen" /><button type="button" id="landscape-keyboard" />
@@ -521,7 +525,7 @@ function Workspace({opening}: AppProps) {
           {keyboardFields.dialog}{clipboardFields.dock}
         </div><Scrollbars target={utilityScroll} axis="y" /></div>
       </DialogPanel></div>
-    </Dialog> : <div hidden>{keyboardFields.dialog}</div>}
+    </Dialog> : <div hidden>{keyboardFields.dialog}{mobile && clipboardFields.dialog}</div>}
     {keyboardFields.render(
       <section id="keyboard-section" hidden={utility !== "keyboard"} className="settings-section">
         <button id="keyboard-capture" hidden type="button" aria-pressed="false" disabled={!controls.ready} />
@@ -531,23 +535,19 @@ function Workspace({opening}: AppProps) {
         <button id="send-shortcut" type="button" disabled={!controls.ready}>{t("sendChord")}</button>
       </section>
     )}
-    {clipboardFields.render(
-      <div hidden={!drawerMode && utility !== "clipboard"}>
-        <SettingsGroup mobile={!drawerMode} id="clipboard-section" title={drawerMode ? t("clipboard") : undefined}>
-          {drawerMode
-            ? <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />
-            : <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onChange={toggleClipboard} />}
-          <ClipboardNotice controls={controls} state={clipboardState} />
-          <div className="text-controls"><label htmlFor="text" className={drawerMode ? "desktop-drawer-visually-hidden" : undefined}>{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" placeholder={drawerMode ? t("clipboardPlaceholder") : undefined} />
-            <div className="clipboard-actions">
-              <button id="send-text" type="button" disabled={clipboardLocked}>{t("sendText")}</button>
-              <button id="clipboard-get" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("getClipboard")}</button>
-              <button id="clipboard-set" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("setClipboard")}</button>
-              <button id="paste-local" type="button" disabled={clipboardLocked || pasteUnavailable}>{t("pasteLocal")}</button>
-            </div>
+    {mobile && clipboardFields.render(
+      <SettingsGroup mobile id="clipboard-section" hidden={drawerMode || utility !== "clipboard"}>
+        <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onChange={toggleClipboard} />
+        <ClipboardNotice controls={controls} state={clipboardState} />
+        <div className="text-controls"><label htmlFor="text">{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" />
+          <div className="clipboard-actions">
+            <button id="send-text" type="button" disabled={clipboardLocked}>{t("sendText")}</button>
+            <button id="clipboard-get" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("getClipboard")}</button>
+            <button id="clipboard-set" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("setClipboard")}</button>
+            <button id="paste-local" type="button" disabled={clipboardLocked || pasteUnavailable}>{t("pasteLocal")}</button>
           </div>
-        </SettingsGroup>
-      </div>
+        </div>
+      </SettingsGroup>
     )}
     {strategyField.render(<div className="stream-fields">
       <div className="preference-field">
