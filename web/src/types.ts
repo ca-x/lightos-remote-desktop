@@ -28,7 +28,7 @@ export interface ControlState {
   protectedDesktop?: boolean;
   reconnectPortal?: () => void;
   clipboardLocked?: boolean;
-  canUpload?: boolean;
+  upload?: import("./uploads").UploadTarget;
   fileSession?: string;
   remoteClipboardUnavailable?: boolean;
   windowsInputRestricted?: boolean;

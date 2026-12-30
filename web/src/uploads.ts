@@ -1,13 +1,14 @@
 import "./uploads.css";
 
-type Item = {path:string; file?:File};
-type Batch = {items:Item[]; token:string; panel:HTMLElement; status:HTMLElement; title:HTMLElement;
+export type UploadItem = {path:string; file?:File};
+export type UploadTarget = {session:string; send:(items:UploadItem[])=>void};
+type Batch = {items:UploadItem[]; token:string; panel:HTMLElement; status:HTMLElement; title:HTMLElement;
   retry:HTMLButtonElement; progress:HTMLProgressElement; stop:AbortController; timer?:number; running:boolean};
 type Options = { onStart:()=>void; token:()=>string|null; signal:AbortSignal; pressure:()=>number; message:(text:string)=>void };
 const delay = (ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const size = (n:number)=> n<1024 ? n+" B" : n<1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
 
-async function walk(entry:FileSystemEntry, prefix:string, out:Item[], stop:AbortSignal) {
+async function walk(entry:FileSystemEntry, prefix:string, out:UploadItem[], stop:AbortSignal) {
   stop.throwIfAborted();
   if(out.length>=10000 || prefix.split("/").length>48) throw Error("每批最多 10000 项、48 层目录");
   const path=prefix+entry.name;
@@ -23,6 +24,17 @@ async function walk(entry:FileSystemEntry, prefix:string, out:Item[], stop:Abort
       for (const child of entries) await walk(child,path+"/",out,stop);
     }
   } else throw Error("无法读取此文件");
+}
+
+export async function readDrop(data:DataTransfer, stop:AbortSignal):Promise<UploadItem[]> {
+  // Snapshot every root before the browser revokes the drag data store.
+  const items=Array.from(data.items).filter(item=>item.kind==="file");
+  const entries=items.map(item=>item.webkitGetAsEntry?.()).filter((e):e is FileSystemEntry=>!!e);
+  if(!entries.length)return Array.from(data.files,file=>({file,path:file.webkitRelativePath||file.name}));
+  if(entries.length!==items.length)throw Error("有文件无法读取，请重新选择");
+  const result:UploadItem[]=[];
+  for(const entry of entries)await walk(entry,"",result,stop);
+  return result;
 }
 
 // Resolve only after the receiver has closed the batch. Limit unacknowledged
@@ -159,7 +171,7 @@ export function createUploads(options:Options) {
     pending.push(job);
     void drain();
   }
-  async function add(files:File[],entries:FileSystemEntry[]=[]) {
+  async function add(source:UploadItem[]|DataTransfer) {
     const token=options.token();
     if(!token)return options.message("需要已解锁的远端桌面和控制权");
     if(jobs.size>=12)return options.message("上传队列已满");
@@ -184,11 +196,7 @@ export function createUploads(options:Options) {
     close.onclick=()=>remove(job);
     retry.onclick=()=>queue(job);
     try {
-      if(entries.length) {
-        for(const entry of entries)await walk(entry,"",job.items,job.stop.signal);
-      } else {
-        job.items=files.map(file=>({file,path:file.webkitRelativePath||file.name}));
-      }
+      job.items=Array.isArray(source)?source:await readDrop(source,job.stop.signal);
       if(!job.items.length || job.items.length>10000)throw Error("请选择 1 到 10000 个文件或文件夹");
       queue(job);
     } catch(error) {
@@ -201,7 +209,7 @@ export function createUploads(options:Options) {
   }
   const signal=options.signal;
   window.addEventListener("dragover",e=>{
-    if(!e.dataTransfer?.types.includes("Files"))return;
+    if(e.defaultPrevented || !e.dataTransfer?.types.includes("Files"))return;
     e.preventDefault();
     e.dataTransfer.dropEffect=options.token()?"copy":"none";
     overlay.hidden=!options.token();
@@ -210,24 +218,18 @@ export function createUploads(options:Options) {
   window.addEventListener("drop",e=>{
     overlay.hidden=true;
     const data=e.dataTransfer;
-    if(!data?.types.includes("Files"))return;
+    if(e.defaultPrevented || !data?.types.includes("Files"))return;
     e.preventDefault();
-    // Browsers revoke the drag data store as soon as this event returns.
-    const items=Array.from(data.items).filter(item=>item.kind==="file");
-    const entries=items.map(item=>item.webkitGetAsEntry?.()).filter((e):e is FileSystemEntry=>!!e);
-    if(entries.length && entries.length!==items.length)return options.message("有文件无法读取，请重新选择");
-    void add(Array.from(data.files),entries);
+    void add(data);
   },{signal});
-  for(const name of ["upload-files","upload-directory"]){
-    const picker=document.getElementById(name) as HTMLInputElement|null;
-    if(!picker)continue;
-    picker.webkitdirectory=name==="upload-directory";
-    picker.addEventListener("change",()=>{
-      const files=Array.from(picker.files??[]);
-      picker.value="";
-      if(files.length)void add(files);
-    },{signal});
+  function target():UploadTarget|undefined {
+    const session=options.token();
+    if(!session)return;
+    return {session,send(items){
+      // A picker opened by the previous controller cannot send after reconnect.
+      if(options.token()===session)void add(items);
+    }};
   }
   signal.addEventListener("abort",reset,{once:true});
-  return {reset};
+  return {reset,target};
 }

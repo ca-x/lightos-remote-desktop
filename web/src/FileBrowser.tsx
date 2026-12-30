@@ -14,7 +14,7 @@ type Listing = {
 type Downloading = Transfer & { item: Item; offer?: number };
 type Notice = "folderError" | "fileError" | "fileSaved" | "fileDisconnected";
 
-function size(bytes: number) {
+export function fileSize(bytes: number) {
   const unit = Math.min(4, Math.floor(Math.log2(Math.max(bytes, 1)) / 10));
   return (bytes / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit];
 }
@@ -151,7 +151,7 @@ export function FileBrowser({session, close}: {session: string; close: () => voi
               }}>
               <Icon size={17} className={entry.folder ? "file-folder" : ""} />
               <bdi>{entry.name}</bdi>
-              {entry.folder ? <ChevronRight size={14} /> : <span>{size(entry.size)}</span>}
+              {entry.folder ? <ChevronRight size={14} /> : <span>{fileSize(entry.size)}</span>}
             </button>;
           })}
           {(!listing || !listing.items.length) && <p>{loading ? t("fileLoading") : listing ? t("folderEmpty") : ""}</p>}
@@ -166,7 +166,7 @@ export function FileBrowser({session, close}: {session: string; close: () => voi
       <footer>
         <div role="status">{progress !== undefined ? <>
           <span>{Math.floor(progress*100)}% · {item?.name}</span><progress value={progress} max={1} />
-        </> : notice ? t(notice) : tooBig ? t("fileTooBig", {size:size(listing!.maxSize)}) :
+        </> : notice ? t(notice) : tooBig ? t("fileTooBig", {size:fileSize(listing!.maxSize)}) :
           item ? <bdi>{item.name}</bdi> : t("fileSelect")}</div>
         {progress !== undefined ? <button type="button" onClick={cancel}>{t("cancelDownload")}</button>
           : <button type="button" className="file-save" disabled={!canDownload} onClick={download}><Download size={15}/>{t("download")}</button>}

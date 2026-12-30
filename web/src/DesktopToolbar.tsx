@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, Tab, TabGroup, TabList, TabPanel, TabPanels } from "@headlessui/react";
-import { ChevronRight, Download, Expand, FileUp, Folder, FolderUp, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
+import { ChevronRight, Download, Expand, FileUp, Folder, Keyboard, Monitor, Shrink, SlidersHorizontal, X } from "lucide-react";
+import { UploadPicker } from "./UploadPicker";
 import { FileBrowser } from "./FileBrowser";
 import { DesktopDrawerHandle } from "./DesktopDrawerHandle";
 import { ModePicker } from "./ControlSettings";
@@ -83,6 +84,10 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
+  const [picking, setPicking] = useState(false);
+  useLayoutEffect(() => {
+    if (!open || tab !== "files" || !controls.upload) setPicking(false);
+  }, [open, tab, controls.upload?.session]);
   useLayoutEffect(() => {
     if (!open || tab !== "files" || !controls.fileSession) setBrowsing(false);
   }, [open, tab, controls.fileSession]);
@@ -167,14 +172,15 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
             </DrawerPage>
             <DrawerPage label={t("files")}>
               {fileSetup}
-              {(!fileSetup || controls.canUpload) && <DrawerGroup title={t("toRemote")}>
-                <Action label={t("uploadFiles")} trailing={<FileUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-files")} />
-                <Action label={t("uploadDirectory")} trailing={<FolderUp size={17} />} disabled={!controls.canUpload} onClick={() => invoke("upload-directory")} />
+              {(!fileSetup || controls.upload) && <DrawerGroup title={t("toRemote")}>
+                <Action label={t("uploadFiles")} trailing={<FileUp size={17} />} disabled={!controls.upload} onClick={() => setPicking(true)} />
               </DrawerGroup>}
               {!fileSetup && <DrawerGroup title={t("fromRemote")}>
                 <Action label={t("browseFiles")} trailing={<Download size={17} />} disabled={!controls.fileSession} onClick={() => setBrowsing(true)} />
               </DrawerGroup>}
               {controls.clipboardLocked && controls.ready && <p className="desktop-drawer-hint" role="status">{t("filesLocked")}</p>}
+              {picking && open && tab === "files" && controls.upload &&
+                <UploadPicker key={controls.upload.session} target={controls.upload} close={() => setPicking(false)} />}
               {browsing && open && tab === "files" && controls.fileSession &&
                 <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
             </DrawerPage>

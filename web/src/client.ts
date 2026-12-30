@@ -1344,7 +1344,7 @@ export function createClient(options: ClientOptions = {}) {
       ? {showAfter: connection.recovery.interruption + 8000, retryAt: connection.recovery.retryAt, retry: connection.recovery.retry} : undefined;
     const clipboardLocked = lockScreenEpoch !== null || desktopPaused || connection.switching;
     options.onControls?.({ ready: ready && !desktopPaused, clipboardLocked, remoteClipboardUnavailable,
-      canUpload: !!uploadToken(), fileSession: ready && !clipboardLocked ? fileSession : undefined,
+      upload: uploads.target(), fileSession: ready && !clipboardLocked ? fileSession : undefined,
       reconnectPortal: portalDesktop && desktopPaused && ready ? () => {
         if (ready && desktopPaused && !connection.switching) reopenDesktop("physical", selectedOutput);
       } : undefined, authorizationPending, protectedDesktop, windowsInputRestricted, wanted: connection.wanted, waitingForFrame,

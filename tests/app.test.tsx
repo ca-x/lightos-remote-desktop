@@ -196,7 +196,8 @@ describe("React shell and settings drawer", () => {
     expect(within(drawer).getByRole("button", { name: "Fullscreen" })).toBeTruthy();
     expect(within(drawer).getByRole("button", { name: "Video transport" })).toBeTruthy();
     fireEvent.click(within(drawer).getByRole("tab", { name: "Files" }));
-    for (const name of ["Upload files", "Upload folder", "Download files"]) {
+    expect(within(drawer).queryByRole("button", { name: "Upload folder" })).toBeNull();
+    for (const name of ["Upload files", "Download files"]) {
       expect(within(drawer).getByRole("button", { name })).toBeDefined();
     }
     fireEvent.click(within(drawer).getByRole("tab", { name: "General" }));
