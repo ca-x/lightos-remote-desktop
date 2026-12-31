@@ -1,341 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::Parser;
-
-    fn config(arguments: &[&str]) -> Config {
-        Config::try_parse_from(arguments).unwrap()
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn selects_niri_with_an_existing_native_configuration() {
-        let native = tempfile::NamedTempFile::new().unwrap();
-        let settings = Config::try_parse_from([
-            "test",
-            "--password",
-            "some-long-secret",
-            "--compositor",
-            "niri",
-            "--desktop-config",
-            native.path().to_str().unwrap(),
-        ]);
-        assert!(settings.is_ok(), "{:?}", settings.as_ref().err());
-        let settings = settings.unwrap();
-        assert!(settings.validate().is_ok());
-        assert!(settings.omarchy_path().unwrap().is_none());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn niri_rejects_foreign_shells_aquamarine_and_attachment_modes() {
-        let native = tempfile::NamedTempFile::new().unwrap();
-        for extra in [
-            ["--desktop-shell", "omarchy"],
-            ["--desktop-shell", "minimal"],
-            ["--aquamarine-dir", "/private/aquamarine"],
-            ["--wayland-socket", "/private/wayland-0"],
-            ["--physical-wayland-socket", "/private/physical"],
-            ["--x11-display", ":0"],
-        ] {
-            let mut arguments = vec![
-                "test",
-                "--password",
-                "some-long-secret",
-                "--compositor",
-                "niri",
-                "--desktop-config",
-                native.path().to_str().unwrap(),
-            ];
-            arguments.extend(extra);
-            let settings = config(&arguments);
-            assert!(settings.validate().is_err(), "{extra:?}");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn niri_rejects_relative_or_missing_explicit_configurations() {
-        for path in [
-            "relative.kdl",
-            "/nonexistent/lightos-niri-native/config.kdl",
-        ] {
-            let settings = config(&[
-                "test",
-                "--password",
-                "some-long-secret",
-                "--compositor",
-                "niri",
-                "--desktop-config",
-                path,
-            ]);
-            assert!(settings.validate().is_err(), "{path}");
-        }
-    }
-
-    #[test]
-    fn default_compositor_remains_hyprland() {
-        let settings = config(&["test", "--password", "some-long-secret"]);
-        assert_eq!(settings.compositor, Compositor::Hyprland);
-        assert_eq!(settings.compositor.program(), "Hyprland");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn niri_uses_only_an_existing_configuration_in_an_absolute_home() {
-        let home = tempfile::tempdir().unwrap();
-        let native = home.path().join(".config/niri/config.kdl");
-        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
-        std::fs::write(&native, "include \"personal.kdl\"\n").unwrap();
-        let settings = config(&["test", "--compositor", "niri"]);
-        assert_eq!(
-            settings.niri_config_from_home(Some(home.path())).unwrap(),
-            native
-        );
-        assert!(settings.niri_config_from_home(None).is_err());
-        assert!(
-            settings
-                .niri_config_from_home(Some(std::path::Path::new("relative")))
-                .is_err()
-        );
-        std::fs::remove_file(&native).unwrap();
-        assert!(settings.niri_config_from_home(Some(home.path())).is_err());
-        assert!(!native.exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn niri_transport_attachment_does_not_require_the_startup_file() {
-        let settings = config(&[
-            "test",
-            "--password",
-            "some-long-secret",
-            "--compositor",
-            "niri",
-            "--session-runtime",
-            "/run/lrd-session",
-            "--desktop-config",
-            "/nonexistent/lightos-niri-native/config.kdl",
-        ]);
-        assert!(settings.validate().is_ok());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn native_runtime_budget_does_not_reserve_a_hyprland_signature() {
-        let directory = tempfile::tempdir().unwrap();
-        let native = directory.path().join("config.kdl");
-        std::fs::write(&native, "").unwrap();
-        let runtime = "/tmp/lrd.owner.ABCDEF/session";
-        assert!(
-            crate::session::validate_runtime_socket_paths(std::path::Path::new(runtime)).is_err()
-        );
-        let settings = config(&[
-            "test",
-            "--password",
-            "some-long-secret",
-            "--compositor",
-            "niri",
-            "--desktop-config",
-            native.to_str().unwrap(),
-            "--runtime-dir",
-            runtime,
-        ]);
-        assert!(settings.validate().is_ok());
-        let too_long = format!("/{}", "x".repeat(100));
-        assert!(
-            crate::session::validate_niri_runtime_socket_paths(std::path::Path::new(&too_long))
-                .is_err()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn native_owner_rejects_missing_launcher_before_creating_runtime() {
-        let directory = tempfile::tempdir().unwrap();
-        let native = directory.path().join("config.kdl");
-        let runtime = directory.path().join("session");
-        std::fs::write(&native, "").unwrap();
-        for audio in ["false", "true"] {
-            let settings = config(&[
-                "test",
-                "--password",
-                "some-long-secret",
-                "--compositor",
-                "niri",
-                "--desktop-config",
-                native.to_str().unwrap(),
-                "--runtime-dir",
-                runtime.to_str().unwrap(),
-                "--audio",
-                audio,
-                "--cage",
-                "/nonexistent/lightos-native-cage",
-            ]);
-            let error = crate::session::Session::start(&settings).err().unwrap();
-            assert!(
-                error
-                    .to_string()
-                    .contains("missing native desktop executable")
-            );
-            assert!(!runtime.exists());
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    #[test]
-    fn niri_selection_is_not_supported_on_other_platforms() {
-        let settings = config(&[
-            "test",
-            "--password",
-            "some-long-secret",
-            "--compositor",
-            "niri",
-        ]);
-        let error = settings.validate().unwrap_err();
-        assert!(error.to_string().contains("unsupported on this platform"));
-    }
-
-    #[test]
-    fn rejects_missing_or_default_password() {
-        for password in ["", "changeme", "password", "lightos"] {
-            assert!(
-                config(&["test", "--password", password])
-                    .validate()
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn accepts_explicit_runtime_configuration() {
-        let settings = config(&["test", "--password", "some-long-secret", "--port", "18766"]);
-        assert!(settings.validate().is_ok());
-        assert_eq!(settings.port, 18766);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn rejects_runtime_paths_that_exceed_hyprland_socket_budget() {
-        let mut settings = config(&["test", "--password", "some-long-secret"]);
-        settings.runtime_dir = Some(crate::session::DEFAULT_SESSION_RUNTIME.into());
-        assert!(settings.validate().is_ok());
-        settings.runtime_dir = Some(crate::session::PREVIOUS_SESSION_RUNTIME.into());
-        let error = settings.validate().unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("too long for Hyprland IPC sockets")
-        );
-    }
-
-    #[test]
-    fn rejects_unbounded_media_sizes_and_rates() {
-        for argument in ["--width", "--height", "--fps", "--quality"] {
-            assert!(
-                config(&["test", "--password", "some-long-secret", argument, "0"])
-                    .validate()
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_credentials_that_break_basic_auth() {
-        assert!(
-            config(&[
-                "test",
-                "--password",
-                "some-long-secret",
-                "--username",
-                "bad:name"
-            ])
-            .validate()
-            .is_err()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn x11_attachment_requires_local_display_and_does_not_mix_session_modes() {
-        let base = ["test", "--password", "some-long-secret"];
-        for display in ["localhost:0", "host:0", ":", ":0.", ":-1", ":1.2.3"] {
-            let mut args = base.to_vec();
-            args.extend(["--x11-display", display]);
-            assert!(config(&args).validate().is_err(), "{display}");
-        }
-        for display in [":0", ":12.2"] {
-            let mut args = base.to_vec();
-            args.extend([
-                "--x11-display",
-                display,
-                "--xauthority",
-                "/tmp/test-Xauthority",
-            ]);
-            assert!(config(&args).validate().is_ok(), "{display}");
-        }
-        for conflicting in ["--wayland-socket", "--session-runtime"] {
-            let mut args = base.to_vec();
-            args.extend(["--x11-display", ":0", conflicting, "/tmp/other"]);
-            assert!(Config::try_parse_from(args).is_err(), "{conflicting}");
-        }
-        assert!(
-            config(&[
-                "test",
-                "--password",
-                "some-long-secret",
-                "--xauthority",
-                "relative"
-            ])
-            .validate()
-            .is_err()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn service_runtime_default_preserves_explicit_targets() {
-        let default = PathBuf::from("/run/lrd-session");
-        let mut owned = config(&["test", "--password", "some-long-secret"]);
-        owned.apply_service_defaults(Some(default.clone()));
-        assert_eq!(owned.session_runtime, Some(default.clone()));
-        assert!(owned.validate().is_ok());
-
-        for arguments in [
-            vec![
-                "test",
-                "--password",
-                "some-long-secret",
-                "--session-runtime",
-                "/run/custom",
-            ],
-            vec![
-                "test",
-                "--password",
-                "some-long-secret",
-                "--wayland-socket",
-                "/run/user/1000/wayland-0",
-            ],
-            vec![
-                "test",
-                "--password",
-                "some-long-secret",
-                "--x11-display",
-                ":0",
-            ],
-        ] {
-            let mut settings = config(&arguments);
-            let selected = settings.session_runtime.clone();
-            settings.apply_service_defaults(Some(default.clone()));
-            assert_eq!(settings.session_runtime, selected);
-            assert!(settings.validate().is_ok());
-        }
-
-        let mut no_default = config(&["test", "--password", "some-long-secret"]);
-        no_default.apply_service_defaults(None);
-        assert!(no_default.session_runtime.is_none());
-    }
-}
 use std::{net::IpAddr, path::PathBuf};
 
 use anyhow::{Result, bail, ensure};
@@ -701,5 +363,344 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn config(arguments: &[&str]) -> Config {
+        Config::try_parse_from(arguments).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selects_niri_with_an_existing_native_configuration() {
+        let native = tempfile::NamedTempFile::new().unwrap();
+        let settings = Config::try_parse_from([
+            "test",
+            "--password",
+            "some-long-secret",
+            "--compositor",
+            "niri",
+            "--desktop-config",
+            native.path().to_str().unwrap(),
+        ]);
+        assert!(settings.is_ok(), "{:?}", settings.as_ref().err());
+        let settings = settings.unwrap();
+        assert!(settings.validate().is_ok());
+        assert!(settings.omarchy_path().unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn niri_rejects_foreign_shells_aquamarine_and_attachment_modes() {
+        let native = tempfile::NamedTempFile::new().unwrap();
+        for extra in [
+            ["--desktop-shell", "omarchy"],
+            ["--desktop-shell", "minimal"],
+            ["--aquamarine-dir", "/private/aquamarine"],
+            ["--wayland-socket", "/private/wayland-0"],
+            ["--physical-wayland-socket", "/private/physical"],
+            ["--x11-display", ":0"],
+        ] {
+            let mut arguments = vec![
+                "test",
+                "--password",
+                "some-long-secret",
+                "--compositor",
+                "niri",
+                "--desktop-config",
+                native.path().to_str().unwrap(),
+            ];
+            arguments.extend(extra);
+            let settings = config(&arguments);
+            assert!(settings.validate().is_err(), "{extra:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn niri_rejects_relative_or_missing_explicit_configurations() {
+        for path in [
+            "relative.kdl",
+            "/nonexistent/lightos-niri-native/config.kdl",
+        ] {
+            let settings = config(&[
+                "test",
+                "--password",
+                "some-long-secret",
+                "--compositor",
+                "niri",
+                "--desktop-config",
+                path,
+            ]);
+            assert!(settings.validate().is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn default_compositor_remains_hyprland() {
+        let settings = config(&["test", "--password", "some-long-secret"]);
+        assert_eq!(settings.compositor, Compositor::Hyprland);
+        assert_eq!(settings.compositor.program(), "Hyprland");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn niri_uses_only_an_existing_configuration_in_an_absolute_home() {
+        let home = tempfile::tempdir().unwrap();
+        let native = home.path().join(".config/niri/config.kdl");
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "include \"personal.kdl\"\n").unwrap();
+        let settings = config(&["test", "--compositor", "niri"]);
+        assert_eq!(
+            settings.niri_config_from_home(Some(home.path())).unwrap(),
+            native
+        );
+        assert!(settings.niri_config_from_home(None).is_err());
+        assert!(
+            settings
+                .niri_config_from_home(Some(std::path::Path::new("relative")))
+                .is_err()
+        );
+        std::fs::remove_file(&native).unwrap();
+        assert!(settings.niri_config_from_home(Some(home.path())).is_err());
+        assert!(!native.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn niri_transport_attachment_does_not_require_the_startup_file() {
+        let settings = config(&[
+            "test",
+            "--password",
+            "some-long-secret",
+            "--compositor",
+            "niri",
+            "--session-runtime",
+            "/run/lrd-session",
+            "--desktop-config",
+            "/nonexistent/lightos-niri-native/config.kdl",
+        ]);
+        assert!(settings.validate().is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_runtime_budget_does_not_reserve_a_hyprland_signature() {
+        let directory = tempfile::tempdir().unwrap();
+        let native = directory.path().join("config.kdl");
+        std::fs::write(&native, "").unwrap();
+        let runtime = "/tmp/lrd.owner.ABCDEF/session";
+        assert!(
+            crate::session::validate_runtime_socket_paths(std::path::Path::new(runtime)).is_err()
+        );
+        let settings = config(&[
+            "test",
+            "--password",
+            "some-long-secret",
+            "--compositor",
+            "niri",
+            "--desktop-config",
+            native.to_str().unwrap(),
+            "--runtime-dir",
+            runtime,
+        ]);
+        assert!(settings.validate().is_ok());
+        let too_long = format!("/{}", "x".repeat(100));
+        assert!(
+            crate::session::validate_niri_runtime_socket_paths(std::path::Path::new(&too_long))
+                .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_owner_rejects_missing_launcher_before_creating_runtime() {
+        let directory = tempfile::tempdir().unwrap();
+        let native = directory.path().join("config.kdl");
+        let runtime = directory.path().join("session");
+        std::fs::write(&native, "").unwrap();
+        for audio in ["false", "true"] {
+            let settings = config(&[
+                "test",
+                "--password",
+                "some-long-secret",
+                "--compositor",
+                "niri",
+                "--desktop-config",
+                native.to_str().unwrap(),
+                "--runtime-dir",
+                runtime.to_str().unwrap(),
+                "--audio",
+                audio,
+                "--cage",
+                "/nonexistent/lightos-native-cage",
+            ]);
+            let error = crate::session::Session::start(&settings).err().unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("missing native desktop executable")
+            );
+            assert!(!runtime.exists());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn niri_selection_is_not_supported_on_other_platforms() {
+        let settings = config(&[
+            "test",
+            "--password",
+            "some-long-secret",
+            "--compositor",
+            "niri",
+        ]);
+        let error = settings.validate().unwrap_err();
+        assert!(error.to_string().contains("unsupported on this platform"));
+    }
+
+    #[test]
+    fn rejects_missing_or_default_password() {
+        for password in ["", "changeme", "password", "lightos"] {
+            assert!(
+                config(&["test", "--password", password])
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_explicit_runtime_configuration() {
+        let settings = config(&["test", "--password", "some-long-secret", "--port", "18766"]);
+        assert!(settings.validate().is_ok());
+        assert_eq!(settings.port, 18766);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_runtime_paths_that_exceed_hyprland_socket_budget() {
+        let mut settings = config(&["test", "--password", "some-long-secret"]);
+        settings.runtime_dir = Some(crate::session::DEFAULT_SESSION_RUNTIME.into());
+        assert!(settings.validate().is_ok());
+        settings.runtime_dir = Some(crate::session::PREVIOUS_SESSION_RUNTIME.into());
+        let error = settings.validate().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("too long for Hyprland IPC sockets")
+        );
+    }
+
+    #[test]
+    fn rejects_unbounded_media_sizes_and_rates() {
+        for argument in ["--width", "--height", "--fps", "--quality"] {
+            assert!(
+                config(&["test", "--password", "some-long-secret", argument, "0"])
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_credentials_that_break_basic_auth() {
+        assert!(
+            config(&[
+                "test",
+                "--password",
+                "some-long-secret",
+                "--username",
+                "bad:name"
+            ])
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_attachment_requires_local_display_and_does_not_mix_session_modes() {
+        let base = ["test", "--password", "some-long-secret"];
+        for display in ["localhost:0", "host:0", ":", ":0.", ":-1", ":1.2.3"] {
+            let mut args = base.to_vec();
+            args.extend(["--x11-display", display]);
+            assert!(config(&args).validate().is_err(), "{display}");
+        }
+        for display in [":0", ":12.2"] {
+            let mut args = base.to_vec();
+            args.extend([
+                "--x11-display",
+                display,
+                "--xauthority",
+                "/tmp/test-Xauthority",
+            ]);
+            assert!(config(&args).validate().is_ok(), "{display}");
+        }
+        for conflicting in ["--wayland-socket", "--session-runtime"] {
+            let mut args = base.to_vec();
+            args.extend(["--x11-display", ":0", conflicting, "/tmp/other"]);
+            assert!(Config::try_parse_from(args).is_err(), "{conflicting}");
+        }
+        assert!(
+            config(&[
+                "test",
+                "--password",
+                "some-long-secret",
+                "--xauthority",
+                "relative"
+            ])
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_runtime_default_preserves_explicit_targets() {
+        let default = PathBuf::from("/run/lrd-session");
+        let mut owned = config(&["test", "--password", "some-long-secret"]);
+        owned.apply_service_defaults(Some(default.clone()));
+        assert_eq!(owned.session_runtime, Some(default.clone()));
+        assert!(owned.validate().is_ok());
+
+        for arguments in [
+            vec![
+                "test",
+                "--password",
+                "some-long-secret",
+                "--session-runtime",
+                "/run/custom",
+            ],
+            vec![
+                "test",
+                "--password",
+                "some-long-secret",
+                "--wayland-socket",
+                "/run/user/1000/wayland-0",
+            ],
+            vec![
+                "test",
+                "--password",
+                "some-long-secret",
+                "--x11-display",
+                ":0",
+            ],
+        ] {
+            let mut settings = config(&arguments);
+            let selected = settings.session_runtime.clone();
+            settings.apply_service_defaults(Some(default.clone()));
+            assert_eq!(settings.session_runtime, selected);
+            assert!(settings.validate().is_ok());
+        }
+
+        let mut no_default = config(&["test", "--password", "some-long-secret"]);
+        no_default.apply_service_defaults(None);
+        assert!(no_default.session_runtime.is_none());
     }
 }

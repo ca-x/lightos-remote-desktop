@@ -300,10 +300,11 @@ pub(super) fn permission_report(request: bool) -> Result<super::permissions::Per
     let mut report = desktop_permission_report(request)?;
     let status = initial;
     #[cfg(feature = "windows-consent")]
-    if status.approved() && lock_screen::supports_consent_settings() {
-        if let Err(error) = windows_service::consent_mode::install_user_settings_link() {
-            tracing::debug!(%error, "Windows administrator confirmation shortcut unavailable");
-        }
+    if status.approved()
+        && lock_screen::supports_consent_settings()
+        && let Err(error) = windows_service::consent_mode::install_user_settings_link()
+    {
+        tracing::debug!(%error, "Windows administrator confirmation shortcut unavailable");
     }
     report.lock_screen_authorized = status.approved();
     report.lock_screen_status = status.code();

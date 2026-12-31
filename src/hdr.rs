@@ -80,7 +80,7 @@ pub fn linear(width: u32, height: u32, stride: usize, source: &[u8], white: f32)
     let mut rgb10 = Vec::with_capacity(len);
     let code = |linear: f32| pq[((linear * white * 6.5535).round() as usize).min(65535)];
     for line in source.chunks_exact(stride).take(height as usize) {
-        for pixel in line[..row].chunks_exact(8) {
+        for pixel in line[..row].as_chunks::<8>().0 {
             let [r, g, b] =
                 [0, 2, 4].map(|i| u16::from_le_bytes([pixel[i], pixel[i + 1]]) as usize);
             rgba.extend_from_slice(&[sdr[r], sdr[g], sdr[b], 255]);

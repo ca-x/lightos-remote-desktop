@@ -735,11 +735,12 @@ impl HardwareEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wire::EncoderDevice;
 
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn gpu_overrides_are_explicit_and_backend_specific() {
+        use wire::EncoderDevice;
+
         let overrides = DeviceOverrides {
             vaapi: Some("/dev/dri/by-path/pci-0000:03:00.0-render".into()),
             nvenc: Some("1".into()),

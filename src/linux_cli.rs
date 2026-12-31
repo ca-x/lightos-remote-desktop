@@ -181,11 +181,9 @@ fn process_listeners(pid: u32) -> Result<Vec<SocketAddr>> {
                 matches!(host.len(), 8 | 32) && host.is_ascii(),
                 "invalid listener IP"
             );
-            for (chunk, out) in host
-                .as_bytes()
-                .chunks_exact(8)
-                .zip(octets.chunks_exact_mut(4))
-            {
+            let (words, _) = host.as_bytes().as_chunks::<8>();
+            let (output, _) = octets.as_chunks_mut::<4>();
+            for (chunk, out) in words.iter().zip(output) {
                 out.copy_from_slice(
                     &u32::from_str_radix(std::str::from_utf8(chunk)?, 16)?.to_ne_bytes(),
                 );
@@ -406,7 +404,7 @@ fn wake(value: &str) -> Result<()> {
         bail!("expected a unicast MAC address")
     }
     let mut packet = [0xff; 102];
-    for chunk in packet[6..].chunks_exact_mut(6) {
+    for chunk in packet[6..].as_chunks_mut::<6>().0 {
         chunk.copy_from_slice(&mac);
     }
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;

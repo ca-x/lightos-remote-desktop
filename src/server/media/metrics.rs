@@ -164,7 +164,7 @@ impl Media<'_> {
                 "scene":self.detail.activity.scene.label(),
                 "fps_limit":null,
                 "sample_ms":elapsed*1000.,
-                "capture_fps":(elapsed>=0.25&&capture>0).then(||captured as f64/elapsed),
+                "capture_fps":(elapsed>=0.25&&capture>0).then_some(fps(captured)),
                 "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),
                 "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
                 "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),

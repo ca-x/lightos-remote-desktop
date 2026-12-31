@@ -1098,10 +1098,9 @@ fn supervise() -> Result<()> {
                             .is_ok_and(|s| s.active && s.logon_time == child.logon_time)
                         || !console_user_sid(child.session).is_ok_and(|sid| sid == owner)
                         || unsafe { WaitForSingleObject(child.process.raw(), 0) } != WAIT_TIMEOUT
-                }) {
-                    if let Some(mut child) = host.take() {
-                        child.stop();
-                    }
+                }) && let Some(mut child) = host.take()
+                {
+                    child.stop();
                 }
                 if host.is_none()
                     && Instant::now() >= host_retry_at

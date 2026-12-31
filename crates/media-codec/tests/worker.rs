@@ -1,5 +1,8 @@
+#[cfg(unix)]
+use media_codec::WorkerDeadlines;
 use media_codec::worker_protocol::{self as wire, Reply};
-use media_codec::{EncoderBackend, EncoderSettings, HardwareEncoders, WorkerDeadlines};
+use media_codec::{EncoderBackend, EncoderSettings, HardwareEncoders};
+#[cfg(unix)]
 use std::time::Duration;
 
 #[test]

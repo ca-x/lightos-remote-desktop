@@ -97,13 +97,15 @@ pub(crate) fn request(controller: Option<CancellationToken>) -> bool {
     {
         return false;
     }
-    if STATE
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            (!matches!(state, PENDING | REBOOT)).then_some(PENDING)
-        })
-        .is_err()
-    {
-        return true;
+    let mut state = STATE.load(Ordering::Acquire);
+    loop {
+        if matches!(state, PENDING | REBOOT) {
+            return true;
+        }
+        match STATE.compare_exchange_weak(state, PENDING, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(current) => state = current,
+        }
     }
     let worker = std::thread::Builder::new()
         .name("windows-vdd-setup".into())
