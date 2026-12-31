@@ -256,7 +256,7 @@ impl<'a> Media<'a> {
             self.detail.activity = Default::default();
         }
         let (writable, deadline, refresh) = match self.live_link() {
-            Some(link) => (link.writable, Some(link.deadline), link.refresh),
+            Some(link) => (link.writable, None, link.refresh),
             None => {
                 let flow = self.flow.borrow();
                 (

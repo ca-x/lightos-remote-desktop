@@ -895,10 +895,16 @@ impl Shared {
         });
         true
     }
-    fn publish(&self, rect: Rect, pixels: Arc<[u8]>, embedded: bool, elapsed: Duration) -> bool {
+    fn publish(
+        &self,
+        rect: Rect,
+        pixels: Arc<[u8]>,
+        embedded: bool,
+        elapsed: Duration,
+    ) -> Option<bool> {
         let mut current_rect = self.rect.lock().unwrap_or_else(|e| e.into_inner());
         if self.stopped.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
         *current_rect = Some(rect);
         let changed = self.frames.borrow().as_ref().is_none_or(|previous| {
@@ -915,7 +921,7 @@ impl Shared {
             *slot = Some(Arc::new(frame));
             changed
         });
-        true
+        Some(changed)
     }
 }
 
@@ -993,7 +999,7 @@ impl Backend {
         executable: &Path,
         capture: bool,
     ) -> Result<Self> {
-        ensure!((1..=120).contains(&fps), "FPS must be between 1 and 120");
+        ensure!((1..=1_000).contains(&fps), "invalid nominal refresh rate");
         ensure!(
             (1..=100).contains(&quality),
             "JPEG quality must be between 1 and 100"
@@ -1409,19 +1415,26 @@ fn run_capture(
         if cursor_changed {
             shared.cursors.send_replace(next_cursor.clone());
         }
-        if !if acquired {
-            shared.publish(rect, pixels, false, capture_duration)
+        let changed = if acquired {
+            let Some(changed) = shared.publish(rect, pixels, false, capture_duration) else {
+                break;
+            };
+            changed
         } else {
-            shared.refresh(rect, pixels, false)
-        } {
-            break;
-        }
+            if !shared.refresh(rect, pixels, false) {
+                break;
+            }
+            false
+        };
         previous_cursor = next_cursor;
         if first {
             let _ = ready.send(Ok(()));
             first = false;
         }
-        thread::park_timeout(period.saturating_sub(started.elapsed()));
+        // No damage. Polling an idle X server continuously wastes a core.
+        if !changed {
+            thread::park_timeout(period.saturating_sub(started.elapsed()));
+        }
     }
     Ok(())
 }
@@ -2462,9 +2475,15 @@ mod tests {
             width: 2,
             height: 1,
         };
-        assert!(shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO));
+        assert_eq!(
+            shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO),
+            Some(true)
+        );
         receiver.mark_unchanged();
-        assert!(shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO));
+        assert_eq!(
+            shared.publish(small, vec![255u8; 8].into(), false, Duration::ZERO),
+            Some(false)
+        );
         assert!(!receiver.has_changed().unwrap());
         let current = receiver.borrow().as_ref().unwrap().pixels.clone();
         assert!(shared.refresh(small, current.clone(), false));
@@ -2479,11 +2498,17 @@ mod tests {
             width: 3,
             height: 1,
         };
-        assert!(shared.publish(large, vec![255u8; 12].into(), false, Duration::ZERO));
+        assert_eq!(
+            shared.publish(large, vec![255u8; 12].into(), false, Duration::ZERO),
+            Some(true)
+        );
         assert!(receiver.has_changed().unwrap());
         assert_eq!(receiver.borrow().as_ref().unwrap().width, 3);
         shared.finish();
-        assert!(!shared.publish(small, vec![0u8; 8].into(), false, Duration::ZERO));
+        assert_eq!(
+            shared.publish(small, vec![0u8; 8].into(), false, Duration::ZERO),
+            None
+        );
         assert!(!shared.refresh(small, current, false));
         assert!(receiver.borrow().is_none());
     }

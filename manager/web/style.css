@@ -186,14 +186,9 @@ html:has(#device-settings[data-layout="page"][open]) { overflow: hidden; }
 #device-settings .settings-error { margin: 0; padding: 10px 0 10px 12px; max-height: min(8rem, 22dvh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--issue-color) 32%, transparent) transparent; color: var(--issue-color); white-space: pre-line; overflow-wrap: anywhere; }
 .settings-issue-actions { display: grid; justify-items: end; padding-right: 4px; }
 .settings-issue-actions .settings-action { color: var(--issue-color); white-space: nowrap; }
-.device-switch { position: relative; width: 48px; height: 44px; }
+.device-switch { position: relative; display: grid; place-items: center; width: 48px; height: 44px; }
 .device-switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; touch-action: manipulation; }
-.device-switch span { position: absolute; inset: 8px 0; border-radius: 16px; background: color-mix(in srgb, var(--ink) 28%, var(--surface)); pointer-events: none; transition: background-color .15s ease-out; }
-.device-switch span::after { content: ""; position: absolute; inset: 3px auto auto 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0003; transition: transform .15s ease-out; }
-.device-switch input:checked + span { background: #218838; }
-.device-switch input:checked + span::after { transform: translateX(20px); }
 .device-switch input:disabled { cursor: default; }
-.device-switch input:disabled + span { opacity: .48; }
 .device-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .destructive-action { min-height: 44px; color: #a7212a; }
 :root[data-theme="dark"] .destructive-action, :root[data-theme="dark"] .settings-action.destructive-action { color: #ff969b; }

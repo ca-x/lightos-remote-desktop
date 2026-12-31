@@ -353,6 +353,8 @@ pub struct Frame {
     pub height: u32,
     pub(crate) jpeg: OnceLock<(u8, Arc<[u8]>)>,
     pub pixels: Arc<[u8]>,
+    #[cfg(target_os = "linux")]
+    pub(crate) shm: Option<media_codec::ShmPixels>,
     pub captured_at: Instant,
     // Count acquisition at the source, including frames the latest-only
     // mailbox replaces before encoding. A liveness-only refresh isn't one.
@@ -383,6 +385,8 @@ impl Frame {
             width,
             height,
             pixels,
+            #[cfg(target_os = "linux")]
+            shm: None,
             hdr: None,
             jpeg: OnceLock::new(),
             captured_at: now,
@@ -434,7 +438,20 @@ impl Frame {
             false
         }
     }
+    /// For motion estimation only. Its luma approximation weights R and B equally.
+    pub(crate) fn sample_pixels(&self) -> &[u8] {
+        #[cfg(target_os = "linux")]
+        if let Some(shm) = &self.shm {
+            return &shm.map;
+        }
+        &self.pixels
+    }
+
     pub fn rgba_pixels(&self) -> Result<Arc<[u8]>> {
+        #[cfg(target_os = "linux")]
+        if let Some(shm) = &self.shm {
+            return Ok(self.native_rgba.get_or_init(|| shm.rgba()).clone());
+        }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if let Some(buffer) = &self.native {
             if let Some(pixels) = self.native_rgba.get() {

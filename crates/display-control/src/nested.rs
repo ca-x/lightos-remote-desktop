@@ -71,7 +71,7 @@ impl NestedDisplay {
             devkit || mode.scale == 1.0,
             "nested desktop resizing currently requires scale 1"
         );
-        ensure!((1..=120).contains(&fps), "invalid refresh rate");
+        ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
         ensure!(
             self.helper.is_absolute() && self.helper.is_file(),
             "nested display resize helper is unavailable"

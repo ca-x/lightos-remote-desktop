@@ -23,9 +23,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use display_control::{DisplayController, DisplayMode, DisplayOutput};
 use futures_util::{SinkExt, Stream, StreamExt, stream::SplitSink};
 use media_codec::{
-    CapabilityCache, EncoderBackend, EncoderFactory, EncoderRate, EncoderSelection,
-    EncoderSettings, HardwareEncoders, RgbaScaler, SoftwareEncoders, VideoCodec, VideoEncoder,
-    fit_dimensions,
+    CapabilityCache, EncoderBackend, EncoderRate, EncoderSelection, EncoderSettings,
+    HardwareEncoders, RgbaScaler, SoftwareEncoders, VideoEncoder, fit_dimensions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1773,10 +1772,26 @@ mod tests {
         }
         // Policy changes while locked must not refresh a cached raw frame.
         client.send(ClientMessage::Text(r#"{"type":"video_flow","enabled":true,"sequenced":true,"strategy":"quality_first"}"#.into())).await.unwrap();
+        // The heartbeat and the async codec probe can finish after the pause.
+        // Ignore only these control messages, keeping a single deadline.
         assert!(
-            timeout(Duration::from_millis(350), client.next())
-                .await
-                .is_err()
+            timeout(Duration::from_millis(350), async {
+                loop {
+                    let event = next_event(&mut client).await;
+                    match event {
+                        ClientMessage::Ping(_) => continue,
+                        ClientMessage::Text(text)
+                            if serde_json::from_str::<serde_json::Value>(&text).unwrap()["type"]
+                                == "codec_capabilities" =>
+                        {
+                            continue;
+                        }
+                        _ => return event,
+                    }
+                }
+            })
+            .await
+            .is_err()
         );
         paused.store(false, Ordering::Release);
         capture.send_replace(Some(Arc::new(crate::backend::Frame::test_frame(8, 8))));
@@ -1804,7 +1819,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn static_frames_refresh_after_policy_change_or_native_skip_with_pacing() {
+    async fn skipped_static_frames_back_off_but_fresh_pixels_win_immediately() {
         let (captures, mut frames) = watch::channel(1_u32);
         let mut flow = FrameScheduler::new(30).unwrap();
         flow.configure(true, true, SchedulingStrategy::Auto);
@@ -1840,12 +1855,16 @@ mod tests {
             .is_err(),
             "native skip retries must honor pacing"
         );
-        // A newer raw capture arriving during pacing must replace the old one.
+        // A new capture must immediately interrupt a pending static retry.
+        let deadline = Instant::now() + Duration::from_secs(1);
         captures.send_replace(2);
         wait_for_video_frame(&mut frames, flow.refresh_requested(), Some(deadline))
             .await
             .unwrap();
-        assert!(Instant::now() >= deadline);
+        assert!(
+            Instant::now() < deadline,
+            "fresh pixels must preempt the retry"
+        );
         assert_eq!(*frames.borrow_and_update(), 2);
         flow.frame_started(Instant::now());
         assert!(
@@ -1997,6 +2016,16 @@ mod tests {
             .await
             .unwrap();
         assert!(std::str::from_utf8(&html).unwrap().contains("./app.js"));
+    }
+
+    #[test]
+    fn verified_avc_levels_fit_without_scheduling_frame_delays() {
+        use super::policy::avc_picture;
+        assert_eq!(avc_picture((3840, 2160), 120, 52), (2784, 1566));
+        assert_eq!(avc_picture((3840, 2160), 60, 52), (3840, 2160));
+        assert_eq!(avc_picture((2560, 1440), 120, 52), (2560, 1440));
+        assert_eq!(avc_picture((1920, 1080), 240, 52), (1920, 1080));
+        assert_eq!(avc_picture((1920, 1080), 120, 31), (1920, 1080));
     }
 
     #[test]

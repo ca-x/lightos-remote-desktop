@@ -362,7 +362,7 @@ impl NativePlatform for MacosPlatform {
         fps: u32,
         surface: NativeSurface,
     ) -> Result<Box<dyn NativeCapture>> {
-        ensure!((1..=120).contains(&fps), "capture FPS must be 1..=120");
+        ensure!((1..=1_000).contains(&fps), "invalid nominal capture rate");
         let session = GuiSession::current()?;
         ensure!(
             session.surface() == Some(surface),
@@ -380,7 +380,7 @@ impl NativePlatform for MacosPlatform {
             .with_display(&display)
             .with_excluding_windows(&[])
             .build()?;
-        let open = |format| MacCapture::open(&filter, output, fps, session_id, surface, format);
+        let open = |format| MacCapture::open(&filter, output, session_id, surface, format);
         // Capture the hardware encoder's native 4:2:0 input when possible.
         // Keep the existing packed format for lock screens and odd sizes.
         if surface == NativeSurface::Desktop
@@ -624,7 +624,6 @@ impl MacCapture {
     fn open(
         filter: &SCContentFilter,
         output: &DisplayOutput,
-        fps: u32,
         session_id: i64,
         surface: NativeSurface,
         format: PixelFormat,
@@ -636,7 +635,8 @@ impl MacCapture {
             .with_shows_cursor(false)
             .with_scales_to_fit(false)
             .with_queue_depth(4)
-            .with_fps(fps);
+            // kCMTimeZero asks ScreenCaptureKit for every available update.
+            .with_fps(0);
         let config = if format == PixelFormat::RGhA {
             config.with_capture_dynamic_range(screencapturekit::stream::configuration::SCCaptureDynamicRange::HDRCanonicalDisplay)?
                 .with_color_space_name("kCGColorSpaceExtendedLinearSRGB")?

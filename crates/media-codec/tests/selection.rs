@@ -22,6 +22,18 @@ fn capability(backend: EncoderBackend, available: bool) -> CodecCapability {
 
 #[test]
 fn auto_selects_a_validated_hardware_encoder_then_software() {
+    let software = [
+        capability(EncoderBackend::OpenH264, true),
+        capability(EncoderBackend::X264, true),
+    ];
+    assert_eq!(
+        choose_h264_backend(BackendPreference::Auto, &software, &[]),
+        Some(EncoderBackend::X264)
+    );
+    assert_eq!(
+        choose_h264_backend(BackendPreference::Auto, &software, &[EncoderBackend::X264]),
+        Some(EncoderBackend::OpenH264)
+    );
     let caps = [
         capability(EncoderBackend::OpenH264, true),
         capability(EncoderBackend::Nvenc, false),

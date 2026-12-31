@@ -107,8 +107,22 @@ extern "C" int lrd_viewport_apply(const char *name, unsigned width,
   // Only the temporary MttVDD primary gets a rate preference. Test the
   // exact requested size before falling back to the driver's other modes.
   if (maxHz && lrd_virtual_output(name)) {
-    for (DWORD hz : {120u, 90u, 60u}) {
-      if (hz > maxHz)
+    std::vector<DWORD> rates = {maxHz, now.dmDisplayFrequency, 60u};
+    for (DWORD i = 0; ; ++i) {
+      DEVMODEW mode = {};
+      mode.dmSize = sizeof(mode);
+      if (!EnumDisplaySettingsExW(device, i, &mode, 0))
+        break;
+      if (mode.dmBitsPerPel == now.dmBitsPerPel &&
+          !(mode.dmDisplayFlags & DM_INTERLACED) &&
+          mode.dmPelsWidth == width && mode.dmPelsHeight == height &&
+          mode.dmDisplayFrequency > 1)
+        rates.push_back(mode.dmDisplayFrequency);
+    }
+    std::sort(rates.rbegin(), rates.rend());
+    rates.erase(std::unique(rates.begin(), rates.end()), rates.end());
+    for (DWORD hz : rates) {
+      if (hz <= 1)
         continue;
       DEVMODEW smooth = best;
       smooth.dmDisplayFrequency = hz;

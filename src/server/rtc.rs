@@ -12,7 +12,7 @@ use tokio::net::UdpSocket;
 
 pub(super) enum Event {
     Signal(serde_json::Value),
-    Ready(EncoderBackend, bool),
+    Ready(EncoderBackend, bool, u8),
     Writable,
     #[cfg(windows)]
     ResizeReady,
@@ -34,25 +34,17 @@ pub(super) fn video_budget(bps: u64) -> u64 {
     bps.saturating_sub(96_000).saturating_mul(9) / 10
 }
 
-const QUALITY_BITS_PER_PIXEL: f64 = 0.080;
-const MIN_PACED_FPS: f64 = 6.;
-const MIN_PICTURE_BITS: f64 = 15_000.;
-
 pub(super) struct Link {
     pub id: u64,
     pub live: bool,
     pub hevc: bool,
+    pub receive_level: u8,
     pub refresh: bool,
     last_repair: Option<Instant>,
     pub presented: Option<u32>,
     pub writable: bool,
-    pub deadline: Instant,
     pub estimate: u64,
     pub budget: u64,
-    cadence: f64,
-    following_capture: bool,
-    cost_ms: f64,
-    recent_bits: Option<((u32, u32), scene::Scene, f64)>,
     pub metadata: Option<(u32, u32, bool)>,
     video: mpsc::Sender<(Instant, Vec<u8>)>,
     audio: watch::Sender<bool>,
@@ -93,17 +85,13 @@ impl Link {
             id,
             live: false,
             hevc: false,
+            receive_level: 0,
             refresh: true,
             last_repair: None,
             presented: None,
             writable: false,
-            deadline: Instant::now(),
             budget: feedback::INITIAL_BPS,
             estimate: feedback::INITIAL_BPS,
-            cadence: 0.,
-            following_capture: false,
-            cost_ms: 0.,
-            recent_bits: None,
             metadata: None,
             video,
             audio,
@@ -130,20 +118,11 @@ impl Link {
         self.refresh && self.last_repair.is_some()
     }
     pub fn strategy_changed(&mut self) {
-        self.deadline = Instant::now();
-        self.cadence = 0.;
-        self.following_capture = false;
-        self.recent_bits = None;
         self.refresh = true;
     }
 
     pub fn audio(&self, enabled: bool) {
         self.audio.send_replace(enabled);
-    }
-
-    fn estimated_bits(&self, (width, height): (u32, u32), weight: f64) -> f64 {
-        let pixels = f64::from(width) * f64::from(height);
-        (pixels * weight * if self.hevc { 0.74 } else { 1. }).max(MIN_PICTURE_BITS)
     }
 
     pub fn rate(
@@ -178,19 +157,14 @@ impl Link {
                 };
                 ceiling.min(budget.saturating_mul(cap * idle_ms / 1000))
             }
+            _ if matches!(
+                strategy,
+                SchedulingStrategy::Auto | SchedulingStrategy::QualityFirst
+            ) =>
+            {
+                budget.min(50_000_000)
+            }
             _ => base.min(budget),
-        };
-        // The codec clock stays at cap even when admission trades updates
-        // for detail. Give a quality-first picture the bits reserved by the
-        // pacer, bounded by the link's share at the minimum admission rate.
-        // An idle pass must never reduce this live picture budget.
-        let bitrate_bps = if strategy == SchedulingStrategy::QualityFirst {
-            let bits = self
-                .estimated_bits((width, height), QUALITY_BITS_PER_PIXEL)
-                .min(f64::from(budget) / MIN_PACED_FPS);
-            bitrate_bps.max(base.min((bits * f64::from(cap)) as u32))
-        } else {
-            bitrate_bps
         };
         EncoderRate {
             fps: cap,
@@ -201,128 +175,11 @@ impl Link {
         &mut self,
         timing: FrameTiming,
         encoded: media_codec::EncodedFrame,
-        fps: u32,
-        size: (u32, u32),
-        strategy: SchedulingStrategy,
-        scene: scene::Scene,
     ) -> Result<(), ()> {
-        let FrameTiming {
-            captured,
-            started: at,
-            refinement,
-        } = timing;
+        // Source damage and the RTC writer grant drive delivery. Never add
+        // a second clock after encode or drop a dependent access unit.
+        let captured = timing.captured;
         let data = encoded.data;
-        // Keep the encoder clock stable. Only pace admission of raw frames.
-        // The writable grant is still the authoritative RTP backpressure.
-        let weight = match strategy {
-            SchedulingStrategy::QualityFirst => QUALITY_BITS_PER_PIXEL,
-            SchedulingStrategy::RefreshFirst => 0.010,
-            SchedulingStrategy::DataSaver => 0.025,
-            SchedulingStrategy::Smooth => 0.018,
-            SchedulingStrategy::LowLatency => 0.027,
-            SchedulingStrategy::Auto => scene.bits_per_pixel(),
-        };
-        let nominal = self.estimated_bits(size, weight);
-        // A scrolling region can compress to much less than a full screen.
-        // Ease the pixel-based admission limit only on sustained motion.
-        // Never raise the encoder budget or bypass the sender's writable grant.
-        let mut bits = nominal;
-        if matches!(
-            strategy,
-            SchedulingStrategy::Auto | SchedulingStrategy::RefreshFirst
-        ) && matches!(scene, scene::Scene::Motion | scene::Scene::Scroll)
-            && !self.refresh
-            && !encoded.key
-            && !data.is_empty()
-            && at.saturating_duration_since(self.deadline) < Duration::from_millis(100)
-        {
-            let previous = self
-                .recent_bits
-                .filter(|(s, kind, _)| *s == size && *kind == scene)
-                .map_or(nominal, |(_, _, estimate)| estimate);
-            // Reserve room for headers and variation between frames. Fall
-            // back to the conservative estimate faster than we ease it.
-            let sample = (data.len() as f64 * 8.0 * 1.15).clamp(MIN_PICTURE_BITS, nominal);
-            // HEVC scrolls often alternate small updates and larger strips.
-            // Let cheaper frames lower the estimate before the next strip.
-            let gain = if sample > previous {
-                0.5
-            } else if self.hevc && scene == scene::Scene::Scroll {
-                1. / 3.
-            } else {
-                0.125
-            };
-            bits = previous + (sample - previous) * gain;
-            self.recent_bits = Some((size, scene, bits));
-        } else {
-            self.recent_bits = None;
-        }
-        let available = video_budget(self.budget) as f64;
-        let network = available / bits;
-        let ceiling = f64::from(fps.max(1));
-        // Do not budget every live update as an encoder initialization,
-        // keyframe or idle pass. Estimate only steady inter-frame work.
-        // The writable grant still paces the actual bytes of every picture.
-        if self.refresh
-            || encoded.key
-            || at.saturating_duration_since(self.deadline) > Duration::from_millis(350)
-        {
-            self.cost_ms = 0.;
-        } else if !refinement && !data.is_empty() {
-            let sample = (at.elapsed().as_secs_f64() * 1000.).min(4000. / ceiling);
-            self.cost_ms += (sample - self.cost_ms) * 0.15;
-        }
-        let target = network
-            .min(950. / self.cost_ms.max(1.))
-            .max(MIN_PACED_FPS)
-            .min(ceiling);
-        if self.cadence == 0.
-            || target < self.cadence * 0.65
-            || (target == ceiling && ceiling - self.cadence < 0.5)
-        {
-            self.cadence = target;
-        } else if (self.cadence - target).abs() >= 0.5 {
-            self.cadence += (target - self.cadence) * 0.2;
-        }
-        self.cadence = self.cadence.min(ceiling);
-        // An idle refinement re-encodes the same surface. Its actual cost is
-        // known and can be much smaller than a new screen update. Charge it
-        // for the bytes sent plus headroom, without lowering the estimated
-        // cost of the next live picture or exceeding the viewer/encoder cap.
-        let mut period = Duration::from_secs_f64(1. / self.cadence);
-        if refinement
-            && strategy == SchedulingStrategy::Auto
-            && !data.is_empty()
-            && !self.refresh
-            && available > 0.
-        {
-            let wire_bits = (data.len() as f64 * 1.15 + 128.) * 8.;
-            let seconds = (wire_bits / available)
-                .max(1. / ceiling)
-                .max(self.cost_ms / 950.);
-            period = period.min(Duration::from_secs_f64(seconds));
-        }
-        let mut anchor = stream_scheduler::pacing_anchor(self.deadline, at, period);
-        // A gradual bandwidth ramp can reach display rate with the sender
-        // still almost one refresh behind capture. Rephase once on reaching
-        // the cap. Never borrow another slot on small estimate fluctuations.
-        if self.cadence < ceiling * 0.9 || at.saturating_duration_since(self.deadline) > period {
-            self.following_capture = false;
-        }
-        if !self.following_capture
-            && !refinement
-            && !self.refresh
-            && ceiling >= 40.
-            && self.cadence == ceiling
-        {
-            self.following_capture = true;
-            anchor = at
-                - at.saturating_duration_since(anchor.min(captured))
-                    .min(period);
-        }
-        self.deadline = anchor + period;
-        // Skipping a raw frame for rate control preserves the reference chain.
-        // Only dropping a completed access unit requires a new keyframe.
         self.refresh = true;
         if !data.is_empty() {
             self.video.try_send((captured, data)).map_err(|_| ())?;
@@ -454,7 +311,7 @@ impl Transport {
         config.connect_timeout = Duration::from_secs(5);
         config.initial_bps = feedback::INITIAL_BPS;
         config.stats_interval = Duration::from_millis(250);
-        config.desired_bps = 24_000_000;
+        config.desired_bps = 50_000_000;
         // Stop admitting new pictures after roughly two display intervals.
         // Preserve accepted references and let capture replace only raw frames.
         config.max_queue_delay = Duration::from_micros(
@@ -468,6 +325,7 @@ impl Transport {
         let mut last_audio: Option<Instant> = None;
         let selected = rtc.negotiated();
         let h265 = selected.video.codec == Codec::H265;
+        let receive_level = selected.video_level;
         let backend = match selected.video.codec {
             Codec::H265 => hevc,
             Codec::H264Main => profiles.main,
@@ -478,7 +336,7 @@ impl Transport {
             answer=answer.replace("a=end-of-candidates",&format!("a=candidate:2 1 udp 2113929215 127.0.0.1 {port} typ host\r\na=end-of-candidates"));
         }
         self.signal(
-            json!({"type":"rtc_answer","picture_refresh":true,"idle_feedback":true,"sdp":answer,"backend":backend.id(),
+            json!({"type":"rtc_answer","video_level":receive_level,"picture_refresh":true,"idle_feedback":true,"sdp":answer,"backend":backend.id(),
             "codec":if h265{"h265"}else{"h264"},"opus":selected.opus_pt.is_some()}),
         )
         .await?;
@@ -508,7 +366,8 @@ impl Transport {
                     Output::Timeout(t) => break t,
                     Output::Connected => {
                         connected = true;
-                        self.event(Event::Ready(backend, h265)).await?;
+                        self.event(Event::Ready(backend, h265, receive_level))
+                            .await?;
                     }
                     Output::KeyframeRequested(kind) => {
                         // Chromium can send periodic PLIs for a completely still

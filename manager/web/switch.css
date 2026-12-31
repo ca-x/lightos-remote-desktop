@@ -1,0 +1,35 @@
+/* Keep the same track and thumb for native inputs and button-based switches. */
+.switch-track {
+  flex: none;
+  display: block;
+  width: 42px;
+  height: 25px;
+  min-height: 0;
+  margin: 0;
+  padding: 3px;
+  border: none;
+  border-radius: 99px;
+  background: rgb(120 120 128 / 36%);
+  transition: background-color 155ms ease;
+}
+.switch-track::after {
+  content: "";
+  display: block;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0003;
+  transform: translateX(var(--switch-offset, 0px));
+  transition: transform 175ms var(--ease-out);
+}
+input.switch-track { appearance: none; cursor: pointer; }
+span.switch-track { pointer-events: none; }
+.switch-track:checked, [aria-checked="true"] > .switch-track, input:checked + .switch-track {
+  --switch-offset: 17px;
+  background: #20b478;
+}
+.switch-track:disabled, input:disabled + .switch-track { cursor: default; opacity: .45; }
+@media (prefers-reduced-motion: reduce) {
+  .switch-track, .switch-track::after { transition: none; }
+}

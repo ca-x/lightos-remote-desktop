@@ -6,6 +6,8 @@ import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle } f
 import { Shrink, Smartphone, X } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import { useTranslation } from "react-i18next";
+import { MeterContext, ConnectionOverlay } from "./PerformanceMeter";
+import { connectionOverlayKey, readConnectionOverlay, saveConnectionOverlay } from "./preferences";
 import { createClient } from "./client";
 import "../../manager/web/connection.css";
 import { animateConnection } from "../../manager/web/connecting.js";
@@ -17,7 +19,7 @@ import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
 import { Scrollbars, ScrollTextarea } from "./ScrollArea";
 import type { ClipboardState } from "./clipboard-relay";
-import type { ClientOptions, ControlState, SessionView } from "./types";
+import type { ClientOptions, ControlState, MeterListeners, SessionView } from "./types";
 import i18n, { translateClient } from "./i18n";
 import { videoTransports, streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, savePreference, screenControlKey, screenControlModes, type LanguagePreference, type ScreenControlMode } from "./preferences";
 
@@ -93,6 +95,12 @@ function Workspace({opening}: AppProps) {
   const viewport = useRef<HTMLElement>(null);
   const utilityScroll = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [meters] = useState<MeterListeners>(() => ({ overlay: new Set(), details: new Set() }));
+  const [showOverlay, setShowOverlay] = useState(readConnectionOverlay);
+  function toggleOverlay() {
+    saveConnectionOverlay(!showOverlay);
+    setShowOverlay(!showOverlay);
+  }
   const [desktopTab, setDesktopTab] = useState<DesktopToolTab>("display");
   const [utility, setUtility] = useState<"clipboard" | "keyboard" | null>(null);
   const [view, setView] = useState(initialView);
@@ -209,6 +217,7 @@ function Workspace({opening}: AppProps) {
     queueMicrotask(() => {
       if (cancelled) return;
       client = createClient({
+        meters,
         opening,
         translate: translateClient,
         lightBook: inputState.current.showDeck,
@@ -294,6 +303,7 @@ function Workspace({opening}: AppProps) {
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
+      if (event.key === connectionOverlayKey || event.key === null) setShowOverlay(readConnectionOverlay());
       if (event.key === languageKey || event.key === null) setLanguage(readPreference(languageKey, languages, "system"));
       if (event.key === shortcutKey || event.key === null) setShortcuts(readShortcuts());
       if (event.key === shortcutBarKey || event.key === null) setKeys(readPreference(shortcutBarKey,["tabs","keys"] as const,"tabs")==="keys");
@@ -423,7 +433,7 @@ function Workspace({opening}: AppProps) {
     <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={displayVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
     <div className="encoder-info"><span>{t("activeEncoder")}</span><span id="encoder-status" role="status" /></div>
   </SettingsGroup>;
-  return <div className="scroll-area workspace-scroll-area"><main ref={viewport} id="viewport" className="fit scroll-viewport" aria-label={t("viewport")} data-input="pointer"
+  return <MeterContext.Provider value={meters}><div className="scroll-area workspace-scroll-area"><main ref={viewport} id="viewport" className="fit scroll-viewport" aria-label={t("viewport")} data-input="pointer"
     onPointerDownCapture={(event) => {
       event.currentTarget.dataset.input = "pointer"; document.documentElement.dataset.input = "pointer";
     }}
@@ -475,6 +485,7 @@ function Workspace({opening}: AppProps) {
       <strong>{t("authorizationWaiting")}</strong><p>{t("authorizationWaitingHint")}</p>
     </div>
     <div className="mobile-chrome">
+    {showOverlay && controls.ready && !connecting && !leaving && !protectedScreen && !controls.switchingDesktop && <ConnectionOverlay />}
     <textarea id="mobile-input" className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
       autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} inputMode="text" enterKeyHint="enter" />
     {mobile && <textarea id="tablet-input" className="mobile-input" tabIndex={-1} aria-label={t("mobileInput")}
@@ -485,7 +496,8 @@ function Workspace({opening}: AppProps) {
       shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
       setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
       haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel} leaveForHome={leaveForHome}>
-      {showDeck && <DockSettings meterVisible={settingsVisible} controls={controls} view={view} status={status} mode={modePicker}
+      {showDeck && <DockSettings meterVisible={settingsVisible}
+        connectionToggle={<Switch label={t("showConnectionOverlay")} checked={showOverlay} onChange={toggleOverlay} />} controls={controls} view={view} status={status} mode={modePicker}
         inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
         strategy={strategyField.dock} display={displayFields.dock} preferences={preferences.dock} about={about.dock}
@@ -500,6 +512,7 @@ function Workspace({opening}: AppProps) {
         <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />
         <ClipboardNotice controls={controls} state={clipboardState} />
       </>}
+      connectionToggle={<Toggle label={t("showConnectionOverlay")} checked={showOverlay} onClick={toggleOverlay} />}
       appearanceSettings={preferences.dialog} about={about.dialog} setRemoteInput={value => lifecycle.current?.setRemoteInput(value)}
       mobileControls={mobile && landscape ? { showKeyboard: () => { flushSync(() => close()); lifecycle.current?.showSystemKeyboard(); },
         shortcuts: landscapeShortcuts, toggleShortcuts: () => { setLandscapeShortcuts(!landscapeShortcuts); close(); },
@@ -623,7 +636,7 @@ function Workspace({opening}: AppProps) {
           target="_blank" rel="noreferrer">PolyForm Noncommercial License 1.0.0</a>
       </SettingsGroup>
     )}
-  </main><Scrollbars target={viewport} /></div>;
+  </main><Scrollbars target={viewport} /></div></MeterContext.Provider>;
 }
 
 export default function App(props: AppProps) {

@@ -24,15 +24,6 @@ impl Scene {
         }
     }
 
-    pub fn bits_per_pixel(self) -> f64 {
-        match self {
-            Self::Desktop => 0.024,
-            Self::Detail => 0.032,
-            Self::Scroll => 0.020,
-            Self::Motion => 0.018,
-        }
-    }
-
     pub fn refinements(self, moving: bool) -> u8 {
         match (self, moving) {
             (Self::Detail, false) => 1,
@@ -74,7 +65,7 @@ impl Activity {
     pub fn update(&mut self, frame: &crate::backend::Frame, moving: bool) {
         let at = frame.captured_at;
         let size = (frame.width, frame.height);
-        let rgba = frame.pixels.as_ref();
+        let rgba = frame.sample_pixels();
         if self.size != size {
             *self = Self {
                 size,

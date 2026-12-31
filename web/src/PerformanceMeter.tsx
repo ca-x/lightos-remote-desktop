@@ -1,83 +1,88 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { ConnectionReading, MeterListeners } from "./types";
 
-// WebShell's meter measures the browser's animation cadence, including
-// static content. These counters must never drive remote encoding or input.
-export function PerformanceMeter() {
-  const { t } = useTranslation();
+export const MeterContext = createContext<MeterListeners | null>(null);
+
+// The drawer and the overlay share the client's existing sample interval.
+// A closed drawer, an off-screen row or a hidden tab has no subscription.
+function useReading(view: keyof MeterListeners) {
+  const listeners = useContext(MeterContext)?.[view];
   const container = useRef<HTMLDivElement>(null);
-  const [rates, setRates] = useState<{ fps: number; hz: number } | null>(null);
-
+  const [reading, setReading] = useState<ConnectionReading>({});
   useEffect(() => {
     const node = container.current;
-    if (!node) return;
-    let visible = false, disposed = false;
-    let frame: number | null = null;
-    let last = 0, start = 0, warmup = 12, count = 0;
-    const intervals: number[] = [];
-
-    function stop() {
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-      intervals.length = 0;
-      count = last = start = 0;
-      warmup = 12;
-    }
-    function sample(time: number) {
-      frame = null;
-      if (disposed || !visible || document.hidden) return;
-      if (last && time - last >= 1000) {
-        stop();
-        setRates(null);
-      }
-      if (last && time > last) {
-        intervals.push(time - last);
-        if (intervals.length > 90) intervals.shift();
-      }
-      last = time;
-      if (warmup > 0) {
-        warmup--;
-        start = time;
-      } else {
-        count++;
-        const elapsed = time - start;
-        if (elapsed >= 500 && intervals.length) {
-          const middle = [...intervals].sort((a, b) => a - b)[Math.floor(intervals.length / 2)];
-          const fps = Math.min(120, Math.round(count * 1000 / elapsed));
-          const hz = Math.round(1000 / middle);
-          setRates(old => old?.fps === fps && old.hz === hz ? old : { fps, hz });
-          count = 0;
-          start = time;
-        }
-      }
-      frame = requestAnimationFrame(sample);
-    }
+    if (!node || !listeners) return;
+    let visible = typeof IntersectionObserver !== "function";
     function update() {
-      if (disposed) return;
-      if (!visible || document.hidden) {
-        stop();
-        setRates(null);
-      } else if (frame === null) {
-        frame = requestAnimationFrame(sample);
+      if (visible && !document.hidden) listeners?.add(setReading);
+      else {
+        listeners?.delete(setReading);
+        setReading({});
       }
     }
-    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(([entry]) => {
+    const observer = visible ? null : new IntersectionObserver(([entry]) => {
       visible = !!entry?.isIntersecting;
       update();
-    }) : null;
-    if (observer) observer.observe(node);
-    else { visible = true; update(); }
+    });
+    observer?.observe(node);
     document.addEventListener("visibilitychange", update);
+    update();
     return () => {
-      disposed = true;
-      stop();
       observer?.disconnect();
+      listeners.delete(setReading);
       document.removeEventListener("visibilitychange", update);
     };
-  }, []);
+  }, [listeners]);
+  return { container, reading };
+}
 
+export function PerformanceMeter() {
+  const { t } = useTranslation();
+  const { container, reading } = useReading("details");
   return <div className="fps-meter" ref={container} aria-live="off" title={t("frameMeterHint")}>
-    <span>{t("viewerRate")} <b>{rates?.fps ?? "--"} FPS</b></span>
-    <span>{t("screenRate")} <b>{rates?.hz ?? "--"} Hz</b></span>
+    <span>{t("viewerRate")} <b>{reading.fps ?? "--"} FPS</b></span>
+    <span>{t("screenRate")} <b>{reading.hz ?? "--"} Hz</b></span>
+  </div>;
+}
+
+export function ConnectionOverlay() {
+  const { t } = useTranslation();
+  const { container, reading } = useReading("overlay");
+
+  // Keep the panel inside the visible picture, including letterboxed and
+  // original-size desktops. The mobile chrome already rotates with the image.
+  useLayoutEffect(() => {
+    const node = container.current;
+    const canvas = document.getElementById("desktop");
+    const viewport = document.getElementById("viewport");
+    if (!node || !canvas || !viewport) return;
+    function place() {
+      if (!node || !canvas || !viewport) return;
+      const rect = canvas.getBoundingClientRect();
+      const rotated = viewport.classList.contains("picture-rotated");
+      node.style.setProperty("--info-inset-x", Math.max(0, rotated ? innerHeight - rect.bottom : innerWidth - rect.right) + "px");
+      node.style.setProperty("--info-inset-y", Math.max(0, rotated ? innerWidth - rect.right : rect.top) + "px");
+    }
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    observer?.observe(canvas);
+    observer?.observe(viewport);
+    window.addEventListener("resize", place);
+    viewport.addEventListener("scroll", place, {passive: true});
+    place();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      viewport.removeEventListener("scroll", place);
+    };
+  }, [container]);
+
+  // Only this display substitutes the screen cadence on a static picture.
+  // Raw counters, diagnostics and adaptive delivery retain their real values.
+  const fps = reading.fps || reading.hz;
+  return <div ref={container} className="connection-overlay" role="group" aria-label={t("connectionInfo")} aria-live="off">
+    <span>{t("pictureRate")}</span><b>{fps ?? "—"} <small>FPS</small></b>
+    <span>{t("displayRate")}</span><b>{reading.hz ?? "—"} <small>Hz</small></b>
+    <span>{t("networkDelay")}</span><b>{reading.rtt ?? "—"} <small>ms</small></b>
   </div>;
 }

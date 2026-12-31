@@ -10,21 +10,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Carry the ideal clock forward across timer rounding. At display rates a
-/// slightly late capture must not move the next deadline a whole refresh out
-/// of phase. Keep at most 1/3 of one interval in credit, never a backlog of
-/// missed slots. Slow and bandwidth-limited streams retain their usual pace.
-pub fn pacing_anchor(due: Instant, now: Instant, period: Duration) -> Instant {
-    let late = now.saturating_duration_since(due);
-    if period <= Duration::from_millis(25) {
-        now - late.min(period / 3).min(Duration::from_millis(5))
-    } else if late < period / 4 {
-        due.min(now)
-    } else {
-        now
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct LatencySamples {
     samples: VecDeque<u32>,
@@ -67,17 +52,9 @@ pub enum SchedulingStrategy {
 }
 
 impl SchedulingStrategy {
-    pub fn fps_limit(self, cap: u32) -> u32 {
-        if self == Self::DataSaver {
-            cap.min(12)
-        } else {
-            cap
-        }
-    }
-
     pub fn bitrate(self, base: u32) -> u32 {
         match self {
-            Self::QualityFirst => base.saturating_mul(2).min(80_000_000),
+            Self::Auto | Self::QualityFirst => base.saturating_mul(2).min(80_000_000),
             Self::DataSaver => base / 3,
             Self::RefreshFirst => base * 3 / 4,
             _ => base,
@@ -98,7 +75,7 @@ pub struct FrameScheduler {
     dimensions: Option<(u32, u32)>,
     ack_samples: LatencySamples,
     qos: AdaptiveRate,
-    last_sent: Option<Instant>,
+    retry_at: Option<Instant>,
     last_started: Option<Instant>,
     refresh_requested: bool,
 }
@@ -117,7 +94,7 @@ impl Default for FrameScheduler {
             dimensions: None,
             ack_samples: LatencySamples::default(),
             qos: AdaptiveRate::new(30, SchedulingStrategy::Auto),
-            last_sent: None,
+            retry_at: None,
             last_started: None,
             refresh_requested: true,
         }
@@ -126,7 +103,7 @@ impl Default for FrameScheduler {
 
 impl FrameScheduler {
     pub fn new(fps: u32) -> anyhow::Result<Self> {
-        anyhow::ensure!((1..=120).contains(&fps), "invalid scheduling frame rate");
+        anyhow::ensure!((1..=1_000).contains(&fps), "invalid scheduling frame rate");
         Ok(Self {
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(fps)),
             qos: AdaptiveRate::new(fps, SchedulingStrategy::Auto),
@@ -166,10 +143,9 @@ impl FrameScheduler {
     pub fn set_quality_scalable(&mut self, scalable: bool) {
         self.qos.set_quality_scalable(scalable);
     }
-    /// A measured display rate is only a ceiling. It cannot raise the
-    /// configured cap or reset the queue when a browser changes screens.
+    /// Presentation feedback is a sizing hint. It never gates capture or send.
     pub fn set_viewer_hz(&mut self, hz: u32) {
-        if matches!(hz, 60 | 90 | 120) {
+        if (1..=1_000).contains(&hz) {
             self.viewer_hz = hz;
         }
     }
@@ -177,41 +153,31 @@ impl FrameScheduler {
         self.viewer_hz
     }
     pub fn target(&self) -> RateTarget {
-        let mut target = if self.enabled && self.sequenced {
+        if self.enabled && self.sequenced {
             self.qos.target()
         } else {
             RateTarget {
                 fps: (1.0 / self.frame_interval.as_secs_f64()).round() as u32,
                 quality_percent: 100,
             }
-        };
-        target.fps = self.strategy.fps_limit(target.fps.min(self.viewer_hz));
-        target
+        }
     }
     pub fn refresh_requested(&self) -> bool {
         self.refresh_requested
     }
     pub fn frame_started(&mut self, now: Instant) {
-        let period = self.period();
-        let start = self
-            .last_started
-            .map(|at| pacing_anchor(at + period, now, period))
-            .unwrap_or(now);
-        self.last_started = Some(start);
+        self.last_started = Some(now);
+        self.retry_at = None;
         self.refresh_requested = false;
     }
-    /// A skipped raw input produced no access unit. Retry the latest capture
-    /// at the next pacing deadline even if its pixels have stopped changing.
+    /// Only a skipped access unit needs a retry timer. Fresh captures do
+    /// not wait on this timer or on the encoder's nominal frame rate.
     pub fn frame_skipped(&mut self) {
+        self.retry_at = self.last_started.map(|at| at + self.frame_interval);
         self.refresh_requested = true;
     }
-    fn period(&self) -> Duration {
-        Duration::from_secs_f64(1.0 / f64::from(self.target().fps))
-    }
     pub fn next_frame_at(&self) -> Option<Instant> {
-        self.last_started
-            .or(self.last_sent)
-            .map(|at| at + self.period())
+        self.retry_at
     }
     pub fn qos_summary(&self) -> serde_json::Value {
         let mut summary = self.qos.summary();
@@ -239,7 +205,7 @@ impl FrameScheduler {
         self.pending.clear();
         self.window = 1;
         self.dimensions = None;
-        self.last_sent = None;
+        self.retry_at = None;
         self.last_started = None;
         self.refresh_requested = true;
         self.qos.reset(self.strategy);
@@ -253,7 +219,6 @@ impl FrameScheduler {
     }
 
     pub fn sent(&mut self, id: u64, now: Instant) {
-        self.last_sent = Some(now);
         if self.enabled {
             self.pending.push_back((id, now));
         }
@@ -276,9 +241,9 @@ impl FrameScheduler {
             self.pending.drain(..=index);
             self.window = if let Some(limit) = self.negotiated_window.filter(|_| self.sequenced) {
                 // Size flight credit from the uncongested feedback delay, never
-                // from a growing queue. Pacing remains authoritative; this is a
+                // from a growing queue. This is a
                 // bound on network flight, not a queue of raw frames to encode.
-                let interval = Duration::from_secs_f64(1.0 / f64::from(self.target().fps));
+                let interval = self.frame_interval;
                 let flight = self
                     .qos
                     .baseline_delay()
@@ -440,6 +405,7 @@ mod tests {
             assert_eq!(flow.window(), expected);
         }
         assert!(FrameScheduler::new(0).is_err());
-        assert!(FrameScheduler::new(121).is_err());
+        assert!(FrameScheduler::new(240).is_ok());
+        assert!(FrameScheduler::new(1001).is_err());
     }
 }

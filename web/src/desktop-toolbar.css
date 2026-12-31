@@ -225,10 +225,9 @@
 .desktop-drawer-rows .custom-select-value { text-align: end; }
 .desktop-drawer-rows .custom-select-trigger:disabled { opacity: .66; }
 .desktop-drawer-rows .custom-select-trigger[data-open] { background: var(--control); color: var(--text); }
-.desktop-drawer-switch { flex: none; position: relative; width: 34px; height: 20px; border-radius: 20px; background: color-mix(in srgb, var(--text) 24%, var(--surface)); }
-.desktop-drawer-switch::after { content: ""; position: absolute; inset: 2px auto auto 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0003; }
-.desktop-drawer-action[aria-checked="true"] .desktop-drawer-switch { background: #777780; }
-.desktop-drawer-action[aria-checked="true"] .desktop-drawer-switch::after { transform: translateX(14px); }
+@media (pointer: coarse) {
+  .desktop-drawer-action[role="switch"], .desktop-drawer-rows .touch-option { min-height: 44px; }
+}
 .desktop-drawer-disclosure { padding: 0; }
 .desktop-drawer-disclosure > summary { list-style: none; cursor: pointer; }
 .desktop-drawer-disclosure > summary::-webkit-details-marker { display: none; }

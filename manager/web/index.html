@@ -13,6 +13,7 @@
   <title>懒猫远程</title>
   <link rel="icon" type="image/png" href="/icon.png" />
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./switch.css" />
   <script type="module" src="./manager.js"></script>
 </head>
 <body>
@@ -61,15 +62,15 @@
       <div id="settings-options" class="device-options">
         <div class="device-option">
           <div><label for="settings-access" data-text="accessTitle">远程桌面</label><p id="settings-access-description" data-text="accessDescription">在该设备上运行远程桌面服务。</p></div>
-          <div class="device-switch"><input id="settings-access" type="checkbox" role="switch" aria-describedby="settings-access-description" /><span aria-hidden="true"></span></div>
+          <div class="device-switch"><input id="settings-access" type="checkbox" role="switch" aria-describedby="settings-access-description" /><span class="switch-track" aria-hidden="true"></span></div>
         </div>
         <div class="device-option">
           <div><label for="settings-wol" data-text="wolTitle">WoL 远程唤醒</label><p id="settings-wol-description" data-text="wolDescription">在该设备休眠时，通过同一局域网内的微服唤醒设备。</p><p id="settings-wol-note" class="device-option-note" hidden></p></div>
-          <div class="device-switch"><input id="settings-wol" type="checkbox" role="switch" aria-describedby="settings-wol-description settings-wol-note" /><span aria-hidden="true"></span></div>
+          <div class="device-switch"><input id="settings-wol" type="checkbox" role="switch" aria-describedby="settings-wol-description settings-wol-note" /><span class="switch-track" aria-hidden="true"></span></div>
         </div>
         <div class="device-option">
           <div><label for="settings-power" data-text="powerTitle">防止休眠</label><p id="settings-power-description" data-text="powerDescription">即使没有远程连接，也让该设备保持唤醒。</p></div>
-          <div class="device-switch"><input id="settings-power" type="checkbox" role="switch" aria-describedby="settings-power-description settings-power-note" /><span aria-hidden="true"></span></div>
+          <div class="device-switch"><input id="settings-power" type="checkbox" role="switch" aria-describedby="settings-power-description settings-power-note" /><span class="switch-track" aria-hidden="true"></span></div>
           <p id="settings-power-note" class="device-option-note" role="status" hidden></p>
           <button id="settings-power-retry" class="settings-action" type="button" data-text="recheck" hidden>刷新状态</button>
         </div>

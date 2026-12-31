@@ -92,15 +92,20 @@ impl Media<'_> {
     fn dimensions(&mut self, source: (u32, u32), video: bool, budget: Option<u64>) -> (u32, u32) {
         let flow = self.flow.borrow();
         let limit = if flow.sequenced() {
+            let viewport = self.bounds.for_frame(source);
             let requested = self.link_scale.bounds(
                 self.strategy,
                 source,
-                self.bounds.for_frame(source),
+                viewport,
                 budget,
                 flow.viewer_hz().min(self.state.config.fps),
             );
+            self.metrics.viewport_bound = viewport;
+            self.metrics.policy_bound = requested;
             self.encode_load.bounds(source, requested)
         } else {
+            self.metrics.viewport_bound = None;
+            self.metrics.policy_bound = None;
             None
         };
         // Fit once to the video worker's 4K limits, even in quality mode.
@@ -113,7 +118,11 @@ impl Media<'_> {
         } else {
             limit
         };
-        fit_dimensions(source, limit)
+        let size = fit_dimensions(source, limit);
+        if let Some(link) = self.live_link().filter(|link| !link.hevc) {
+            return policy::avc_picture(size, self.state.config.fps, link.receive_level);
+        }
+        size
     }
 
     fn plan(&mut self, frame: &backend::Frame, changed: bool, refresh: bool) -> Picture {
@@ -121,6 +130,11 @@ impl Media<'_> {
         let live = self.live();
         let video = self.pipeline.socket_h264 || live;
         let budget = self.live_link().map(|link| link.budget);
+        if !changed && !refresh && self.detail.restore_due() {
+            // Drop only the encoder ceiling. Receiver, link and viewport
+            // limits still apply to this last, full-detail picture.
+            self.encode_load = Default::default();
+        }
         let size = self.dimensions(source, video, budget);
         #[cfg(windows)]
         let size = self.staged_size(frame, size, changed && !refresh);
@@ -131,7 +145,11 @@ impl Media<'_> {
             strategy: self.strategy,
             backend: self.pipeline.selected,
             budget,
-            fps: self.pipeline.fps(self.state.config.fps),
+            fps: self.pipeline.codec_clock(
+                self.state.config.fps,
+                size,
+                self.live_link().is_some_and(|link| link.hevc),
+            ),
             target: self.flow.borrow().target(),
         };
         let started = Instant::now();
@@ -173,7 +191,12 @@ impl Media<'_> {
         video: bool,
     ) -> FrameResult<Pixels> {
         let native = self.pipeline.direct(&raw, video, picture.size);
-        let scaled = if !native && picture.size != picture.source {
+        // System x264 consumes full-size RGBA and converts directly into
+        // its final I420 planes. Do not run an extra RGBA scaler first.
+        let fused = cfg!(target_os = "linux")
+            && video
+            && self.pipeline.selected == Some(EncoderBackend::X264);
+        let scaled = if !native && !fused && picture.size != picture.source {
             let mut scaler = self.pipeline.scaler.take().unwrap_or_default();
             let frame = raw.clone();
             let (source, size) = (picture.source, picture.size);
@@ -234,16 +257,38 @@ impl Media<'_> {
                 false,
             ),
         };
+        let rate = if policy.backend == Some(EncoderBackend::X264)
+            && matches!(
+                policy.strategy,
+                SchedulingStrategy::Auto | SchedulingStrategy::QualityFirst
+            )
+            && policy.budget.is_some_and(|bps| bps >= 8_000_000)
+        {
+            self.detail.software_rate(rate, picture.timing.refinement)
+        } else {
+            rate
+        };
         let codec_start = Instant::now();
         let (encoded, native) = self
             .pipeline
             .encode(pixels, settings, rate, self.live(), hevc)
             .await?;
-        self.metrics
-            .encoded(picture, encoded.data.len(), encoded.key, native);
+        self.metrics.encoded(
+            picture,
+            codec_start,
+            encoded.data.len(),
+            encoded.key,
+            native,
+        );
         if !encoded.key && !encoded.data.is_empty() {
             self.encode_load
                 .observe(picture, self.flow.borrow().viewer_hz(), codec_start);
+        }
+        if !picture.timing.refinement
+            && self.strategy == SchedulingStrategy::Auto
+            && self.encode_load.limit().is_some()
+        {
+            self.detail.restore_when_idle(picture.timing.started);
         }
         Ok(encoded)
     }
@@ -294,7 +339,8 @@ impl Media<'_> {
                 return Err(FrameError::Closed);
             }
         };
-        self.metrics.encoded(picture, jpeg.len(), true, false);
+        self.metrics
+            .encoded(picture, codec_start, jpeg.len(), true, false);
         self.encode_load
             .observe(picture, self.flow.borrow().viewer_hz(), codec_start);
         let mut packet = Vec::with_capacity(jpeg.len() + 1);
@@ -334,7 +380,7 @@ impl Media<'_> {
     ) -> FrameResult<()> {
         let bootstrap = self.bootstrap()?;
         let frame = self.capture(writer).await?;
-        let picture = self.plan(&frame, changed, refresh);
+        let mut picture = self.plan(&frame, changed, refresh);
         let video = !bootstrap
             && !self.state.backend.windows_consent()
             && (self.pipeline.socket_h264 || self.live());
@@ -367,15 +413,33 @@ impl Media<'_> {
             self.flow.send_modify(FrameScheduler::frame_skipped);
         }
         if video {
-            let result = self.encode(&pixels, &picture).await;
+            let opening = self
+                .pipeline
+                .encoder
+                .as_ref()
+                .is_none_or(|encoder| encoder.dimensions() != picture.size);
+            let mut result = self.encode(&pixels, &picture).await;
             self.guard(picture.epoch)?;
+            if opening
+                && let Err(error) = &result
+                && let Some(fps) = self.pipeline.retry_avc(
+                    picture.size,
+                    picture.policy.fps,
+                    self.live_link().is_some_and(|link| link.hevc),
+                )
+            {
+                tracing::warn!(%error, ?picture.size, fps, "retrying rejected VA-API H.264 stream at level 5.2");
+                picture.policy.fps = fps;
+                result = self.encode(&pixels, &picture).await;
+                self.guard(picture.epoch)?;
+            }
             match result {
                 Ok(encoded) => {
                     if encoded.key && !picture.timing.refinement && !encoded.data.is_empty() {
                         self.detail
                             .keyframe(picture.timing.started, &picture.policy);
                     }
-                    if pixels.raw.pixels.is_empty() && changed && !encoded.key {
+                    if pixels.raw.sample_pixels().is_empty() && changed && !encoded.key {
                         let hevc = self.live_link().is_some_and(|link| link.hevc);
                         self.detail
                             .activity

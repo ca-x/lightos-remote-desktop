@@ -1,4 +1,4 @@
-use crate::{EncoderRate, default_bitrate_for_fps};
+use crate::{EncoderBackend, EncoderRate, default_bitrate_for_fps};
 use openh264_sys2::{
     ENCODER_OPTION_BITRATE, ENCODER_OPTION_FRAME_RATE, ENCODER_OPTION_MAX_BITRATE, SBitrateInfo,
     SPATIAL_LAYER_0, SPATIAL_LAYER_ALL,
@@ -31,9 +31,31 @@ pub struct EncodedFrame {
     pub codec: Option<String>,
 }
 
+pub(super) enum Packed {
+    Rgba(Arc<[u8]>),
+    #[cfg(target_os = "linux")]
+    Mapped(crate::ShmPixels),
+}
+
+impl std::ops::Deref for Packed {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Rgba(data) => data,
+            #[cfg(target_os = "linux")]
+            Self::Mapped(data) => &data.map,
+        }
+    }
+}
+
 struct EncodeRequest {
+    #[cfg(system_x264)]
+    source: (u32, u32),
     rate: EncoderRate,
-    pixels: Arc<[u8]>,
+    pixels: Packed,
+    #[cfg(system_x264)]
+    force_key: bool,
     reply: oneshot::Sender<Result<EncodedFrame>>,
 }
 
@@ -42,11 +64,31 @@ pub struct H264Encoder {
     pub height: u32,
     requests: mpsc::Sender<EncodeRequest>,
     usable: bool,
+    backend: EncoderBackend,
+    #[cfg(system_x264)]
+    force_key: bool,
     rate: EncoderRate,
 }
 
 impl H264Encoder {
     pub fn new(width: u32, height: u32, fps: u32) -> Result<Self> {
+        Self::with_backend(width, height, fps, EncoderBackend::OpenH264)
+    }
+    pub(super) fn force_idr(&mut self) -> bool {
+        #[cfg(system_x264)]
+        if self.backend == EncoderBackend::X264 {
+            self.force_key = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn with_backend(
+        width: u32,
+        height: u32,
+        fps: u32,
+        backend: EncoderBackend,
+    ) -> Result<Self> {
         ensure!(
             (320..=3840).contains(&width) && (200..=2160).contains(&height),
             "invalid encoder dimensions"
@@ -55,11 +97,43 @@ impl H264Encoder {
             width.is_multiple_of(2) && height.is_multiple_of(2),
             "H.264 requires even dimensions; using JPEG"
         );
-        ensure!((1..=120).contains(&fps), "invalid encoder frame rate");
+        ensure!((1..=1_000).contains(&fps), "invalid encoder frame rate");
         let (requests, mut receiver) = mpsc::channel::<EncodeRequest>(1);
         std::thread::Builder::new()
             .name("h264-encoder".into())
             .spawn(move || {
+                #[cfg(system_x264)]
+                if backend == EncoderBackend::X264 {
+                    let mut encoder = None;
+                    while let Some(request) = receiver.blocking_recv() {
+                        if request.reply.is_closed() {
+                            continue;
+                        }
+                        let result = (|| {
+                            let handle = match &mut encoder {
+                                Some(handle) => handle,
+                                None => encoder.insert(crate::x264::Encoder::new(
+                                    width,
+                                    height,
+                                    request.rate,
+                                )?),
+                            };
+                            handle.encode(
+                                &request.pixels,
+                                matches!(&request.pixels, Packed::Mapped(p) if p.bgra),
+                                request.source,
+                                request.rate,
+                                request.force_key,
+                            )
+                        })();
+                        let failed = result.is_err();
+                        if request.reply.send(result).is_err() || failed {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                let fps = backend.codec_clock(fps);
                 let result = native_encoder(width, height, fps);
                 let mut encoder = match result {
                     Ok(encoder) => encoder,
@@ -130,6 +204,9 @@ impl H264Encoder {
             height,
             requests,
             usable: true,
+            backend,
+            #[cfg(system_x264)]
+            force_key: false,
             rate: EncoderRate {
                 bitrate_bps: default_bitrate_for_fps(width, height, fps),
                 fps,
@@ -156,12 +233,35 @@ impl H264Encoder {
     }
 
     pub async fn encode_shared(&mut self, pixels: Arc<[u8]>) -> Result<EncodedFrame> {
+        self.encode_rgba(pixels, (self.width, self.height)).await
+    }
+
+    pub(super) async fn encode_rgba(
+        &mut self,
+        pixels: Arc<[u8]>,
+        source: (u32, u32),
+    ) -> Result<EncodedFrame> {
+        self.encode_packed(Packed::Rgba(pixels), source).await
+    }
+
+    pub(super) async fn encode_packed(
+        &mut self,
+        pixels: Packed,
+        source: (u32, u32),
+    ) -> Result<EncodedFrame> {
+        ensure!(
+            self.backend == EncoderBackend::X264
+                || (matches!(&pixels, Packed::Rgba(_)) && source == (self.width, self.height)),
+            "unsupported software resize"
+        );
         ensure!(
             self.usable,
             "native encoder cannot resume after canceled or failed output"
         );
         ensure!(
-            pixels.len() == self.width as usize * self.height as usize * 4,
+            (1..=16384).contains(&source.0)
+                && (1..=16384).contains(&source.1)
+                && pixels.len() == source.0 as usize * source.1 as usize * 4,
             "invalid RGBA frame length"
         );
         let (reply, received) = oneshot::channel();
@@ -169,9 +269,16 @@ impl H264Encoder {
         let result = timeout(Duration::from_secs(5), async {
             self.requests
                 .send(EncodeRequest {
+                    #[cfg(system_x264)]
+                    source,
                     pixels,
                     reply,
-                    rate: self.rate,
+                    rate: EncoderRate {
+                        fps: self.backend.codec_clock(self.rate.fps),
+                        ..self.rate
+                    },
+                    #[cfg(system_x264)]
+                    force_key: std::mem::take(&mut self.force_key),
                 })
                 .await
                 .map_err(|_| anyhow::anyhow!("native H.264 worker stopped"))?;
@@ -436,7 +543,7 @@ mod tests {
             encoder
                 .set_rate(crate::EncoderRate {
                     bitrate_bps: 100_000,
-                    fps: 121
+                    fps: 1_001
                 })
                 .is_err()
         );
@@ -530,6 +637,9 @@ mod tests {
             height: 360,
             requests,
             usable: true,
+            backend: EncoderBackend::OpenH264,
+            #[cfg(system_x264)]
+            force_key: false,
             rate: EncoderRate {
                 bitrate_bps: 691_200,
                 fps: 30,
@@ -539,7 +649,7 @@ mod tests {
         let mut encoding = Box::pin(encoder.encode_shared(pixels.clone()));
         assert!(futures_util::poll!(&mut encoding).is_pending());
         let request = receiver.recv().await.unwrap();
-        assert!(Arc::ptr_eq(&pixels, &request.pixels));
+        assert!(std::ptr::eq(pixels.as_ref(), &*request.pixels));
         assert!(
             request
                 .reply

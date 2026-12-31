@@ -144,7 +144,7 @@ impl X11Display {
                 if let Some((name, mode, fps)) = request {
                     mode.validate()?;
                     ensure!(mode.scale == 1.0, "RandR backend supports scale 1 only");
-                    ensure!((1..=120).contains(&fps), "invalid refresh rate");
+                    ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
                     let infos: Vec<_> = outputs.iter().map(|o| o.info.clone()).collect();
                     let selected = crate::select_output(&infos, name)?;
                     if crate::output_matches(selected, mode) {

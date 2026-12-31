@@ -104,12 +104,13 @@ impl Media<'_> {
         };
         match event {
             rtc::Event::Signal(body) => return Ok(Some(text(body))),
-            rtc::Event::Ready(backend, h265) => {
+            rtc::Event::Ready(backend, h265, level) => {
                 let current =
                     frame_privacy_current(self.state.backend.as_ref(), self.observed_epoch);
                 self.pipeline.handoff(backend, h265, !link.live && current);
                 link.live = true;
                 link.hevc = h265;
+                link.receive_level = level;
                 link.refresh = true;
                 self.reset_delivery();
                 tracing::info!(?backend, h265, "RTC media connected");
@@ -123,7 +124,6 @@ impl Media<'_> {
             }
             rtc::Event::Resumed => {
                 if link.request_repair(false) {
-                    link.deadline = Instant::now();
                     self.pipeline.request_keyframe();
                 }
             }
@@ -200,22 +200,9 @@ impl Media<'_> {
         self.guard(picture.epoch)?;
         let link = self.rtc.as_mut().ok_or(FrameError::Discard)?;
         let populated = !encoded.data.is_empty();
-        let limit = self
-            .strategy
-            .fps_limit(picture.policy.fps.min(self.flow.borrow().viewer_hz()));
         let repair = picture.refresh && encoded.key && link.repair_pending();
         let started = picture.timing.started;
-        if link
-            .submit(
-                picture.timing,
-                encoded,
-                limit,
-                picture.size,
-                self.strategy,
-                self.detail.activity.scene,
-            )
-            .is_err()
-        {
+        if link.submit(picture.timing, encoded).is_err() {
             // Losing an encoded reference requires a fresh chain. Never send
             // dependent pictures after dropping an access unit.
             self.pipeline.encoder.take();
@@ -234,8 +221,7 @@ impl Media<'_> {
         encoded: EncodedFrame,
     ) -> FrameResult<Vec<u8>> {
         if encoded.data.is_empty() {
-            // OpenH264 skipped raw input to honor its bitrate. Retry the
-            // latest capture after pacing even if the desktop is static.
+            // Retry an empty encoder output even if damage stops.
             self.flow.send_modify(FrameScheduler::frame_skipped);
             return Err(FrameError::Discard);
         }

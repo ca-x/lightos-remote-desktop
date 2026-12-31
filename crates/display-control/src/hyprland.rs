@@ -107,7 +107,7 @@ impl HyprlandDisplay {
         fps: u32,
     ) -> Result<DisplayMode> {
         resolution.validate()?;
-        ensure!((1..=120).contains(&fps), "invalid refresh rate");
+        ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
         let monitors = self.monitors().await?;
         let selected = match output {
             Some(name) => monitors

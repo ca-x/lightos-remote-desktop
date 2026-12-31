@@ -89,7 +89,7 @@ impl MutterDisplay {
         fps: u32,
     ) -> Result<DisplayMode> {
         requested.validate()?;
-        ensure!((1..=120).contains(&fps), "invalid refresh rate");
+        ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
         let bus = self.connection().await?;
         let proxy = Proxy::new(&bus, SERVICE, "/org/gnome/Mutter/DisplayConfig", SERVICE).await?;
         ensure!(

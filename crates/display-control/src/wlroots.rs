@@ -317,7 +317,7 @@ impl WlrootsDisplay {
             let outputs = state.outputs()?;
             if let Some((name, mode, fps)) = request {
                 mode.validate()?;
-                ensure!((1..=120).contains(&fps), "invalid refresh rate");
+                ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
                 let selected = crate::select_output(&outputs, name)?;
                 if crate::output_matches(selected, mode) {
                     return Ok(outputs);

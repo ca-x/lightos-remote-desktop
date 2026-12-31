@@ -150,15 +150,16 @@ async fn probe(bus_address: Option<&str>) -> Option<Focus> {
                 rect: [x, y, w, h],
             });
         }
-        if depth < 32 && pending.len() < 512 {
-            if let Ok(children) = node.call::<_, _, Vec<Node>>("GetChildren", &()).await {
-                pending.extend(
-                    children
-                        .into_iter()
-                        .take(512 - pending.len())
-                        .map(|node| (node, depth + 1)),
-                );
-            }
+        if depth < 32
+            && pending.len() < 512
+            && let Ok(children) = node.call::<_, _, Vec<Node>>("GetChildren", &()).await
+        {
+            pending.extend(
+                children
+                    .into_iter()
+                    .take(512 - pending.len())
+                    .map(|node| (node, depth + 1)),
+            );
         }
     }
     None

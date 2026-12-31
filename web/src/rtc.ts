@@ -4,12 +4,50 @@ import { ReceiverStats } from "./rtc-stats";
 type Send = (command: Record<string, unknown>) => boolean;
 interface Hooks {
   backend?: string;
+  display?: {width:number; height:number; clock:number};
   send: Send;
   controlActive(): boolean;
   translate: (text: string) => string;
   frame(video: HTMLVideoElement | VideoFrame, codec: string, backend: string, width: number, height: number, embedded: boolean): void;
   failed(retryAVC: boolean): void;
   audioFailed(): void;
+}
+
+// Probe the actual AVC receive path instead of assuming that a browser's
+// conservative default SDP level describes its hardware. A rejected change
+// must leave the unmodified browser offer available for older peers.
+async function receiveOffer(offer: RTCSessionDescriptionInit, display: Hooks["display"]) {
+  if (!display || !offer.sdp || !navigator.mediaCapabilities?.decodingInfo) return offer;
+  const {width, height, clock} = display;
+  if (clock < 1 || clock > 1000 || width < 320 || height < 200) return offer;
+  const profiles = [...new Set(Array.from(offer.sdp.matchAll(/profile-level-id=((?:42e0|42c0|4d00)[a-f0-9]{2})\b/gi), m=>m[1]))];
+  const verified = new Map<string,string>();
+  await Promise.all(profiles.map(async id=>{
+    const level = parseInt(id.slice(4), 16);
+    if (level >= 52) return;
+    const high = id.slice(0,4)+"34";
+    const video = {contentType:"video/H264;packetization-mode=1;profile-level-id="+high,
+      width, height, framerate:clock, bitrate:Math.min(50000000,Math.round(width*height*clock*0.12))};
+    // Probe a valid level 5.2 picture if the source exceeds its MB/s budget.
+    const blocks = (w:number,h:number)=>Math.ceil(w/16)*Math.ceil(h/16);
+    const limit = Math.min(36864, Math.floor(2073600/clock));
+    if (blocks(width,height) > limit) {
+      let low=0, upper=Math.floor(width/2);
+      while(low < upper) {
+        const mid=Math.ceil((low+upper)/2);
+        if (blocks(2*mid,2*Math.floor(mid*height/width))<=limit) low=mid;
+        else upper=mid-1;
+      }
+      video.width=2*low;
+      video.height=2*Math.floor(low*height/width);
+    }
+    const info = await navigator.mediaCapabilities.decodingInfo({type:"webrtc",video}).catch(()=>null);
+    if (info?.supported && info.smooth) verified.set(id,high);
+  }));
+  if (!verified.size) return offer;
+  const sdp = offer.sdp.replace(/profile-level-id=([a-f0-9]{6})\b/gi,
+    (entry,id)=>verified.has(id) ? "profile-level-id="+verified.get(id) : entry);
+  return {...offer,sdp};
 }
 
 export class DesktopPeer {
@@ -103,14 +141,19 @@ export class DesktopPeer {
     if (audio) this.pc.addTransceiver("audio", {direction:"recvonly"});
     const offer = await this.pc.createOffer();
     if (this.closed) return;
-    await this.pc.setLocalDescription(offer);
+    const upgraded = await receiveOffer(offer,this.hooks.display).catch(()=>offer);
+    if (this.closed) return;
+    try { await this.pc.setLocalDescription(upgraded); }
+    catch (error) {
+      if (upgraded === offer || this.closed) throw error;
+      await this.pc.setLocalDescription(offer);
+    }
     if (!this.closed && !this.hooks.send({type:"rtc_offer",id:this.id,sdp:this.pc.localDescription?.sdp,
       video_codec:this.preference,backend:this.hooks.backend})) this.fail();
   }
   private reader?: ReadableStreamDefaultReader<VideoFrame>;
   private pending?: VideoFrame;
   private paint?: number;
-  private afterPaint?: number;
   private show(frame: HTMLVideoElement | VideoFrame) {
     this.hooks.frame(frame, this.codec, this.backend, this.width, this.height, this.embedded);
     this.lastFrame = performance.now();
@@ -126,8 +169,6 @@ export class DesktopPeer {
   private stopReader() {
     if (this.paint !== undefined) cancelAnimationFrame(this.paint);
     this.paint = undefined;
-    clearTimeout(this.afterPaint);
-    this.afterPaint = undefined;
     this.pending?.close();
     this.pending = undefined;
     void this.reader?.cancel().catch(()=>{});
@@ -158,17 +199,11 @@ export class DesktopPeer {
         if (this.closed || this.reader !== reader) return;
         this.show(frame);
         if (this.closed || this.reader !== reader) return;
-        // The canvas has a new surface for this refresh. A second decode
-        // before the same paint should not overwrite it. Keep just the
-        // newest extra surface and draw it after the browser can commit.
+        // Coalesce only surfaces decoded before the next browser paint.
+        // Each animation callback can present a fresh frame, even above 120 Hz.
         this.paint = requestAnimationFrame(() => {
           this.paint = undefined;
-          if (!this.pending) return;
-          const delay = Math.max(0, 8 - (performance.now() - this.lastFrame));
-          this.afterPaint = window.setTimeout(() => {
-            this.afterPaint = undefined;
-            render();
-          }, delay);
+          if (this.pending) render();
         });
       } catch { fallback(); }
       finally { frame.close(); }
@@ -182,9 +217,8 @@ export class DesktopPeer {
           // Only coalesce decoded surfaces, never predictive input packets.
           this.pending?.close();
           this.pending = value;
-          if (this.paint === undefined && this.afterPaint === undefined) {
-            // Render isolated input immediately. Limit hot streams to 120 Hz.
-            if (!this.playing || (!document.hidden && performance.now() - this.lastFrame >= 8)) render();
+          if (this.paint === undefined) {
+            if (!this.playing || !document.hidden) render();
             else this.paint = requestAnimationFrame(render);
           }
         }

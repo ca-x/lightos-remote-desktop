@@ -482,7 +482,12 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
   }
   // Only the session's virtual primary may use a faster clock. A mirror
   // used to fit an existing physical desktop keeps its original 60 Hz.
-  for (unsigned hz = virtualPrimary ? primaryHz : 60; hz >= 60; hz -= 30) {
+  unsigned preferred = virtualPrimary ? primaryHz : 60;
+  const unsigned rates[] = { preferred, 120, 90, 60 };
+  for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+    unsigned hz = rates[i];
+    if (i && hz >= preferred)
+      continue;
     @try {
       id<DisplayConfig> settings =
           [NSClassFromString(@"CGVirtualDisplaySettings") new];
@@ -546,7 +551,11 @@ int lrd_virtual_start(char *target, size_t length, unsigned width,
       // WindowServer's headless placeholder disappears as soon as our
       // display becomes primary. It must never be used as a mirror sink.
       physical = physicalOutput(main) ? main : 0;
-      primaryHz = maxHz == 120 || maxHz == 90 ? maxHz : 60;
+      primaryHz = MAX(60u, maxHz);
+      if (@available(macOS 12.0, *)) {
+        for (NSScreen *screen in NSScreen.screens)
+          primaryHz = MAX(primaryHz, (unsigned)screen.maximumFramesPerSecond);
+      }
       virtualPrimary = YES;
       exclusivePrimary = standby;
       restoreStandby = standby && monitorsAsleep();

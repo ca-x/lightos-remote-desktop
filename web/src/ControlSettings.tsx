@@ -48,7 +48,7 @@ export function ModePicker({mobile, change}: {mobile: boolean; change: (mobile: 
 
 export function Switch({label, checked, disabled, onChange}: {label:string; checked:boolean; disabled?:boolean; onChange:()=>void}) {
   return <label className="touch-option"><span>{label}</span><input type="checkbox" role="switch"
-    className="lightbook-switch" checked={checked} disabled={disabled} onChange={onChange}/></label>;
+    className="switch-track" checked={checked} disabled={disabled} onChange={onChange}/></label>;
 }
 
 export function TouchOptions({value, change, children}: {value:TouchPreferences; change:(value:TouchPreferences)=>void; children:ReactNode}) {
@@ -69,6 +69,7 @@ export function TouchOptions({value, change, children}: {value:TouchPreferences;
 export const sizes = ["1280×720", "1600×900", "1920×1080", "2560×1440"];
 type DockSettingsProps = {
   meterVisible: boolean;
+  connectionToggle?: ReactNode;
   controls: ControlState;
   view: SessionView;
   status: Record<string,string>;
@@ -86,7 +87,7 @@ type DockSettingsProps = {
   invoke: (name:string)=>void;
 };
 
-export function DockSettings({meterVisible,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,strategy,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
+export function DockSettings({meterVisible,connectionToggle,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,strategy,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
   const { t } = useTranslation();
   const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
   return <>
@@ -120,7 +121,7 @@ export function DockSettings({meterVisible,controls,view,status,mode,inputPicker
       <button type="button" className="dock-action" onClick={()=>utility("clipboard")}>{t("clipboard")}<ChevronRight size={16}/></button>
     </section>
     {preferences}
-    <section className="settings-section"><h3>{t("connectionInfo")}</h3>
+    <section className="settings-section">{connectionToggle}<h3>{t("connectionInfo")}</h3>
       <p>{status.state}</p>
       {controls.ready && <>
         {meterVisible && <PerformanceMeter />}

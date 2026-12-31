@@ -16,6 +16,9 @@ pub(super) struct Pipeline {
     pub codec: Option<String>,
     pub applied_rate: Option<EncoderRate>,
     pub applied_jpeg_quality: Option<u8>,
+    // A small hardware probe can succeed even when the driver rejects
+    // the negotiated H.264 macroblock rate on the first real picture.
+    avc_retry: Option<((u32, u32), u32)>,
 }
 
 impl Pipeline {
@@ -34,10 +37,12 @@ impl Pipeline {
             codec: None,
             applied_rate: None,
             applied_jpeg_quality: None,
+            avc_retry: None,
         }
     }
 
     pub fn clear_failures(&mut self) {
+        self.avc_retry = None;
         let preference = self.selection.preference;
         self.selection = EncoderSelection::default();
         self.selection.preference = preference;
@@ -82,13 +87,36 @@ impl Pipeline {
         self.selected = Some(backend);
     }
 
-    pub fn fps(&self, configured: u32) -> u32 {
-        // OpenH264 clamps its codec clock to 60 Hz internally.
-        if self.selected == Some(EncoderBackend::OpenH264) {
-            configured.min(60)
+    /// Driver metadata only. No clock value participates in live admission.
+    pub fn codec_clock(&self, configured: u32, size: (u32, u32), hevc: bool) -> u32 {
+        if !hevc
+            && self.selected == Some(EncoderBackend::Vaapi)
+            && let Some((failed_size, fps)) = self.avc_retry
+            && failed_size == size
+        {
+            configured.min(fps)
         } else {
             configured
         }
+    }
+
+    /// Retry a rejected high-rate AVC session at level 5.2 without
+    /// changing the source, the viewer's preference or other sessions.
+    /// Never restrict hardware that accepted the original configuration.
+    pub fn retry_avc(&mut self, size: (u32, u32), fps: u32, hevc: bool) -> Option<u32> {
+        if hevc || self.selected != Some(EncoderBackend::Vaapi) {
+            return None;
+        }
+        let blocks = size.0.div_ceil(16) * size.1.div_ceil(16);
+        let compatible = 2_073_600_u32.checked_div(blocks)?;
+        if blocks > 36_864 || compatible >= fps {
+            return None;
+        }
+        self.encoder.take();
+        self.codec = None;
+        self.clear_rates();
+        self.avc_retry = Some((size, compatible));
+        Some(compatible)
     }
 
     fn choose(&self) -> Option<EncoderBackend> {
@@ -296,7 +324,7 @@ impl Pipeline {
             self.encoder = Some(if backend.is_hardware() {
                 self.hardware.create_format(backend, settings, hevc)?
             } else {
-                SoftwareEncoders.create(VideoCodec::H264, settings)?
+                SoftwareEncoders.h264(backend, settings)?
             });
             self.codec = None;
         }
@@ -314,6 +342,11 @@ impl Pipeline {
         hevc: bool,
     ) -> anyhow::Result<(EncodedFrame, bool)> {
         let adjustable = live || self.dynamic_rate();
+        #[cfg(target_os = "linux")]
+        let software = self.selected == Some(EncoderBackend::X264);
+        #[cfg(target_os = "linux")]
+        let software_resize =
+            software && (settings.width, settings.height) != (pixels.raw.width, pixels.raw.height);
         let encoder = self.ensure_encoder(settings, hevc)?;
         if adjustable {
             encoder.set_rate(rate)?;
@@ -335,6 +368,19 @@ impl Pipeline {
                 }
             }
         } else {
+            #[cfg(target_os = "linux")]
+            if software && let Some(shm) = pixels.raw.shm.clone() {
+                encoder
+                    .encode_shm(shm, (pixels.raw.width, pixels.raw.height))
+                    .await?
+            } else if software_resize {
+                encoder
+                    .encode_source(pixels.rgba()?, (pixels.raw.width, pixels.raw.height))
+                    .await?
+            } else {
+                encoder.encode(pixels.rgba()?).await?
+            }
+            #[cfg(not(target_os = "linux"))]
             encoder.encode(pixels.rgba()?).await?
         };
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

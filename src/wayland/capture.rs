@@ -221,12 +221,14 @@ delegate_noop!(State: ignore ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(State: ignore ExtImageCaptureSourceV1);
 delegate_noop!(State: ignore ExtImageCopyCaptureManagerV1);
 
+pub(super) enum Surface {
+    Dma(NativePixelBuffer),
+    Shm(media_codec::ShmPixels),
+}
+
 struct Buffer {
     handle: wl_buffer::WlBuffer,
-    map: memmap2::Mmap,
-    // Allocate lazily. One surface can be in the encoder while another is
-    // still the latest published frame. The third slot is for the next copy.
-    snapshots: [Arc<[u8]>; 3],
+    map: Arc<memmap2::Mmap>,
     width: u32,
     height: u32,
     format: wl_shm::Format,
@@ -293,47 +295,24 @@ impl Buffer {
         pool.destroy();
         Ok(Self {
             handle,
-            map,
-            snapshots: Default::default(),
+            map: Arc::new(map),
             width,
             height,
             format,
         })
     }
-    fn pixels(&mut self) -> Arc<[u8]> {
-        // Ready transfers the mapping back to us until the next capture.
-        // If all are in use, replace only our reference. Never block capture
-        // waiting for an asynchronous reader to release its snapshot.
-        // Empty slices may share the default Arc allocation. They are
-        // still unused slots even when get_mut cannot borrow them.
-        let index = self
-            .snapshots
-            .iter_mut()
-            .position(|slot| slot.is_empty() || Arc::get_mut(slot).is_some())
-            .unwrap_or(0);
-        let slot = &mut self.snapshots[index];
-        match Arc::get_mut(slot) {
-            Some(dst) if dst.len() == self.map.len() => dst.copy_from_slice(&self.map),
-            _ => *slot = Arc::from(&self.map[..]),
+    fn view(&self) -> media_codec::ShmPixels {
+        media_codec::ShmPixels {
+            map: self.map.clone(),
+            bgra: matches!(
+                self.format,
+                wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
+            ),
+            opaque: matches!(
+                self.format,
+                wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888
+            ),
         }
-        let pixels = Arc::get_mut(slot).expect("exclusive capture snapshot");
-        let swap = matches!(
-            self.format,
-            wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888
-        );
-        let opaque = matches!(
-            self.format,
-            wl_shm::Format::Xrgb8888 | wl_shm::Format::Xbgr8888
-        );
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            if swap {
-                pixel.swap(0, 2);
-            }
-            if opaque {
-                pixel[3] = 255;
-            }
-        }
-        slot.clone()
     }
 }
 struct Pending(ExtImageCopyCaptureFrameV1);
@@ -350,13 +329,13 @@ pub(super) struct Reusable {
     session: ExtImageCopyCaptureSessionV1,
     source: ExtImageCaptureSourceV1,
     outputs: Vec<wl_output::WlOutput>,
-    buffer: Option<Buffer>,
+    buffers: [Option<Buffer>; 3],
     pool: Option<dma::Pool>,
 }
 impl Drop for Reusable {
     fn drop(&mut self) {
         self.pool.take();
-        self.buffer.take();
+        self.buffers = Default::default();
         self.session.destroy();
         self.source.destroy();
         for output in &self.outputs {
@@ -418,7 +397,7 @@ impl Reusable {
             session,
             source,
             outputs,
-            buffer: None,
+            buffers: Default::default(),
             pool: globals.bind(&q, 3..=3, ()).ok().map(dma::Pool::new),
         };
         if capture.state.stopped || capture.format().is_none() {
@@ -444,10 +423,7 @@ impl Reusable {
         }
         Ok(())
     }
-    pub fn capture(
-        &mut self,
-        prefer_dma: bool,
-    ) -> Result<(Pixels, Duration, Option<NativePixelBuffer>)> {
+    pub fn capture(&mut self, prefer_dma: bool) -> Result<(Pixels, Duration, Option<Surface>)> {
         for _ in 0..3 {
             self.queue.dispatch_pending(&mut self.state)?;
             self.check_output()?;
@@ -476,19 +452,34 @@ impl Reusable {
                     continue;
                 }
             }
-            let fresh = self
-                .buffer
-                .as_ref()
-                .is_none_or(|b| b.width != width || b.height != height || b.format != format);
-            if fresh && slot.is_none() {
-                self.buffer = Some(Buffer::new(
-                    &self.shm,
-                    &self.queue.handle(),
-                    width,
-                    height,
-                    format,
-                )?);
-            }
+            // An encoder may still be reading the previous mapping, including
+            // after cancellation. Never let the compositor overwrite such a slot.
+            // If all slots are held, retire one handle and keep its mapping alive
+            // through the frame owners until the last reader finishes.
+            let index = if slot.is_none() {
+                let free = self.buffers.iter_mut().position(|b| {
+                    b.as_mut()
+                        .is_none_or(|b| Arc::get_mut(&mut b.map).is_some())
+                });
+                let index = free.unwrap_or(0);
+                let buffer = &mut self.buffers[index];
+                if free.is_none()
+                    || buffer.as_ref().is_none_or(|b| {
+                        b.width != width || b.height != height || b.format != format
+                    })
+                {
+                    *buffer = Some(Buffer::new(
+                        &self.shm,
+                        &self.queue.handle(),
+                        width,
+                        height,
+                        format,
+                    )?);
+                }
+                index
+            } else {
+                0
+            };
             self.state.ready = false;
             self.state.failed = false;
             self.state.transform = 0;
@@ -496,7 +487,7 @@ impl Reusable {
             let handle = slot
                 .as_ref()
                 .map(|s| &s.0)
-                .unwrap_or_else(|| &self.buffer.as_ref().unwrap().handle);
+                .unwrap_or_else(|| &self.buffers[index].as_ref().unwrap().handle);
             frame.0.attach_buffer(handle);
             // We do not maintain accumulated damage between capture requests.
             // The protocol requires full buffer damage in that case, even when
@@ -521,7 +512,7 @@ impl Reusable {
                 }
                 // Do not retain full-resolution CPU copies after transitioning
                 // to a validated DMA-BUF capture.
-                self.buffer = None;
+                self.buffers = Default::default();
                 return Ok((
                     Pixels {
                         width,
@@ -529,16 +520,28 @@ impl Reusable {
                         data: Arc::from([]),
                     },
                     start.elapsed(),
-                    Some(pixels),
+                    Some(Surface::Dma(pixels)),
                 ));
             }
-            let buffer = self.buffer.as_mut().unwrap();
+            let buffer = self.buffers[index].as_ref().unwrap();
             // Damage may take minutes. Count only work on the returned pixels.
             let start = Instant::now();
+            let view = buffer.view();
+            if self.state.transform == 0 {
+                return Ok((
+                    Pixels {
+                        width,
+                        height,
+                        data: Arc::from([]),
+                    },
+                    start.elapsed(),
+                    Some(Surface::Shm(view)),
+                ));
+            }
             let pixels = Pixels {
-                width: buffer.width,
-                height: buffer.height,
-                data: buffer.pixels(),
+                width,
+                height,
+                data: view.rgba(),
             }
             .oriented(self.state.transform)?;
             return Ok((pixels, start.elapsed(), None));

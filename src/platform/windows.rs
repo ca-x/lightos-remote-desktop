@@ -811,9 +811,7 @@ impl NativePlatform for WindowsPlatform {
                 .into_iter()
                 .find(|m| m.device_name().ok().as_deref() == Some(output.name.as_str()))
                 .context("selected Windows display is unavailable")?;
-            if let Ok(stream) =
-                duplication::Capture::open(monitor, fps, (output.width, output.height))
-            {
+            if let Ok(stream) = duplication::Capture::open(monitor, (output.width, output.height)) {
                 return Ok(Box::new(stream));
             }
             return Ok(Box::new(consent_capture::Capture::open(
@@ -822,7 +820,7 @@ impl NativePlatform for WindowsPlatform {
             )?));
         }
         let _dpi = PhysicalPixelContext::enter()?;
-        ensure!((1..=120).contains(&fps), "capture FPS must be 1..=120");
+        ensure!((1..=1_000).contains(&fps), "invalid nominal capture rate");
         ensure!(
             session_active()?,
             "interactive Windows desktop is unavailable"
@@ -840,7 +838,7 @@ impl NativePlatform for WindowsPlatform {
             .find(|monitor| monitor.device_name().ok().as_deref() == Some(output.name.as_str()))
             .context("selected Windows display is unavailable")?;
         if std::env::var("LIGHTOS_REMOTE_DESKTOP_WINDOWS_CAPTURE").as_deref() == Ok("dxgi") {
-            match duplication::Capture::open(monitor, fps, (output.width, output.height)) {
+            match duplication::Capture::open(monitor, (output.width, output.height)) {
                 Ok(capture) => return Ok(Box::new(capture)),
                 Err(error) => {
                     tracing::warn!(%error, "DXGI unavailable on selected output, using WGC")
@@ -851,7 +849,7 @@ impl NativePlatform for WindowsPlatform {
             session_active()? && monitor.device_name()? == output.name,
             "selected Windows desktop changed during capture setup"
         );
-        open_wgc(monitor, fps)
+        open_wgc(monitor)
     }
 
     fn audio(&self) -> Arc<dyn AudioCaptureFactory> {
@@ -1163,14 +1161,14 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
 #[path = "windows_duplication.rs"]
 mod duplication;
 
-fn open_wgc(monitor: Monitor, fps: u32) -> Result<Box<dyn NativeCapture>> {
+fn open_wgc(monitor: Monitor) -> Result<Box<dyn NativeCapture>> {
     let border = if GraphicsCaptureApi::is_border_settings_supported()? {
         DrawBorderSettings::WithoutBorder
     } else {
         DrawBorderSettings::Default
     };
     let update_interval = if GraphicsCaptureApi::is_minimum_update_interval_supported()? {
-        MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / f64::from(fps)))
+        MinimumUpdateIntervalSettings::Custom(Duration::ZERO)
     } else {
         MinimumUpdateIntervalSettings::Default
     };

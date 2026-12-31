@@ -146,7 +146,7 @@ impl KScreenDisplay {
         fps: u32,
     ) -> Result<DisplayMode> {
         requested.validate()?;
-        ensure!((1..=120).contains(&fps), "invalid refresh rate");
+        ensure!((1..=1_000).contains(&fps), "invalid refresh rate");
         let config = self.query().await?;
         let outputs = config.outputs()?;
         let output = crate::select_output(&outputs, name)?;

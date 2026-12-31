@@ -70,7 +70,15 @@ export interface SessionView {
   output: string;
 }
 
+export interface ConnectionReading {
+  fps?: number;
+  hz?: number;
+  rtt?: number;
+}
+export type MeterListeners = Record<"overlay" | "details", Set<(sample: ConnectionReading) => void>>;
+
 export interface ClientOptions {
+  meters?: MeterListeners;
   opening?: { started: number; socket?: WebSocket };
   lightBook?: boolean;
   touch?: () => TouchPreferences;

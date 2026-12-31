@@ -291,7 +291,7 @@ impl Backend {
         output: Option<String>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self> {
-        ensure!((1..=120).contains(&fps), "FPS must be between 1 and 120");
+        ensure!((1..=1_000).contains(&fps), "invalid nominal refresh rate");
         ensure!(
             (1..=100).contains(&quality),
             "JPEG quality must be between 1 and 100"
@@ -962,11 +962,7 @@ impl CaptureSource {
         &mut self,
         target: &CaptureTarget,
         prefer_dma: bool,
-    ) -> Result<(
-        capture::Pixels,
-        Duration,
-        Option<media_codec::NativePixelBuffer>,
-    )> {
+    ) -> Result<(capture::Pixels, Duration, Option<capture::Surface>)> {
         let Self::Screenshot(connection) = self else {
             if let Self::Reusable(capture) = self {
                 return capture.capture(prefer_dma);
@@ -1012,6 +1008,7 @@ fn run_capture(
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
     let mut first = true;
     let mut previous_pixels: Arc<[u8]> = Arc::from([]);
+    let mut previous_shm: Option<media_codec::ShmPixels> = None;
     let mut previous_dimensions = (0, 0);
     let mut previous_cursor = true;
     let mut batch: Option<CaptureBatch> = None;
@@ -1073,7 +1070,7 @@ fn run_capture(
         let captured = current
             .source
             .capture(target, dma_requested.load(Ordering::Relaxed));
-        let (image, capture_duration, native) = match captured {
+        let (image, capture_duration, surface) = match captured {
             Ok(image) => {
                 capture_failures = 0;
                 image
@@ -1101,10 +1098,20 @@ fn run_capture(
         let captured_at = Instant::now();
         current.frames += 1;
         let dimensions = (image.width, image.height);
-        // Native images carry compositor damage instead of a CPU byte copy.
+        let (native, shm) = match surface {
+            Some(capture::Surface::Dma(pixels)) => (Some(pixels), None),
+            Some(capture::Surface::Shm(pixels)) => (None, Some(pixels)),
+            None => (None, None),
+        };
         let changed = native.is_some()
             || previous_dimensions != dimensions
-            || previous_pixels.as_ref() != image.data.as_ref()
+            || match (&previous_shm, &shm) {
+                (Some(old), Some(new)) => {
+                    old.bgra != new.bgra || old.opaque != new.opaque || old.map[..] != new.map[..]
+                }
+                (None, None) => previous_pixels.as_ref() != image.data.as_ref(),
+                _ => true,
+            }
             || previous_cursor != cursor_embedded;
         previous_cursor = cursor_embedded;
         if shared.stopped.load(Ordering::Acquire) {
@@ -1112,11 +1119,13 @@ fn run_capture(
         }
         if changed {
             previous_pixels = image.data;
+            previous_shm = shm;
             previous_dimensions = dimensions;
         }
         let mut frame = Frame::new(dimensions.0, dimensions.1, previous_pixels.clone());
         frame.captured_at = captured_at;
         frame.native = native;
+        frame.shm = previous_shm.clone();
         frame.texture_demand = Some(dma_requested.clone());
         frame.capture_duration = Some(capture_duration);
         frame.cursor_embedded = cursor_embedded;
@@ -1131,7 +1140,11 @@ fn run_capture(
             ready.send(Ok(()))?;
             first = false;
         }
-        thread::park_timeout(interval.saturating_sub(started.elapsed()));
+        // Reusable screencopy blocks on compositor damage. Only back off
+        // a polling fallback when it returned unchanged pixels.
+        if !changed && !current.source.reusable() {
+            thread::park_timeout(interval.saturating_sub(started.elapsed()));
+        }
     }
     Ok(())
 }

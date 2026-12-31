@@ -21,8 +21,6 @@ pub(super) struct Capture {
     monitor: Monitor,
     name: String,
     size: (u32, u32),
-    fps: u32,
-    next: Instant,
     first_deadline: Option<Instant>,
     textures: TexturePool,
     demand: Arc<AtomicBool>,
@@ -30,7 +28,7 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn open(monitor: Monitor, fps: u32, size: (u32, u32)) -> Result<Self> {
+    pub(super) fn open(monitor: Monitor, size: (u32, u32)) -> Result<Self> {
         unsafe extern "C" {
             fn lrd_hdr_display(monitor: *mut std::ffi::c_void) -> bool;
         }
@@ -62,8 +60,6 @@ impl Capture {
             monitor,
             name: monitor.device_name()?,
             size,
-            fps,
-            next: now,
             first_deadline: Some(now + Duration::from_millis(400)),
             textures: TexturePool::default(),
             demand: Arc::new(AtomicBool::new(false)),
@@ -72,15 +68,8 @@ impl Capture {
     }
 
     fn read(&mut self, timeout: Duration) -> Result<Option<Frame>> {
-        let remaining = self.next.saturating_duration_since(Instant::now());
-        if !remaining.is_zero() {
-            std::thread::park_timeout(remaining.min(timeout));
-            if remaining >= timeout || self.next > Instant::now() {
-                return Ok(None);
-            }
-        }
         let source = self.source.as_mut().context("DXGI capture is closed")?;
-        let wait = timeout.saturating_sub(remaining).as_millis().min(100) as u32;
+        let wait = timeout.as_millis().min(100) as u32;
         let mut frame = match source.acquire_next_frame(wait) {
             Ok(frame) => frame,
             Err(Error::Timeout) if self.first_deadline.is_none_or(|end| Instant::now() < end) => {
@@ -140,12 +129,6 @@ impl Capture {
         result.texture_demand = Some(self.demand.clone());
         result.cursor_embedded = false;
         self.first_deadline = None;
-        let period = Duration::from_secs_f64(1.0 / f64::from(self.fps));
-        self.next = if started.saturating_duration_since(self.next) < period / 4 {
-            self.next
-        } else {
-            started
-        } + period;
         Ok(Some(result))
     }
 }
@@ -168,7 +151,7 @@ impl NativeCapture for Capture {
                     "Windows desktop or selected output changed"
                 );
                 tracing::warn!(%error, "DXGI capture interrupted, switching this output to WGC");
-                self.fallback = Some(open_wgc(self.monitor, self.fps)?);
+                self.fallback = Some(open_wgc(self.monitor)?);
                 Ok(None)
             }
         }

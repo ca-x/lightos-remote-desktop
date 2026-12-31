@@ -46,7 +46,7 @@ fn one_spike_and_invalid_or_duplicate_acks_cannot_cut_rate() {
     assert_eq!(flow.target(), target);
 }
 #[test]
-fn auto_cuts_encoder_budget_before_ordinary_fps_reduction() {
+fn auto_preserves_detail_floor_and_never_schedules_a_frame_delay() {
     let mut flow = flow(SchedulingStrategy::Auto, 30);
     let mut clock = Instant::now();
     warm(&mut flow, &mut clock);
@@ -58,12 +58,12 @@ fn auto_cuts_encoder_budget_before_ordinary_fps_reduction() {
     for id in 8..=30 {
         sample(&mut flow, id, &mut clock, 400);
     }
-    assert!(flow.target().fps < 30);
-    assert!(flow.target().fps >= 5);
-    assert!(flow.target().quality_percent >= 20);
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.next_frame_at().is_none());
+    assert_eq!(flow.target().quality_percent, 60);
 }
 #[test]
-fn quality_first_preserves_budget_and_reduces_fps() {
+fn quality_first_preserves_budget_and_source_cadence() {
     let mut flow = flow(SchedulingStrategy::QualityFirst, 30);
     let mut clock = Instant::now();
     warm(&mut flow, &mut clock);
@@ -71,7 +71,8 @@ fn quality_first_preserves_budget_and_reduces_fps() {
         sample(&mut flow, id, &mut clock, 400);
     }
     assert_eq!(flow.target().quality_percent, 100);
-    assert!((2..30).contains(&flow.target().fps));
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.next_frame_at().is_none());
 }
 #[test]
 fn fresh_samples_are_time_spaced_and_do_not_repenalize_an_old_epoch() {
@@ -101,7 +102,8 @@ fn rising_queue_does_not_raise_the_baseline() {
         sample(&mut flow, id, &mut clock, 40 + (id - 6) * 20);
     }
     assert_eq!(flow.qos_summary()["baseline_ms"], 20.0);
-    assert!(flow.target().fps < 30);
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.next_frame_at().is_none());
 }
 #[test]
 fn settled_path_floor_can_eventually_be_relearned() {
@@ -124,12 +126,13 @@ fn idle_is_not_a_stall_and_a_late_ack_is_not_a_second_brake() {
     assert_eq!(flow.target().fps, 30);
     flow.sent(6, clock);
     flow.tick(clock + Duration::from_secs(3));
-    assert_eq!(flow.target().fps, 15);
+    assert_eq!(flow.target().fps, 30);
     flow.tick(clock + Duration::from_millis(3100));
-    assert_eq!(flow.target().fps, 15);
+    assert_eq!(flow.target().fps, 30);
     flow.tick(clock + Duration::from_secs(4));
     let braked = flow.target();
-    assert!(braked.fps < 15);
+    assert_eq!(braked.fps, 30);
+    assert_eq!(braked.quality_percent, 60);
     flow.acknowledge(Some(6), clock + Duration::from_millis(4100));
     assert_eq!(flow.target(), braked);
 }
@@ -151,19 +154,20 @@ fn recovery_returns_towards_caps_and_resize_discards_old_feedback() {
     flow.sent(61, clock);
     flow.begin_frame((800, 600));
     let reset = flow.target();
-    assert_eq!(reset.fps, 15);
+    assert_eq!(reset.fps, 30);
     flow.acknowledge(Some(61), clock + Duration::from_secs(8));
     assert_eq!(flow.target(), reset);
     assert_eq!(flow.window(), 1);
 }
 #[test]
-fn fps_caps_and_legacy_clients_remain_bounded() {
-    for cap in [1, 2, 10, 60, 120] {
+fn nominal_clock_is_stable_for_high_refresh_and_legacy_clients() {
+    for cap in [1, 2, 10, 60, 120, 144, 180, 240, 360] {
         let mut flow = flow(SchedulingStrategy::Auto, cap);
         let mut clock = Instant::now();
         for id in 1..=10 {
             sample(&mut flow, id, &mut clock, 20);
-            assert!(flow.target().fps <= cap);
+            assert_eq!(flow.target().fps, cap);
+            assert!(flow.next_frame_at().is_none());
         }
         assert_eq!(flow.target().fps, cap);
         flow.configure(true, false, SchedulingStrategy::Auto);
@@ -175,18 +179,34 @@ fn fps_caps_and_legacy_clients_remain_bounded() {
     }
 }
 #[test]
-fn pacing_uses_target_fps_and_resets_on_new_dimensions() {
-    let mut flow = flow(SchedulingStrategy::Auto, 30);
-    let now = Instant::now();
-    assert!(flow.next_frame_at().is_none());
-    flow.sent(1, now);
-    let interval = flow.next_frame_at().unwrap().duration_since(now);
-    assert!(interval >= Duration::from_millis(60));
-    flow.begin_frame((800, 600));
-    assert!(flow.next_frame_at().is_none());
+fn no_strategy_or_viewer_clock_delays_live_frames() {
+    for strategy in [
+        SchedulingStrategy::Auto,
+        SchedulingStrategy::QualityFirst,
+        SchedulingStrategy::DataSaver,
+        SchedulingStrategy::RefreshFirst,
+        SchedulingStrategy::Smooth,
+        SchedulingStrategy::LowLatency,
+    ] {
+        let mut flow = flow(strategy, 180);
+        flow.set_viewer_hz(60);
+        let now = Instant::now();
+        flow.frame_started(now);
+        flow.sent(1, now);
+        assert!(flow.waiting(), "still require receiver credit");
+        assert!(flow.next_frame_at().is_none());
+        flow.acknowledge(Some(1), now + Duration::from_millis(1));
+        assert!(!flow.waiting());
+        assert!(flow.next_frame_at().is_none());
+        flow.set_viewer_hz(240);
+        assert_eq!(flow.viewer_hz(), 240);
+        assert_eq!(flow.target().fps, 180);
+        flow.begin_frame((800, 600));
+        assert!(flow.next_frame_at().is_none());
+    }
 }
 #[test]
-fn encoders_without_scalable_quality_still_control_fps() {
+fn non_scalable_encoders_rely_on_receiver_credit() {
     let mut flow = flow(SchedulingStrategy::Auto, 30);
     flow.set_quality_scalable(false);
     let mut clock = Instant::now();
@@ -195,7 +215,8 @@ fn encoders_without_scalable_quality_still_control_fps() {
         sample(&mut flow, id, &mut clock, 400);
     }
     assert_eq!(flow.target().quality_percent, 100);
-    assert!(flow.target().fps < 30);
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.next_frame_at().is_none());
 }
 
 #[test]
@@ -204,9 +225,13 @@ fn native_skips_are_paced_from_the_encode_attempt_without_consuming_credit() {
     let now = Instant::now();
     flow.frame_started(now);
     assert_eq!(flow.in_flight(), 0);
-    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(60));
+    assert!(flow.next_frame_at().is_none());
+    flow.frame_skipped();
+    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(33));
     flow.frame_started(now + Duration::from_secs(1));
-    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(1060));
+    assert!(flow.next_frame_at().is_none());
+    flow.frame_skipped();
+    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(1033));
 }
 #[test]
 fn strategies_have_different_queue_tolerance_and_quality_first_survives_stalls() {
@@ -230,7 +255,8 @@ fn strategies_have_different_queue_tolerance_and_quality_first_survives_stalls()
         flow.tick(now + Duration::from_secs(secs));
     }
     assert_eq!(flow.target().quality_percent, 100);
-    assert_eq!(flow.target().fps, 2);
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.waiting());
 }
 
 #[test]
@@ -242,19 +268,21 @@ fn slowly_rising_queue_is_not_learned_as_a_new_path_floor() {
         sample(&mut flow, 5 + step, &mut clock, 20 + step);
     }
     assert_eq!(flow.qos_summary()["baseline_ms"], 20.0);
-    assert!(flow.target().fps < 30);
+    assert_eq!(flow.target().fps, 30);
+    assert!(flow.next_frame_at().is_none());
     assert!(flow.target().quality_percent < 100);
 }
 
 #[test]
-fn confirmed_severe_delay_brakes_fps_without_waiting_for_a_stall() {
+fn confirmed_severe_delay_reduces_quality_budget_without_limiting_frames() {
     let mut flow = flow(SchedulingStrategy::Auto, 30);
     let mut clock = Instant::now();
     warm(&mut flow, &mut clock);
     sample(&mut flow, 6, &mut clock, 1200);
     assert_eq!(flow.target().fps, 30);
     sample(&mut flow, 7, &mut clock, 1200);
-    assert_eq!(flow.target().fps, 15);
+    assert!(flow.target().quality_percent < 100);
+    assert_eq!(flow.target().fps, 30);
 }
 
 #[test]
@@ -267,7 +295,7 @@ fn strategy_changes_and_native_skips_request_one_paced_refresh() {
     flow.frame_skipped();
     assert!(flow.refresh_requested());
     assert_eq!(flow.in_flight(), 0);
-    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(60));
+    assert!(flow.next_frame_at().unwrap() >= now + Duration::from_millis(33));
     flow.frame_started(now + Duration::from_secs(1));
     assert!(!flow.refresh_requested());
     flow.sent(1, now + Duration::from_secs(1));

@@ -207,8 +207,13 @@ pub(super) async fn wait_for_video_frame<T>(
     refresh: bool,
     deadline: Option<Instant>,
 ) -> Result<(), watch::error::RecvError> {
-    if let Some(deadline) = deadline.filter(|at| *at > Instant::now()) {
-        tokio::time::sleep_until(deadline.into()).await;
+    // Back off only a retry of the same skipped frame. New damage always
+    // wins, even when a retry timer is pending.
+    if refresh && let Some(at) = deadline.filter(|at| *at > Instant::now()) {
+        return tokio::select! {
+            changed = frames.changed() => changed,
+            _ = tokio::time::sleep_until(at.into()) => Ok(()),
+        };
     }
     if refresh {
         Ok(())

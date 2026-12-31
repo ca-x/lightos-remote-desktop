@@ -1,3 +1,13 @@
+// The overlay belongs to the viewing device, including gateway sessions.
+export const connectionOverlayKey = "lightos-desktop-connection-overlay";
+export function readConnectionOverlay() {
+  try { return localStorage.getItem(connectionOverlayKey) === "on"; }
+  catch { return false; }
+}
+export function saveConnectionOverlay(enabled: boolean) {
+  useLocalPreferences(connectionOverlayKey, enabled ? "on" : "off");
+}
+
 export const shortcutKey = "lightos-desktop-shortcuts";
 export const shortcutBarKey = "lightos-desktop-shortcut-bar";
 export const macCursorKey = "lightos-desktop-mac-cursor";

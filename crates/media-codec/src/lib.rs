@@ -21,6 +21,8 @@ mod openh264;
 mod scaling;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox;
+#[cfg(system_x264)]
+mod x264;
 #[cfg(target_os = "macos")]
 pub use videotoolbox::NativePixelBuffer;
 #[cfg(windows)]
@@ -64,7 +66,7 @@ pub struct EncoderRate {
 }
 impl EncoderRate {
     pub fn validate(self) -> Result<()> {
-        anyhow::ensure!((1..=120).contains(&self.fps), "invalid native frame rate");
+        anyhow::ensure!((1..=1_000).contains(&self.fps), "invalid native frame rate");
         anyhow::ensure!(
             (1_000..=100_000_000).contains(&self.bitrate_bps),
             "invalid native bitrate"
@@ -78,7 +80,7 @@ pub fn default_bitrate(width: u32, height: u32) -> u32 {
 
 /// Preserve the existing per-frame budget when enabling a high-refresh source.
 pub fn default_bitrate_for_fps(width: u32, height: u32, fps: u32) -> u32 {
-    (u64::from(default_bitrate(width, height)) * u64::from(fps.clamp(60, 120)) / 60) as u32
+    (u64::from(default_bitrate(width, height)) * u64::from(fps.max(60)) / 60).min(80_000_000) as u32
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -94,7 +96,43 @@ pub struct CodecCapability {
     pub rate_update: &'static str,
 }
 
+/// Read-only packed Linux capture. The compositor may write this slot
+/// again only after its last reader releases the mapping.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct ShmPixels {
+    pub map: Arc<memmap2::Mmap>,
+    pub bgra: bool,
+    pub opaque: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl ShmPixels {
+    pub fn rgba(&self) -> Arc<[u8]> {
+        let mut data: Arc<[u8]> = Arc::from(&self.map[..]);
+        let bytes = Arc::get_mut(&mut data).expect("fresh capture copy");
+        for pixel in bytes.as_chunks_mut::<4>().0 {
+            if self.bgra {
+                pixel.swap(0, 2);
+            }
+            if self.opaque {
+                pixel[3] = 255;
+            }
+        }
+        data
+    }
+}
+
 pub trait VideoEncoder: Send {
+    #[cfg(target_os = "linux")]
+    fn encode_shm(
+        &mut self,
+        _pixels: ShmPixels,
+        _size: (u32, u32),
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(async { anyhow::bail!("mapped source unsupported") })
+    }
+
     /// Request a random access frame without losing rate control or the GPU
     /// context. Return false if the caller must reopen the encoder instead.
     fn request_keyframe(&mut self) -> bool {
@@ -135,6 +173,26 @@ pub trait EncoderFactory: Send + Sync {
 pub struct SoftwareEncoders;
 
 impl VideoEncoder for H264Encoder {
+    #[cfg(target_os = "linux")]
+    fn encode_shm(
+        &mut self,
+        pixels: ShmPixels,
+        size: (u32, u32),
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(self.encode_packed(openh264::Packed::Mapped(pixels), size))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn encode_source(
+        &mut self,
+        rgba: Arc<[u8]>,
+        size: (u32, u32),
+    ) -> BoxFuture<'_, Result<EncodedFrame>> {
+        Box::pin(self.encode_rgba(rgba, size))
+    }
+    fn request_keyframe(&mut self) -> bool {
+        self.force_idr()
+    }
     fn set_rate(&mut self, rate: EncoderRate) -> Result<()> {
         H264Encoder::set_rate(self, rate)
     }
@@ -174,6 +232,25 @@ impl VideoEncoder for JpegEncoder {
     }
 }
 
+impl SoftwareEncoders {
+    pub fn h264(
+        &self,
+        backend: EncoderBackend,
+        settings: EncoderSettings,
+    ) -> Result<Box<dyn VideoEncoder>> {
+        anyhow::ensure!(
+            matches!(backend, EncoderBackend::OpenH264 | EncoderBackend::X264)
+                && backend.supported_platform(),
+            "unsupported software AVC backend"
+        );
+        Ok(Box::new(H264Encoder::with_backend(
+            settings.width,
+            settings.height,
+            settings.fps,
+            backend,
+        )?))
+    }
+}
 impl EncoderFactory for SoftwareEncoders {
     fn create(
         &self,
@@ -212,9 +289,15 @@ impl EncoderFactory for SoftwareEncoders {
             for (codec, backend, dynamic_quality) in [
                 (VideoCodec::H264, "openh264", false),
                 (VideoCodec::Jpeg, "turbojpeg", true),
+                #[cfg(system_x264)]
+                (VideoCodec::H264, "x264", false),
             ] {
                 let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    let mut encoder = self.create(codec, settings)?;
+                    let mut encoder = if backend == "x264" {
+                        self.h264(EncoderBackend::X264, settings)?
+                    } else {
+                        self.create(codec, settings)?
+                    };
                     let encoded = encoder.encode(pixels.clone()).await?;
                     anyhow::ensure!(
                         !encoded.data.is_empty() && encoded.key,
@@ -296,12 +379,70 @@ mod tests {
     #[tokio::test]
     async fn availability_is_backed_by_real_encoding_and_explicit_backend_metadata() {
         let capabilities = SoftwareEncoders.probe().await;
-        assert_eq!(capabilities.len(), 2);
+        assert_eq!(capabilities.len(), 2 + usize::from(cfg!(system_x264)));
         assert!(
-            capabilities
+            capabilities[..2]
                 .iter()
                 .all(|c| c.available && !c.hardware && c.reason.is_none())
         );
+        #[cfg(system_x264)]
+        if capabilities[2].available {
+            let settings = EncoderSettings {
+                width: 640,
+                height: 360,
+                fps: 180,
+                quality: 85,
+            };
+            let mut encoder = SoftwareEncoders
+                .h264(EncoderBackend::X264, settings)
+                .unwrap();
+            let mut decoder = ::openh264::decoder::Decoder::new().unwrap();
+            for index in 0..24 {
+                encoder
+                    .set_rate(EncoderRate {
+                        fps: 180,
+                        bitrate_bps: if index < 8 { 8_000_000 } else { 4_000_000 },
+                    })
+                    .unwrap();
+                if index == 16 {
+                    assert!(encoder.request_keyframe());
+                }
+                let mut rgba = vec![128; 640 * 360 * 4];
+                rgba[index * 640 * 4..(index + 1) * 640 * 4].fill(0);
+                let encoded = if index < 12 {
+                    encoder.encode(rgba.into()).await.unwrap()
+                } else if index < 20 {
+                    let mut source = vec![128; 1280 * 720 * 4];
+                    source[index * 1280 * 4..(index + 1) * 1280 * 4].fill(255);
+                    encoder
+                        .encode_source(source.into(), (1280, 720))
+                        .await
+                        .unwrap()
+                } else {
+                    let mut map = memmap2::MmapMut::map_anon(1280 * 720 * 4).unwrap();
+                    let bgra = index % 2 == 0;
+                    let red = if bgra { [0, 0, 255, 0] } else { [255, 0, 0, 0] };
+                    for pixel in map.as_chunks_mut::<4>().0 {
+                        *pixel = red;
+                    }
+                    let pixels = ShmPixels {
+                        map: Arc::new(map.make_read_only().unwrap()),
+                        bgra,
+                        opaque: true,
+                    };
+                    assert_eq!(&pixels.rgba()[..4], &[255, 0, 0, 255]);
+                    encoder.encode_shm(pixels, (1280, 720)).await.unwrap()
+                };
+                assert_eq!(encoded.key, index == 0 || index == 16);
+                let image = decoder.decode(&encoded.data).unwrap().unwrap();
+                if index >= 20 {
+                    use ::openh264::formats::YUVSource;
+                    // Both packed layouts encode limited-range BT.709 red.
+                    assert!((57..=69).contains(&image.y()[0]));
+                    assert!(image.v()[0] > 210);
+                }
+            }
+        }
         assert!(!capabilities[0].dynamic_quality);
         assert!(capabilities[0].dynamic_bitrate);
         assert!(!capabilities[1].dynamic_bitrate);

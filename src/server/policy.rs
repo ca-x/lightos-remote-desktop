@@ -3,6 +3,51 @@
 use super::{EncoderBackend, EncoderRate, RateTarget, SchedulingStrategy, backend, rtc, scene};
 use std::time::{Duration, Instant};
 
+/// Largest even AVC picture at the confirmed receiver level. Keep the
+/// exact desktop aspect when an integer multiple is within 5% of the fit.
+/// The source still runs on damage, independently of this format hint.
+pub(super) fn avc_picture(size: (u32, u32), clock: u32, level: u8) -> (u32, u32) {
+    // Legacy peers signal the browser's default level without probing.
+    // Retain their existing sizing policy instead of forcing a low resolution.
+    let (frame, second) = match level {
+        52 => (36_864, 2_073_600),
+        51 => (36_864, 983_040),
+        50 => (22_080, 589_824),
+        _ => return size,
+    };
+    let (w, h) = size;
+    let limit = frame.min(second / clock.max(1));
+    let fits = |(x, y): (u32, u32)| x.div_ceil(16) * y.div_ceil(16) <= limit;
+    if fits(size) || w < 320 || h < 200 {
+        return size;
+    }
+    let mut lo = 0;
+    let mut hi = w / 2;
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits((mid * 2, (mid * h / w) * 2)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut best = (lo * 2, (lo * h / w) * 2);
+    let (mut a, mut b) = (w, h);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (uw, uh) = (w / a * 2, h / a * 2);
+    let units = (best.0 / uw).min(best.1 / uh);
+    if units * uw * 20 >= best.0 * 19 {
+        best = (units * uw, units * uh);
+    }
+    if best.0 < 320 || best.1 < 200 {
+        size
+    } else {
+        best
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LinkScale {
     limit: Option<u32>,
@@ -90,9 +135,8 @@ impl LinkScale {
 }
 
 pub(super) fn encoder_rate(width: u32, height: u32, cap: u32, target: RateTarget) -> EncoderRate {
-    // Pacing already limits the number of frames sent. Keep the codec clock
-    // stable so FPS adaptation does not recreate a hardware session/IDR.
-    // The per-frame budget stays base * quality / cap in both cases.
+    // A stable codec clock avoids recreating a hardware session on every
+    // rate change. Actual timestamps follow the source.
     let bitrate = u64::from(media_codec::default_bitrate_for_fps(width, height, cap))
         * u64::from(target.quality_percent)
         / 100;
@@ -117,6 +161,8 @@ pub(super) struct Refinements {
     // Preserve the scheduled idle interval. A silent liveness update can
     // change captured_at without publishing new pixels.
     next: Option<(Instant, u32)>,
+    native_at: Option<Instant>,
+    capture_period: Option<Duration>,
     remaining: u8,
     after_keyframe: bool,
     recovery: bool,
@@ -155,7 +201,7 @@ impl Policy {
             )
         {
             let base = media_codec::default_bitrate_for_fps(width, height, self.fps);
-            rate.bitrate_bps = (rate.bitrate_bps * 3).min(base * 2);
+            rate.bitrate_bps = (rate.bitrate_bps * 3).min(base * 2).min(80_000_000);
         }
         rate
     }
@@ -172,7 +218,35 @@ impl Policy {
 
 impl Refinements {
     pub fn deadline(&self) -> Option<Instant> {
-        self.next.map(|(at, _)| at)
+        self.next.map(|(at, _)| at).or(self.native_at)
+    }
+    pub fn restore_due(&mut self) -> bool {
+        if self.next.is_none() && self.native_at.is_some_and(|at| Instant::now() >= at) {
+            self.native_at = None;
+            return true;
+        }
+        false
+    }
+    pub fn restore_when_idle(&mut self, at: Instant) {
+        // Let short pauses between scroll events pass without an encoder
+        // restart. A new capture supersedes this one-shot deadline.
+        self.native_at = Some(at + Duration::from_millis(450));
+    }
+
+    // x264's low-delay mode replenishes VBV once per *nominal* tick. An
+    // on-damage source often supplies far fewer pictures. Estimate the time
+    // between fresh inputs, never count a static interval as spare bandwidth.
+    pub fn software_rate(&self, mut rate: EncoderRate, idle: bool) -> EncoderRate {
+        let period = self.capture_period.map_or(0., |p| p.as_secs_f64());
+        let ticks = if idle {
+            4.
+        } else {
+            // Quantize to quarter ticks to avoid reconfiguring for tiny
+            // scheduling variations at a steady capture cadence.
+            (period * f64::from(rate.fps) * 4.).round().clamp(4., 16.) / 4.
+        };
+        rate.bitrate_bps = (f64::from(rate.bitrate_bps) * ticks).min(100_000_000.) as u32;
+        rate
     }
     pub fn idle_ms(&self) -> Option<u32> {
         self.next.map(|(_, ms)| ms)
@@ -187,6 +261,21 @@ impl Refinements {
     }
 
     pub fn sample(&mut self, frame: &backend::Frame, at: Instant, policy: &Policy, video: bool) {
+        self.native_at = None;
+        if policy.backend == Some(EncoderBackend::X264) {
+            self.capture_period = self.last.and_then(|last| {
+                let delta = frame.captured_at.checked_duration_since(last)?;
+                if delta > Duration::from_millis(100) {
+                    return None;
+                }
+                let old = self.capture_period.unwrap_or(delta);
+                Some(if delta < old {
+                    (old + delta) / 2
+                } else {
+                    (old * 7 + delta) / 8
+                })
+            });
+        }
         let moving = self.last.is_some_and(|t| {
             frame.captured_at.saturating_duration_since(t) < Duration::from_millis(200)
         });
@@ -197,6 +286,7 @@ impl Refinements {
         self.remaining = match policy.strategy {
             SchedulingStrategy::DataSaver => 0,
             SchedulingStrategy::QualityFirst if video => 4,
+            SchedulingStrategy::Auto if policy.backend == Some(EncoderBackend::X264) => 2,
             _ if video => self.activity.scene.refinements(moving),
             _ if moving && policy.target.quality_percent < 100 => 1,
             _ => 0,
@@ -221,6 +311,8 @@ impl Refinements {
     // without retaining pixels. New captures replace this schedule in sample().
     pub fn keyframe(&mut self, at: Instant, policy: &Policy) {
         let passes = match (policy.backend, policy.strategy) {
+            (Some(EncoderBackend::X264), SchedulingStrategy::Auto) => 2,
+            (Some(EncoderBackend::X264), SchedulingStrategy::QualityFirst) => 4,
             (Some(EncoderBackend::Nvenc), SchedulingStrategy::QualityFirst) if cfg!(windows) => 8,
             (Some(EncoderBackend::Nvenc), SchedulingStrategy::Auto) if cfg!(windows) => 6,
             (Some(EncoderBackend::Nvenc), SchedulingStrategy::RefreshFirst) if cfg!(windows) => 2,

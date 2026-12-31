@@ -14,6 +14,7 @@ pub enum EncoderBackend {
     #[serde(rename = "videotoolbox")]
     VideoToolbox,
     Qsv,
+    X264,
 }
 impl EncoderBackend {
     pub const HARDWARE: [Self; 5] = [
@@ -26,6 +27,7 @@ impl EncoderBackend {
     pub fn id(self) -> &'static str {
         match self {
             Self::OpenH264 => "openh264",
+            Self::X264 => "x264",
             Self::TurboJpeg => "turbojpeg",
             Self::Vaapi => "vaapi",
             Self::Nvenc => "nvenc",
@@ -34,12 +36,21 @@ impl EncoderBackend {
             Self::Qsv => "qsv",
         }
     }
+    /// The OpenH264 ABI normalizes the rate-control parameter to 60.
+    /// This is not a capture, submission, or presentation interval.
+    pub fn codec_clock(self, requested: u32) -> u32 {
+        match self {
+            Self::OpenH264 => requested.min(60),
+            _ => requested,
+        }
+    }
     pub fn is_hardware(self) -> bool {
-        !matches!(self, Self::OpenH264 | Self::TurboJpeg)
+        !matches!(self, Self::OpenH264 | Self::X264 | Self::TurboJpeg)
     }
     pub fn supported_platform(self) -> bool {
         match self {
             Self::Vaapi => cfg!(target_os = "linux"),
+            Self::X264 => cfg!(system_x264),
             Self::Nvenc | Self::Amf => cfg!(any(target_os = "linux", target_os = "windows")),
             Self::VideoToolbox => cfg!(target_os = "macos"),
             Self::Qsv => cfg!(target_os = "windows"),
@@ -169,5 +180,7 @@ pub fn choose_h264_backend(
     if let Some(backend) = EncoderBackend::HARDWARE.into_iter().find(|&b| usable(b)) {
         return Some(backend);
     }
-    usable(EncoderBackend::OpenH264).then_some(EncoderBackend::OpenH264)
+    [EncoderBackend::X264, EncoderBackend::OpenH264]
+        .into_iter()
+        .find(|&b| usable(b))
 }

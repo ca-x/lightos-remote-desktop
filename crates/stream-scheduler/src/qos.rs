@@ -13,6 +13,7 @@ const FLOOR_WINDOW: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RateTarget {
+    /// Nominal codec clock only. Live frames have no scheduling clock.
     pub fps: u32,
     /// Encoder budget relative to the configured per-frame quality, not a
     /// perceptual quality measurement. Quality first always keeps this at100.
@@ -22,7 +23,6 @@ pub struct RateTarget {
 #[derive(Clone)]
 pub(crate) struct AdaptiveRate {
     configured_fps: u32,
-    cap: u32,
     strategy: SchedulingStrategy,
     scalable: bool,
     target: RateTarget,
@@ -37,26 +37,17 @@ pub(crate) struct AdaptiveRate {
     stall_ticks: u32,
     bad: u32,
     good: u32,
-    startup: bool,
-    sustained_fps: u32,
-    restored_at: Option<Instant>,
     reason: &'static str,
 }
 
 impl AdaptiveRate {
     pub(crate) fn new(configured_fps: u32, strategy: SchedulingStrategy) -> Self {
-        let cap = strategy.fps_limit(configured_fps);
-        let initial_fps = match strategy {
-            SchedulingStrategy::RefreshFirst => cap,
-            _ => cap.min(15),
-        };
         Self {
             configured_fps,
-            cap,
             strategy,
             scalable: false,
             target: RateTarget {
-                fps: initial_fps,
+                fps: configured_fps,
                 quality_percent: 100,
             },
             baseline: None,
@@ -70,9 +61,6 @@ impl AdaptiveRate {
             stall_ticks: 0,
             bad: 0,
             good: 0,
-            startup: true,
-            sustained_fps: initial_fps,
-            restored_at: None,
             reason: "startup",
         }
     }
@@ -92,14 +80,6 @@ impl AdaptiveRate {
     }
     pub(crate) fn baseline_delay(&self) -> Option<Duration> {
         self.baseline
-    }
-    fn min_fps(&self) -> u32 {
-        self.cap
-            .min(if self.strategy == SchedulingStrategy::QualityFirst {
-                2
-            } else {
-                5
-            })
     }
     fn threshold(&self) -> Duration {
         Duration::from_millis(match self.strategy {
@@ -136,25 +116,6 @@ impl AdaptiveRate {
         self.changed_at = Some(now);
         self.reason = reason;
     }
-    fn reduce_fps(&mut self, now: Instant, severe: bool) {
-        self.startup = false;
-        self.good = 0;
-        self.bad = 0;
-        let drop = if severe {
-            self.target.fps.div_ceil(2)
-        } else {
-            self.target.fps.div_ceil(5)
-        };
-        self.target.fps = self.target.fps.saturating_sub(drop).max(self.min_fps());
-        if self
-            .restored_at
-            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5))
-        {
-            self.sustained_fps = self.target.fps;
-        }
-        self.restored_at = None;
-        self.changed(now, "congestion");
-    }
     pub(crate) fn observe(&mut self, sent: Instant, now: Instant) {
         if self.last_brake.is_some_and(|at| sent <= at)
             || self.changed_at.is_some_and(|at| sent < at)
@@ -168,22 +129,15 @@ impl AdaptiveRate {
         self.stall_ticks = 0;
         self.learn_floor(now.saturating_duration_since(sent));
         if self.excess >= self.threshold() {
-            self.startup = false;
             self.good = 0;
             self.bad = self.bad.saturating_add(1);
-            if self.excess >= Duration::from_secs(1) && self.bad >= 2 {
-                self.reduce_fps(now, true);
-                return;
-            }
-            // Once the automatic budget has fallen to 60%, trade frames
-            // before sacrificing more text detail. A very slow connection
-            // can still use the full range at minimum FPS or during a stall.
-            let floor =
-                if self.strategy == SchedulingStrategy::Auto && self.target.fps > self.min_fps() {
-                    60
-                } else {
-                    20
-                };
+            // Keep text readable under pressure. Flight credit still bounds
+            // the number of pending pictures, even for a stalled receiver.
+            let floor = if self.strategy == SchedulingStrategy::Auto {
+                60
+            } else {
+                20
+            };
             if self.bad >= 2
                 && self.quality_scalable()
                 && self.target.quality_percent > floor
@@ -203,35 +157,16 @@ impl AdaptiveRate {
                 self.last_quality_cut = Some(now);
                 self.bad = 0;
                 self.changed(now, "encoder_budget");
-                return;
-            }
-            // Prefer lowering the per-picture budget before reducing cadence.
-            if self.strategy == SchedulingStrategy::RefreshFirst
-                && self.quality_scalable()
-                && self.target.quality_percent > floor
-            {
-                return;
-            }
-            if self.bad >= 3 {
-                self.reduce_fps(now, false);
             }
             return;
         }
         self.bad = 0;
         if self.excess > self.threshold() / 2 {
-            self.startup = false;
             self.good = 0;
             return;
         }
         self.good = self.good.saturating_add(1);
-        if self.startup && self.good >= 2 {
-            self.target.fps = self.target.fps.saturating_mul(2).min(self.cap);
-            self.good = 0;
-            self.startup = self.target.fps < self.cap;
-            self.sustained_fps = self.target.fps;
-            self.changed(now, "startup");
-        } else if !self.startup
-            && self.good >= 2
+        if self.good >= 2
             && self
                 .last_recovery
                 .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
@@ -244,18 +179,9 @@ impl AdaptiveRate {
             {
                 self.target.quality_percent = (self.target.quality_percent + 10).min(100);
             }
-            let gradual = (self.target.fps + self.target.fps.div_ceil(10).max(1)).min(self.cap);
-            self.target.fps = if self.good >= 4 && self.sustained_fps > gradual {
-                self.restored_at = Some(now);
-                self.sustained_fps.min(self.cap)
-            } else {
-                gradual
-            };
             self.last_recovery = Some(now);
             if self.target != before {
                 self.changed(now, "recovery");
-            } else {
-                self.sustained_fps = self.target.fps;
             }
         }
     }
@@ -268,14 +194,20 @@ impl AdaptiveRate {
         }
         self.last_brake = Some(now);
         self.stall_ticks = self.stall_ticks.saturating_add(1);
-        self.reduce_fps(now, true);
+        self.good = 0;
+        self.bad = 0;
         if self.stall_ticks >= 2
             && self.quality_scalable()
             && self
                 .last_quality_cut
                 .is_none_or(|at| now.saturating_duration_since(at) >= QUALITY_COOLDOWN)
         {
-            self.target.quality_percent = (self.target.quality_percent / 2).max(20);
+            let floor = if self.strategy == SchedulingStrategy::Auto {
+                60
+            } else {
+                20
+            };
+            self.target.quality_percent = (self.target.quality_percent / 2).max(floor);
             self.last_quality_cut = Some(now);
         }
         self.reason = "stall";

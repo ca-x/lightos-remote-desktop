@@ -39,9 +39,13 @@ pub(super) struct Metrics {
     capture: LatencySamples,
     queue: LatencySamples,
     age: LatencySamples,
+    prepare: LatencySamples,
+    codec: LatencySamples,
     encode: LatencySamples,
     capture_encode: LatencySamples,
     pub send: LatencySamples,
+    pub viewport_bound: Option<(u32, u32)>,
+    pub policy_bound: Option<(u32, u32)>,
 }
 
 fn sequence(frames: &desktop::Frames) -> u64 {
@@ -72,8 +76,22 @@ impl Metrics {
     }
     /// Stop this clock before codec metadata, packet framing and socket writes.
     /// An encoder may skip an input under rate control without producing bytes.
-    pub fn encoded(&mut self, picture: &frame::Picture, bytes: usize, key: bool, native: bool) {
-        self.encode.record(picture.timing.started.elapsed());
+    pub fn encoded(
+        &mut self,
+        picture: &frame::Picture,
+        codec_start: Instant,
+        bytes: usize,
+        key: bool,
+        native: bool,
+    ) {
+        // Keep the original end-to-end processing counter. The codec call
+        // includes queueing, driver waits and any conversion done there.
+        let end = Instant::now();
+        self.prepare
+            .record(codec_start.duration_since(picture.timing.started));
+        self.codec.record(end.duration_since(codec_start));
+        self.encode
+            .record(end.duration_since(picture.timing.started));
         if bytes == 0 {
             self.interval.skipped += 1;
             return;
@@ -101,7 +119,7 @@ impl Metrics {
 
 impl Media<'_> {
     pub fn metrics(&mut self, id: u64, value: &serde_json::Value) -> Message {
-        if let Some(hz @ (60 | 90 | 120)) = value["refresh_hz"].as_u64() {
+        if let Some(hz @ 1..=1_000) = value["refresh_hz"].as_u64() {
             self.flow.send_modify(|flow| flow.set_viewer_hz(hz as u32));
         }
         let flow = self.flow.borrow();
@@ -110,7 +128,15 @@ impl Media<'_> {
         let budget = self.live_link().map(|link| link.budget);
         let estimate = self.live_link().map(|link| link.estimate);
         let pipe = &self.pipeline;
-        let max_fps = pipe.fps(self.state.config.fps);
+        let nominal_fps = pipe.codec_clock(
+            self.state.config.fps,
+            pipe.encoder.as_ref().map_or((0, 0), |e| e.dimensions()),
+            self.live_link().is_some_and(|link| link.hevc),
+        );
+        let codec_clock = pipe
+            .selected
+            .map_or(nominal_fps, |backend| backend.codec_clock(nominal_fps));
+        let receive_level = self.live_link().map(|link| link.receive_level);
         let metrics = &mut self.metrics;
         let elapsed = metrics
             .since
@@ -124,16 +150,26 @@ impl Media<'_> {
         metrics.previous_capture = capture;
         let interval = std::mem::take(&mut metrics.interval);
         let fps = |count: u64| count as f64 / elapsed;
+        let processing = json!({
+            "viewport_bound": metrics.viewport_bound,
+            "receive_level": receive_level,
+            "policy_bound": metrics.policy_bound,
+            "prepare": metrics.prepare.summary(),
+            "codec_call": metrics.codec.summary(),
+            "codec_clock_hz":codec_clock, "viewer_hz":flow.viewer_hz(),
+            "pacing": if live { "rtc_writable" } else { "socket_credit" },
+        });
         text(
             json!({"type":"pong","id":id,"windows_input_restricted": self.state.backend.windows_input_restricted(),"video_metrics":{
                 "scene":self.detail.activity.scene.label(),
-                "fps_limit":flow.strategy().fps_limit(flow.viewer_hz().min(max_fps)),
+                "fps_limit":null,
                 "sample_ms":elapsed*1000.,
                 "capture_fps":(elapsed>=0.25&&capture>0).then(||captured as f64/elapsed),
                 "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),
                 "source_fps":fps(interval.source),"encode_fps":fps(interval.encoded),
                 "native_buffer_fps":fps(interval.native),"scaled_fps":fps(interval.scaled),
                 "source_size":metrics.source_size,"encoded_size":metrics.encoded_size,
+                "processing":processing,
                 "encoder_edge_limit":self.encode_load.limit(),
                 "submitted_fps":fps(interval.submitted),"encoded_bytes":interval.bytes,
                 "skipped_frames":interval.skipped,"keyframes":interval.keyframes,

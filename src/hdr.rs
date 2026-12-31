@@ -170,7 +170,7 @@ impl Encoder {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let size = format!("{}x{}", source.0, source.1);
-        let rate = fps.clamp(1, 60).to_string();
+        let rate = fps.max(1).to_string();
         let filter =
             format!("scale={w}:{h}:out_color_matrix=bt2020:out_range=tv,format=yuv420p10le");
         // Some builds do not propagate the outer FFmpeg color options into

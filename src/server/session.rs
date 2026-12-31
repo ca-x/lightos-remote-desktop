@@ -130,6 +130,7 @@ async fn announce(
         "outputs": state.outputs,
         "output": state.output
     });
+    manifest["video_clock_hz"] = json!(state.config.fps);
     if let Some((outputs, active)) = state.backend.portal_monitors() {
         manifest["portal_monitors"] = json!(true);
         manifest["outputs"] = json!(outputs);

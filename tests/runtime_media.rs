@@ -106,15 +106,13 @@ async fn real_encoders_and_scheduling_choices_negotiate_over_websocket() {
         };
         let pong: Value = serde_json::from_str(&pong).unwrap();
         assert_eq!(pong["video_metrics"]["strategy"], strategy);
-        if strategy == "data_saver" {
-            assert!(pong["video_metrics"]["fps_limit"].as_u64().unwrap() <= 12);
-            assert!(
-                pong["video_metrics"]["qos"]["target"]["fps"]
-                    .as_u64()
-                    .unwrap()
-                    <= 12
-            );
-        }
+        assert!(pong["video_metrics"]["fps_limit"].is_null());
+        assert!(
+            pong["video_metrics"]["processing"]["codec_clock_hz"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         if video_packets == before {
             receive_until!(
                 |m: &Message| matches!(m,Message::Binary(bytes) if matches!(bytes.first(),Some(1 | 3)))

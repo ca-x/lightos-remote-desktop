@@ -275,13 +275,11 @@ pub fn display_owner() -> Result<()> {
     // 1 = virtual primary, 2 = physical, 3 = virtual with monitor standby.
     let standby = command == [3];
     ensure!(command == [1] || standby, "invalid display request");
-    let mut dimensions = [0u8; 5];
+    let mut dimensions = [0u8; 6];
     input.read_exact(&mut dimensions)?;
-    let [a, b, c, d, rate] = dimensions;
-    ensure!(
-        matches!(rate, 60 | 90 | 120),
-        "invalid virtual refresh rate"
-    );
+    let [a, b, c, d, lo, hi] = dimensions;
+    let rate = u16::from_le_bytes([lo, hi]);
+    ensure!((1..=1_000).contains(&rate), "invalid virtual refresh rate");
     let mode = DisplayMode {
         width: u16::from_le_bytes([a, b]).into(),
         height: u16::from_le_bytes([c, d]).into(),
@@ -333,12 +331,13 @@ impl Primary {
         let (width, height) = initial.map_or((0, 0), |m| (m.width as u16, m.height as u16));
         let [a, b] = width.to_le_bytes();
         let [c, d] = height.to_le_bytes();
+        let [lo, hi] = u16::try_from(max_hz)?.to_le_bytes();
         owner
             .process
             .stdin
             .as_mut()
             .context("missing display control pipe")?
-            .write_all(&[if standby { 3 } else { 1 }, a, b, c, d, max_hz as u8])?;
+            .write_all(&[if standby { 3 } else { 1 }, a, b, c, d, lo, hi])?;
         let name = wait
             .recv_timeout(Duration::from_secs(8))
             .context("虚拟主屏初始化超时")?
@@ -386,16 +385,9 @@ impl Lease {
         let lock = GOVERNOR
             .try_lock()
             .context("另一连接正在恢复显示器，请稍后重试")?;
-        // Only change the temporary virtual primary. At 60 FPS, let WGC
-        // sample every other refresh on drivers that support 120 Hz. Keep
-        // the encoder cap and the original mode fallback order.
-        let max_hz = match fps {
-            120.. => 120,
-            90.. => 90,
-            #[cfg(windows)]
-            60 => 120,
-            _ => 60,
-        };
+        // The virtual driver can expose faster modes than the nominal
+        // codec clock. Never change a physical display's refresh rate here.
+        let max_hz = fps.max(60);
         let (primary, name) = if virtual_primary {
             let (owner, name) = Primary::open(initial, max_hz, standby)?;
             ensure!(

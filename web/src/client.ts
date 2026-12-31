@@ -208,6 +208,7 @@ export function createClient(options: ClientOptions = {}) {
     try {
       const current: DesktopPeer = new DesktopPeer({
         send, translate,
+        display: {width:sourceWidth, height:sourceHeight, clock:videoClock},
         controlActive: () => performance.now() - connection.lastActivity < 2400,
         // No preceding socket video request sets the encoder in RTC-only mode.
         backend: transportPreference === "webrtc" && backendSelection ? backendPreference : undefined,
@@ -259,6 +260,7 @@ export function createClient(options: ClientOptions = {}) {
   let backendSelection = false;
   let videoRequestIds = false;
   let videoScaling = false;
+  let videoClock = 0;
   let sourceWidth = canvas.width;
   let sourceHeight = canvas.height;
   let lastVideoBounds: string | null = null;
@@ -268,7 +270,7 @@ export function createClient(options: ClientOptions = {}) {
   let videoRequestId = 0;
   const encoderNames: Record<string, string> = {
     vaapi: "VA-API", nvenc: "NVENC", qsv: "Intel QSV", amf: "AMF", videotoolbox: "VideoToolbox",
-    openh264: "OpenH264", turbojpeg: "TurboJPEG",
+    openh264: "OpenH264", x264: "x264", turbojpeg: "TurboJPEG",
   };
   let activeBackend: string | null = null;
   let socketFallback = "";
@@ -942,8 +944,7 @@ export function createClient(options: ClientOptions = {}) {
       return !waitingForFrame && !pendingSurface && !firstFit && displayedFormat.startsWith("H.264/") &&
         (!source || (source.width === sourceWidth && source.height === sourceHeight));
     },
-    backlogged: decoded => videoFrameIds.size > 0 || pendingVideo.length > 0 ||
-      (refreshFrame !== null && decoded - lastDraw < 1000 / (viewerHz ?? 60)),
+    backlogged: () => videoFrameIds.size > 0 || pendingVideo.length > 0 || refreshFrame !== null,
     skipped(started, decoded) {
       decodedFrames++;
       if (started !== undefined) recordDuration(decodeSamples, decoded - started);
@@ -974,7 +975,7 @@ export function createClient(options: ClientOptions = {}) {
 
   // Count only the newest draw per visible browser refresh opportunity.
   // rAF measures scheduling, not GPU completion or physical scan-out.
-  function onRefresh() {
+  function onRefresh(timestamp: number) {
     if (!ready || destroyed || document.hidden || canvas.hidden || desktopPaused || connection.switching) {
       discardSurface();
       drawPending = false;
@@ -992,6 +993,22 @@ export function createClient(options: ClientOptions = {}) {
     drawPending = false;
     if (refreshedFrames === 0 && openingMarks.has("draw")) markOpening("refresh");
     refreshedFrames++;
+    // The automatic resolution policy consumes only passive timing from
+    // renders that were already scheduled. It must not depend on a UI toggle.
+    if (adaptiveTiming && scheduledAt !== null) {
+      const gap = timestamp - scheduledAt;
+      if (gap >= 1 && gap < 35) {
+        adaptiveIntervals.push(gap);
+        if (adaptiveIntervals.length === 30) {
+          const period = adaptiveIntervals.sort((a,b)=>a-b)[7];
+          adaptiveHz = Math.round(1000 / period);
+          adaptiveIntervals.length = 0;
+          nextAdaptiveSample = performance.now() + 15000;
+          adaptiveTiming = false;
+        }
+      }
+    }
+    scheduledAt = null;
     recordDuration(refreshSamples, performance.now() - lastDraw);
   }
   let hostMetrics = "", sampledStream = "", displayedStream = "";
@@ -1093,7 +1110,11 @@ export function createClient(options: ClientOptions = {}) {
       recordDuration(renderSamples, drawn - drawStart);
       drawPending = true;
       lastDraw = drawn;
-      if (refreshFrame === null) refreshFrame = requestAnimationFrame(onRefresh);
+      if (refreshFrame === null) {
+        const previous = adaptiveTiming ? document.timeline?.currentTime : null;
+        scheduledAt = typeof previous === "number" ? previous : null;
+        refreshFrame = requestAnimationFrame(onRefresh);
+      }
     }
     const socketVideo = !rtc && (codec === "H.264" || codec === "HEVC Main10");
     const range = codec === "HEVC Main10" ? "HDR10" : "SDR";
@@ -1118,26 +1139,44 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   // Sample short foreground bursts. A permanent animation loop would wake
-  // the browser on an otherwise idle desktop. Never raise the host's limit.
+  // the browser on an otherwise idle desktop. This estimate is informational.
+  const adaptiveIntervals: number[] = [];
+  let adaptiveTiming = false, nextAdaptiveSample = 0;
+  let scheduledAt: number | null = null;
+  let adaptiveHz: number | undefined;
   let viewerHz: number | undefined;
+  let pictureFps: number | undefined;
+  const detailsVisible = () => !document.hidden && !!options.meters?.details.size;
+  const meterVisible = () => detailsVisible() || (!document.hidden && !!options.meters?.overlay.size);
+  function updateMeters() {
+    if (!meterVisible()) return;
+    const reading = {
+      fps: pictureFps, hz: viewerHz, rtt: latestRtt === null ? undefined : Math.round(latestRtt),
+    };
+    options.meters?.overlay.forEach(listener => listener(reading));
+    options.meters?.details.forEach(listener => listener(reading));
+  }
   let cadenceFrame: number | null = null;
   let lastCadence = -Infinity;
   function sampleDisplayCadence() {
-    if (document.hidden || cadenceFrame !== null || !ready || destroyed) return;
+    if (!meterVisible() || cadenceFrame !== null || !ready || destroyed) return;
     lastCadence = performance.now();
     let previous = 0, remaining = 30;
     const samples: number[] = [];
     const step = (time: number) => {
       cadenceFrame = null;
-      if (destroyed || !ready || document.hidden) return;
+      if (destroyed || !ready || !meterVisible()) {
+        lastCadence = -Infinity;
+        return;
+      }
       const gap = time - previous;
-      if (previous > 0 && gap >= 3 && gap < 40) samples.push(gap);
+      if (previous > 0 && gap >= 1 && gap < 100) samples.push(gap);
       previous = time;
       if (--remaining) cadenceFrame = requestAnimationFrame(step);
       else if (samples.length >= 12) {
         // Ignore occasional missed paints during a high-load connection.
         const period = samples.sort((a,b)=>a-b)[Math.floor(samples.length/4)];
-        viewerHz = period < 9.6 ? 120 : period < 13.7 ? 90 : 60;
+        viewerHz = Math.round(1000 / period);
       }
     };
     cadenceFrame = requestAnimationFrame(step);
@@ -1147,7 +1186,13 @@ export function createClient(options: ClientOptions = {}) {
     if (cadenceFrame !== null) cancelAnimationFrame(cadenceFrame);
     cadenceFrame = null;
     lastCadence = -Infinity;
-    viewerHz = undefined;
+    viewerHz = pictureFps = adaptiveHz = undefined;
+    adaptiveTiming = false;
+    scheduledAt = null;
+    nextAdaptiveSample = 0;
+    adaptiveIntervals.length = 0;
+    options.meters?.overlay.forEach(listener => listener({}));
+    options.meters?.details.forEach(listener => listener({}));
     cancelTimer(metricsTimer);
     metricsTimer = null;
     pendingPing = null;
@@ -1183,73 +1228,88 @@ export function createClient(options: ClientOptions = {}) {
       requestPreferredVideo();
     }
     const elapsed = now - metricsStarted;
-    const fps = elapsed >= 250 ? renderedFrames * 1000 / elapsed : 0;
+    const watchingDetails = detailsVisible();
+    adaptiveTiming = !document.hidden && now >= nextAdaptiveSample &&
+      (strategyPreference === "auto" || strategyPreference === "refresh_first");
+    if (meterVisible()) {
+      pictureFps = elapsed >= 250 ? Math.round(refreshedFrames * 1000 / elapsed) : undefined;
+      if (now - lastCadence >= 15000) sampleDisplayCadence();
+    } else {
+      viewerHz = pictureFps = undefined;
+      lastCadence = -Infinity;
+    }
     const rate = (count: number) => elapsed >= 250 && !document.hidden ? (count * 1000 / elapsed).toFixed(1) : "--";
     const rendered = rate(renderedFrames);
     const decoded = rate(decodedFrames);
     const refreshed = rate(refreshedFrames);
-    if (now - lastCadence >= 15000 && (fps >= 5 || lastCadence === -Infinity)) sampleDisplayCadence();
     renderedFrames = refreshedFrames = decodedFrames = 0;
     metricsStarted = now;
-    const sorted = [...rttSamples].sort((first, second) => first - second);
-    const p95 = sorted.length ? Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1]) : "--";
-    const rtt = latestRtt === null ? "--" : Math.round(latestRtt);
-    const matches = displayedStream !== "" && sampledStream === displayedStream;
+
     const playingRTC = displayedStream.startsWith("webrtc/") && peer?.playing;
     const reducePixels = !!(playingRTC && peer?.receiverStats.reducePixels);
     if (decoderLimited !== reducePixels) {
       decoderLimited = reducePixels;
       scheduleVideoScale();
     }
-    const serverP95 = (stage: string) => {
-      if (!matches) return "--";
-      const value = pipelineMetrics[stage]?.p95_ms;
-      return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "--";
-    };
-    const view = viewerSize();
-    const pixelTarget = encodingBounds(view.width, view.height, window.devicePixelRatio);
-    const rect = canvas.getBoundingClientRect();
-    const width = Math.round(pictureRotated ? rect.height : rect.width);
-    const height = Math.round(pictureRotated ? rect.width : rect.height);
-    const margins = followsWindow() && (width + 2 < view.width || height + 2 < view.height);
-    const limited = pixelTarget && (sourceWidth + 2 < pixelTarget.width || sourceHeight + 2 < pixelTarget.height);
-    const scaled = canvas.width + 2 < sourceWidth || canvas.height + 2 < sourceHeight;
-    const details = [
-      matches ? hostMetrics : "",
-      translate("Desktop pixels") + " " + sourceWidth + " × " + sourceHeight + " · " +
-        translate("Display area") + " " + width + " × " + height + " · DPR " + (window.devicePixelRatio || 1).toFixed(2),
-      rendered === "0.0" && refreshed === "0.0" ? translate("No new video frames this interval") :
-        (playingRTC ? "" : translate("Decoded") + " " + decoded + " · ") +
-        translate("Drawn") + " " + rendered + " · " + translate("Visible refresh") + " " + refreshed + " FPS",
-      margins ? translate("Display aspect mismatch, showing the full desktop") : "",
-      limited ? translate("Source below display pixel density") : "",
-      scaled ? translate("Video smaller than source") : "",
-      translate("Capture work") + " P95 " + serverP95("capture") + " ms · " +
-        translate("Queue") + " P95 " + serverP95("queue") + " ms · " + translate("Encode") + " P95 " + serverP95("encode") + " ms",
-      playingRTC ? "" : translate("Socket send") + " P95 " + serverP95("send") + " ms · ACK P95 " + serverP95("ack") +
-        " ms · " + translate("Decode wait") + " P95 " + p95ms(decodeSamples) + " ms",
-      translate("Drawn") + " P95 " + p95ms(renderSamples) + " ms · " + translate("Next refresh") + " P95 " + p95ms(refreshSamples) + " ms",
-    ];
-    if (playingRTC && peer?.metrics) {
-      details.push(peer.metrics, peer.receiverStats.details, translate("Input transport")+" · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
-    }
-    if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
-    const audioPlayback = audio.playback;
-    if (audio.enabled) details.push(`${translate("Audio")} ${audio.codec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
-    connectionDetails = (matches && pipelineMetrics.encode) || playingRTC ? "\n"+details.filter(Boolean).join("\n") : "";
-    const description=element("video-details").textContent?.split("\n")[0];
-    if (description) setText("video-details",description+connectionDetails);
-    element("performance").setAttribute("title", details.join("\n"));
-    setText("performance", `RTT ${rtt} ms · P95 ${p95} ms`);
-    if (pendingPing && now - pendingPing.started >= 5000) {
+    const timedOut = !!pendingPing && now - pendingPing.started >= 5000;
+    if (timedOut) {
       pendingPing = null;
       latestRtt = null;
-      setText("performance", `RTT 超时 · P95 ${p95} ms`);
+      updateMeters();
+    }
+    if (watchingDetails || !options.meters) {
+      const sorted = [...rttSamples].sort((first, second) => first - second);
+      const p95 = sorted.length ? Math.round(sorted[Math.ceil(sorted.length * 0.95) - 1]) : "--";
+      const rtt = latestRtt === null ? "--" : Math.round(latestRtt);
+      const matches = displayedStream !== "" && sampledStream === displayedStream;
+      const serverP95 = (stage: string) => {
+        if (!matches) return "--";
+        const value = pipelineMetrics[stage]?.p95_ms;
+        return typeof value === "number" && Number.isFinite(value) ? value.toFixed(1) : "--";
+      };
+      const view = viewerSize();
+      const pixelTarget = encodingBounds(view.width, view.height, window.devicePixelRatio);
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.round(pictureRotated ? rect.height : rect.width);
+      const height = Math.round(pictureRotated ? rect.width : rect.height);
+      const margins = followsWindow() && (width + 2 < view.width || height + 2 < view.height);
+      const limited = pixelTarget && (sourceWidth + 2 < pixelTarget.width || sourceHeight + 2 < pixelTarget.height);
+      const scaled = canvas.width + 2 < sourceWidth || canvas.height + 2 < sourceHeight;
+      const details = [
+        matches ? hostMetrics : "",
+        translate("Desktop pixels") + " " + sourceWidth + " × " + sourceHeight + " · " +
+          translate("Display area") + " " + width + " × " + height + " · DPR " + (window.devicePixelRatio || 1).toFixed(2),
+        rendered === "0.0" && refreshed === "0.0" ? translate("No new video frames this interval") :
+          (playingRTC ? "" : translate("Decoded") + " " + decoded + " · ") +
+          translate("Drawn") + " " + rendered + " · " + translate("Visible refresh") + " " + refreshed + " FPS",
+        margins ? translate("Display aspect mismatch, showing the full desktop") : "",
+        limited ? translate("Source below display pixel density") : "",
+        scaled ? translate("Video smaller than source") : "",
+        translate("Capture work") + " P95 " + serverP95("capture") + " ms · " +
+          translate("Queue") + " P95 " + serverP95("queue") + " ms · " + translate("Encode") + " P95 " + serverP95("encode") + " ms",
+        playingRTC ? "" : translate("Socket send") + " P95 " + serverP95("send") + " ms · ACK P95 " + serverP95("ack") +
+          " ms · " + translate("Decode wait") + " P95 " + p95ms(decodeSamples) + " ms",
+        translate("Drawn") + " P95 " + p95ms(renderSamples) + " ms · " + translate("Next refresh") + " P95 " + p95ms(refreshSamples) + " ms",
+      ];
+      if (playingRTC && peer?.metrics) {
+        details.push(peer.metrics, peer.receiverStats.details, translate("Input transport")+" · " + (peer.input?.active ? "DataChannel" : "WebSocket"));
+      }
+      if (rtcFailure || (!playingRTC && socketFallback)) details.push(rtcFailure || socketFallback);
+      const audioPlayback = audio.playback;
+      if (audio.enabled) details.push(`${translate("Audio")} ${audio.codec}${audioPlayback ? ` · ${translate("Buffer")} ${Math.round(audioPlayback.bufferMs)} ms · ${translate("Underruns")} ${audioPlayback.underruns} · ${translate("Dropped samples")} ${audioPlayback.dropped}` : ""}`);
+      connectionDetails = (matches && pipelineMetrics.encode) || playingRTC ? "\n"+details.filter(Boolean).join("\n") : "";
+      const description=element("video-details").textContent?.split("\n")[0];
+      if (description) setText("video-details",description+connectionDetails);
+      element("performance").setAttribute("title", details.join("\n"));
+      setText("performance", `RTT ${rtt} ms · P95 ${p95} ms`);
+      if (timedOut) setText("performance", `RTT 超时 · P95 ${p95} ms`);
+    } else {
+      connectionDetails = "";
     }
     if (!pendingPing && !document.hidden) {
       const id = ++pingSequence;
       pendingPing = { id, started: now };
-      if (!send({ type: "ping", id, ...(viewerHz ? { refresh_hz: viewerHz } : {}) })) pendingPing = null;
+      if (!send({ type: "ping", id, ...(adaptiveHz ? { refresh_hz: adaptiveHz } : {}) })) pendingPing = null;
     }
     if (ready && !destroyed) metricsTimer = setTimeout(sampleMetrics, 1000);
   }
@@ -1768,6 +1828,7 @@ export function createClient(options: ClientOptions = {}) {
       markOpening("ready");
       openingMedia = "pending";
       sourceWidth = width; sourceHeight = height;
+      videoClock = Number.isInteger(value.video_clock_hz) ? value.video_clock_hz : 0;
       if (lockEpoch(value.lock_screen_epoch) !== null) {
         discardPicture();
       }
@@ -2009,11 +2070,12 @@ export function createClient(options: ClientOptions = {}) {
     } else if (value.type === "pong" && pendingPing && value.id === pendingPing.id) {
       latestRtt = Math.max(0, performance.now() - pendingPing.started);
       rttSamples.push(latestRtt);
+      updateMeters();
       if (value.video_metrics && typeof value.video_metrics === "object") {
         pipelineMetrics = value.video_metrics;
         const m=value.video_metrics;
         sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
-        hostMetrics=(m.sample_ms === undefined || m.sample_ms >= 250) && typeof m.encode_fps==="number" && typeof m.source_fps==="number" ?
+        hostMetrics=options.meters && !detailsVisible() ? "" : (m.sample_ms === undefined || m.sample_ms >= 250) && typeof m.encode_fps==="number" && typeof m.source_fps==="number" ?
           (typeof m.capture_fps==="number" && m.capture_fps > 0 ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" FPS · " : "")+
           (m.encode_fps === 0 && m.source_fps === 0 ? translate("Video idle") :
             translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS")+
@@ -2289,7 +2351,7 @@ export function createClient(options: ClientOptions = {}) {
     waitingForBackend = false;
     const hdr = value.hdr10 === true && value.codec === "hev1.2.4.L153.B0";
     if (!hdr && wantHDR() && value.fallback_reason?.startsWith("HDR10")) hdrRejected = true;
-    activeBackend = hdr ? "libx265" : typeof value.backend === "string" && ["openh264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
+    activeBackend = hdr ? "libx265" : typeof value.backend === "string" && ["openh264", "x264", "turbojpeg", ...encoderBackends].includes(value.backend) ? value.backend : null;
     socketFallback = typeof value.fallback_reason === "string" ? value.fallback_reason : "";
     if (value.codec === "jpeg") return;
     const key=[activeBackend,value.codec,value.width,value.height].join("/");

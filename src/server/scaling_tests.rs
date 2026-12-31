@@ -266,7 +266,13 @@ async fn h264_reconfigures_and_decodes_after_static_scale_change() {
                         // encoder. A scale change alone must not switch encoders.
                         let current: EncoderBackend =
                             serde_json::from_value(value["backend"].clone()).unwrap();
-                        assert!(current.is_hardware() || current == EncoderBackend::OpenH264);
+                        assert!(
+                            current.is_hardware()
+                                || matches!(
+                                    current,
+                                    EncoderBackend::X264 | EncoderBackend::OpenH264
+                                )
+                        );
                         assert_eq!(*backend.get_or_insert(current), current);
                         decoder = openh264::decoder::Decoder::new().unwrap();
                         configured = true;

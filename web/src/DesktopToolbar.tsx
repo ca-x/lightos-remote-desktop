@@ -41,7 +41,7 @@ function Action({ id, label, onClick, disabled, trailing, opens }: {
 
 export function Toggle({ label, checked, disabled, onClick }: { label: string; checked: boolean; disabled?: boolean; onClick: () => void }) {
   return <button type="button" className="desktop-drawer-row desktop-drawer-action" role="switch" aria-checked={checked} disabled={disabled} onClick={onClick}>
-    <span className="desktop-drawer-label">{label}</span><span className="desktop-drawer-switch" aria-hidden="true" />
+    <span className="desktop-drawer-label">{label}</span><span className="switch-track" aria-hidden="true" />
   </button>;
 }
 
@@ -75,11 +75,12 @@ interface DesktopToolbarProps {
   audioNotice?: string;
   clipboardSettings: ReactNode;
   appearanceSettings: ReactNode;
+  connectionToggle?: ReactNode;
   about: ReactNode;
 }
 
 export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, setRemoteInput, mobileControls,
-    displaySettings, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, about }: DesktopToolbarProps) {
+    displaySettings, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, connectionToggle, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const generalActive = open && tab === "general";
@@ -190,6 +191,7 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
                 <FileBrowser key={controls.fileSession} session={controls.fileSession} close={() => setBrowsing(false)} />}
               {appearanceSettings}
               <DrawerGroup title={t("session")}>
+                {connectionToggle}
                 <details className="desktop-drawer-disclosure" onToggle={event => setDetailsOpen(event.currentTarget.open)}>
                   <summary className="desktop-drawer-row desktop-drawer-action"><span className="desktop-drawer-label">{t("connectionInfo")}</span><ChevronRight className="desktop-drawer-chevron" size={15} aria-hidden="true" /></summary>
                   {generalActive && detailsOpen && <div className="desktop-drawer-details">
