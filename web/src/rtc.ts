@@ -76,6 +76,7 @@ export class DesktopPeer {
   private repairDelay = 320;
   private opus = false;
   playing = false;
+  mediaRtt?: number;
   metrics = "";
   private previousRtx = 0;
   readonly receiverStats: ReceiverStats;
@@ -310,6 +311,7 @@ export class DesktopPeer {
         const ratio = count>0 ? ((retransmits-this.previousRtx)*100/count).toFixed(1)+"%" : "—";
         this.previousRtx = retransmits;
         const rtt = typeof value.rtt_ms === "number" && value.rtt_ms >= 0 ? value.rtt_ms : undefined;
+        this.mediaRtt = rtt;
         this.repairDelay = Math.max(320,Math.min(900,2*(rtt ?? 0)+100));
         void this.receiverStats.poll(this.pc,rtt,Number(value.loss??1),this.hasAudio,()=>{
           if (!this.closed && this.preference==="auto" && this.codec==="H.265") this.fail();

@@ -188,7 +188,13 @@ pub(super) async fn wait_for_capture<T>(
     refresh: bool,
     deadline: Option<Instant>,
     refine: Option<Instant>,
+    next_picture: Option<Instant>,
 ) -> Result<bool, watch::error::RecvError> {
+    // The selected cadence gates raw capture only. This future is cancelled
+    // by control, input or transport events without consuming a watch update.
+    if let Some(at) = next_picture.filter(|at| *at > Instant::now()) {
+        tokio::time::sleep_until(at.into()).await;
+    }
     if let Some(at) = refine.filter(|_| !refresh) {
         tokio::select! {
             biased;

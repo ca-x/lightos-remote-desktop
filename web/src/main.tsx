@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./i18n";
 import "./style.css";
+import "./mobile-controls.css";
 import "../../manager/web/switch.css";
 import { desktopPreferences, loadLightOSPreferences, openingDesktopURL } from "./preferences";
 import type { ClientOptions } from "./types";

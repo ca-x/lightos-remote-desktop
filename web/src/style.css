@@ -45,16 +45,9 @@ summary { cursor: pointer; font-size: 12px; font-weight: 550; }
 input, textarea, select { padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--field); color: var(--text); font-size: 13px; transition: background-color 125ms ease; }
 select { display: block; width: 100%; min-height: 36px; margin-top: 6px; }
 input[type="checkbox"] { accent-color: var(--accent); }
-#shortcut-modifiers { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; margin: 12px 0; border: 0; border-radius: 9px; background: var(--subtle); }
 #keyboard-capture { width: 100%; margin-top: 12px; }
 #keyboard-capture[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
-#send-shortcut { width: 100%; margin-top: 10px; }
-.resolution-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.resolution-grid input { display: block; width: 100%; min-width: 0; margin-top: 5px; }
-#apply-size { grid-column: 1 / -1; }
-.text-controls { display: grid; gap: 8px; padding-top: 12px; }
 textarea { width: 100%; min-height: 70px; max-height: 25dvh; resize: vertical; }
-.clipboard-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .preference-field { margin-top: 12px; }
 .preference-field > label:not(.lightbook-setting-label) { display: block; margin-bottom: 6px; }
 .preference-field > input:not([type=checkbox]) { display: block; width: 100%; min-width: 0; }
@@ -83,7 +76,7 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 #viewport.touch-desktop { --desktop-area-width: max(0px, calc(var(--mobile-width, 100vw) - var(--lzc-safe-area-inset-left) - var(--lzc-safe-area-inset-right))); --desktop-area-height: max(0px, calc(var(--mobile-height, 100dvh) - var(--mobile-bar-height, calc(77px + var(--lzc-safe-area-inset-bottom))) - var(--lzc-safe-area-inset-top))); position: fixed; left: var(--mobile-left, 0px); top: var(--mobile-top, 0px); width: var(--mobile-width, 100vw); height: calc(var(--mobile-height, 100dvh) - var(--mobile-bar-height, calc(77px + var(--lzc-safe-area-inset-bottom)))); padding: var(--lzc-safe-area-inset-top) var(--lzc-safe-area-inset-right) 0 var(--lzc-safe-area-inset-left); overscroll-behavior: none; }
 #viewport.touch-desktop.fit { flex-direction: column; }
 #viewport.touch-desktop.fit #desktop { flex-shrink: 0; width: min(var(--desktop-area-width), calc(var(--desktop-area-height) * var(--desktop-aspect, 1.777778))); max-height: var(--desktop-area-height); touch-action: none; }
-.touch-desktop #desktop { touch-action: none; -webkit-touch-callout: none; }
+#viewport.touch-desktop, .touch-desktop #desktop { touch-action: none; -webkit-touch-callout: none; }
 .touch-desktop .mobile-help { display: block; }
 .mobile-fullscreen-exit { display: none; position: fixed; z-index: 13; top: calc(var(--mobile-top, 0px) + max(8px, var(--lzc-safe-area-inset-top))); left: calc(var(--mobile-left, 0px) + var(--mobile-width, 100vw) - max(8px, var(--lzc-safe-area-inset-right)) - 44px); width: 44px; height: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 10px; background: #24272bd9; color: #fff; touch-action: manipulation; }
 .mobile-fullscreen-rotate { margin-top: 48px; }
@@ -106,10 +99,14 @@ footer { font-size: 10px; color: var(--muted); padding-top: 12px; }
 .settings-eyebrow { font-size: 12px; color: var(--muted); }
 .settings-heading .icon-button { background: transparent; border-color: transparent; }
 .settings-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 24px; }
-.settings-section { margin: 16px 0; padding: 16px; border-radius: 14px; background: var(--card); }
-.mobile-settings-rows { display: contents; }
-.settings-section + .settings-section { margin-top: 12px; }
-.settings-section h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; }
+.settings-section > h3 {
+  margin: 0 16px 7px; color: var(--muted); font-size: 13px; font-weight: 550; line-height: 1.4;
+}
+.mobile-settings-rows {
+  --row-inset: 16px;
+  padding-inline: var(--row-inset); border-radius: 18px; overflow: hidden; background: var(--card);
+}
+.about-section .mobile-settings-rows { padding-block: 16px; }
 .settings-content input, .settings-content select, .settings-content button, .settings-content p { font-size: 13px; }
 .settings-content input:not([type=checkbox]), .settings-content select { min-height: 40px; }
 button { transition: background-color 125ms ease, color 125ms ease, opacity 125ms ease; }
@@ -141,10 +138,9 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 .fps-meter span { white-space: nowrap; }
 .fps-meter b { font: 600 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.utility-dialog { width: min(480px, 100%); }
 .about-brand { display: flex; align-items: center; gap: 12px; }
 .about-brand > svg { color: var(--accent); flex-shrink: 0; }
-.about-brand h3 { margin-bottom: 4px; font-size: 18px; letter-spacing: -.02em; }
+.about-brand h3 { margin: 0 0 4px; font-size: 18px; letter-spacing: -.02em; }
 .about-brand img { border-radius: 11px; }
 .about-brand #software-version { font-size: 13px; margin: 0; color: var(--muted); }
 .about-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
@@ -235,7 +231,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 @media (pointer: coarse) { .scrollbar-track { pointer-events: none; } }
 @media (prefers-reduced-motion: reduce) { .scrollbar-track, .scrollbar-thumb::before, .custom-select-trigger > svg, .custom-select-options { transition: none; } }
 
-.session-interruption { position: absolute; inset: 0; display: grid; place-items: center; z-index: 16; background: var(--overlay); }
+.session-interruption { position: absolute; inset: 0; z-index: 16; background: var(--overlay); }
 .viewport-progress { display: none; }
 .security-notice,
 #desktop[aria-busy="true"]:not([hidden]) + .viewport-progress {
@@ -247,7 +243,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 }
 .session-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 5; background: #000; }
 .session-loading canvas { width: 84px; height: 84px; }
-:is(#clipboard-section, #drawer-input) .clipboard-notice {
+:is(.dock-connection, #drawer-input) .clipboard-notice {
   display: grid;
   justify-items: start;
   gap: 6px;
@@ -257,149 +253,93 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-#clipboard-section .mobile-settings-rows .clipboard-notice { padding-inline: 0; }
-:is(#clipboard-section, #drawer-input) .clipboard-notice button { background: var(--selected); color: var(--text); font-weight: 550; }
-:is(#clipboard-section, #drawer-input) .clipboard-notice button:active { background: var(--pressed); }
-#settings-section :is(p, #restore-display) { margin: 0 0 12px; }
-#settings-section #restore-display { width: 100%; }
-#settings-section .mobile-settings-rows #restore-display { margin: 10px 0 0; }
+.dock-connection .clipboard-notice { padding-inline: 0; }
+:is(.dock-connection, #drawer-input) .clipboard-notice button { background: var(--selected); color: var(--text); font-weight: 550; }
+:is(.dock-connection, #drawer-input) .clipboard-notice button:active { background: var(--pressed); }
+
 
 /* Keep the same measured keyboard height across all tabs and hosts. */
-.touch-desktop .mobile-shortcuts {
-  --strip: 54px; --edge: 48px; --gap: clamp(2px, .63vw, 6px);
-  --inset: clamp(4px, 1.25vw, 12px);
-  --left: max(var(--inset), var(--lzc-safe-area-inset-left));
-  --right: max(var(--inset), var(--lzc-safe-area-inset-right));
-  --safe: max(8px, var(--lzc-safe-area-inset-bottom));
-  --room: calc(var(--mobile-height, 100dvh) - var(--lzc-safe-area-inset-top));
-  --key-area: min(calc(var(--mobile-width, 100vw) - var(--left) - var(--right)), 1060px);
-  --unit: calc((var(--key-area) - 14 * var(--gap)) / 15);
-  /* The 60 grid tracks and six rows round independently. Keep the
-     narrowest key at least as wide as it is tall, even at fractional DPR. */
-  --row-limit: min(56px, calc(var(--unit) - .125px));
-  --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .61));
-  --key: #454549; --special-key: #323236; --keybed: #222225;
-  position: fixed; z-index: 12; left: var(--dock-left, 0px); bottom: var(--keyboard-inset, 0px);
-  width: var(--dock-width, 100vw); background: var(--page); color: var(--text);
-  display: grid; grid-template-rows: var(--strip) minmax(0, 1fr);
-  padding: 0 var(--right) var(--safe) var(--left);
-  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-}
-.touch-desktop .mobile-shortcuts[data-deck=true] {
-  top: calc(var(--dock-top, 0px) + var(--mobile-height, 100dvh) - var(--deck-height)); bottom: auto;
-  height: var(--deck-height);
-}
-.touch-desktop .mobile-shortcuts[data-deck=true][data-system=true] {
-  --estimate: min(380px, calc(var(--mobile-width, 100vw) * .75 + var(--safe)), calc(var(--room) * .48));
-  --deck-height: min(calc(var(--strip) + var(--measured-ime, var(--initial-ime, var(--estimate)))), calc(var(--room) - 64px));
-}
-/* In portrait Safari the bottom safe area can be zero even on a phone
-   with a home indicator. Estimate the full keyboard including the form
-   accessory until the visual viewport supplies a real measurement. */
-.iphone-browser .mobile-shortcuts[data-deck=true][data-system=true] {
-  --estimate: min(380px, calc(var(--mobile-width, 100vw) * 5 / 6), calc(var(--room) * .48));
-}
-/* Anchor the strip to the live visual viewport while the IME animates.
-   Keep the deck height (and hence the remote resolution) on the settled
-   measurement so intermediate frames do not reconfigure the display. */
-.touch-desktop.software-keyboard-visible .mobile-shortcuts[data-deck=true][data-system=true][data-panel=keyboard] {
-  top: calc(var(--dock-top, 0px) + max(0px, var(--mobile-height, 100dvh) - var(--strip) - var(--keyboard-inset, 0px)));
-}
-/* Wide split keyboards occupy less space than phone keyboards. Leave room
-   for a complete 16:9 desktop on a near-square unfolded screen. */
-@media (min-width: 540px) {
-  .touch-desktop .mobile-shortcuts[data-deck=true][data-system=true] {
-    --estimate: min(380px, clamp(calc(var(--room) * .36),
-      calc(var(--room) - var(--strip) - var(--mobile-width, 100vw) * .5625), calc(var(--room) * .42)));
-  }
-}
-/* Align the initial split to even pixels until the IME reports its height. */
-@supports (height: round(down, 1px, 2px)) {
-  .touch-desktop .mobile-shortcuts { --initial-ime: round(down, var(--estimate), 2px); }
-  .iphone-browser .mobile-shortcuts { --initial-ime: round(nearest, var(--estimate), 2px); }
-}
-.mobile-landscape .mobile-shortcuts { --strip: 46px; --safe: var(--lzc-safe-area-inset-bottom); }
-.mobile-landscape.software-keyboard-visible .mobile-shortcuts { --safe: 0px; }
-.dock-strip, .dock-edge, .dock-tabs button, .choice-control button, .mobile-key {
+.choice-control button, .mobile-key {
   display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0; border: none;
-  background: transparent; color: inherit; text-decoration: none; white-space: nowrap; touch-action: manipulation;
+  background: transparent; color: inherit; white-space: nowrap; touch-action: manipulation;
 }
-.dock-strip { position: relative; z-index: 2; width: 100%; max-width: 900px; justify-self: center; background: var(--page); }
-.dock-edge { position: relative; height: 44px; flex: 0 0 var(--edge); color: var(--icon); border-radius: 12px; }
-.dock-edge svg { width: 21px; height: 21px; }
-.dock-toggle svg { position: absolute; transition: transform 155ms var(--ease-out), opacity 120ms ease; }
-.dock-toggle[aria-pressed=true] svg:first-child, .dock-toggle[aria-pressed=false] svg:last-child { opacity: 0; transform: scale(.78); }
-.dock-edge:active, .mobile-key:active:not(:disabled) { background: var(--pressed); }
-.dock-center { flex: 1; height: 44px; min-width: 0; position: relative; overflow: hidden; }
-.dock-tabs, .dock-shortcuts, .dock-panel {
-  position: absolute; inset: 0; transition: opacity 145ms ease, transform 175ms var(--ease-out);
+.choice-control { display: grid; align-items: stretch; isolation: isolate; }
+.choice-control::before {
+  content: ""; position: absolute; z-index: -1; background: #414146;
+  box-shadow: 0 1px 3px #10152114, inset 0 0 0 1px #8881;
+  transition: transform 190ms var(--ease-out);
 }
-.dock-tabs, .choice-control { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: stretch; isolation: isolate; }
-.dock-tabs::before, .choice-control::before {
-  content: ""; position: absolute; z-index: -1; inset: 4px auto 4px 4px; width: calc(100% / 3 - 8px);
-  background: var(--surface); border-radius: 11px; box-shadow: 0 1px 3px #10152114, inset 0 0 0 1px #8881;
-  transform: translateX(calc((100% + 8px) * var(--tab-index))); transition: transform 190ms var(--ease-out);
-}
-.dock-tabs button { min-height: 0; gap: 6px; font-size: 14px; font-weight: 500; color: var(--muted); }
-.dock-tabs button[aria-selected=true], .choice-control button[aria-pressed=true] { color: var(--text); font-weight: 600; }
-.dock-tabs svg { width: 17px; height: 17px; flex-shrink: 0; }
-.dock-shortcuts { display: flex; align-items: center; gap: 5px; padding: 0 2px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x; }
+.choice-control button[aria-pressed=true] { color: var(--text); font-weight: 600; }
+.dock-shortcuts { display: flex; align-items: center; gap: 5px; padding: 4px 8px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x; }
 .dock-shortcuts::-webkit-scrollbar { display: none; }
 .mobile-key { min-width: 40px; flex: none; height: 36px; padding: 0 10px; background: var(--surface); border-radius: 9px; font-weight: 500; font-size: 14px; touch-action: pan-x; }
 .mobile-key[aria-pressed=true] { background: var(--text); color: var(--page); }
-.dock-center > [inert], .dock-panel[inert] { pointer-events: none; opacity: 0; }
-.dock-tabs[inert] { transform: translateX(-6px); }
-.dock-shortcuts[inert] { transform: translateX(6px); }
-.dock-panel[inert] { transform: translateY(6px); }
-.dock-content { position: relative; min-width: 0; min-height: 0; overflow: hidden; margin: 0 calc(-1 * var(--right)) calc(-1 * var(--safe)) calc(-1 * var(--left)); }
-.dock-panel { padding: 2px var(--right) var(--safe) var(--left); }
-#panel-keyboard { background: var(--keybed); padding-top: var(--gap); }
-.full-keyboard { height: 100%; max-width: min(1060px, calc((var(--deck-height) - var(--strip) - var(--safe)) * 3.2)); margin: 0 auto; }
-[data-system=true] #panel-keyboard { background: var(--page); padding: 0 var(--right) var(--safe) var(--left); }
-.ime-prompt { height: 100%; width: 100%; color: var(--muted); background: var(--surface); flex-direction: column; font-size: 14px; gap: 10px; border-radius: 14px; }
-.ime-prompt:active:not(:disabled) { background: var(--control); }
-.software-keyboard-visible [data-system=true][data-panel=keyboard] .ime-prompt { visibility: hidden; }
-/* Wait for the native keyboard before showing the manual fallback. */
-.touch-desktop:not(.software-keyboard-visible) [data-system=true][data-panel=keyboard] .ime-prompt {
-  animation: ime-wait 480ms step-end;
-}
-@keyframes ime-wait { from { visibility: hidden; } to { visibility: visible; } }
+[data-panel=pc] .dock-strip, #panel-pc { background: #000; }
+.full-keyboard { container-type: size; height: 100%; max-width: 1060px; margin: 0 auto; }
 .lightbook-deck {
-  --lightbook-gap: var(--gap);
-  --lightbook-key-width: var(--unit);
-  --lightbook-key-height: calc((var(--deck-height) - var(--strip) - var(--safe) - 6 * var(--gap)) / 6);
-  --lightbook-key-padding: min(2px, calc(var(--lightbook-key-height) * .16));
-  --lightbook-primary-size: min(18px, calc(var(--lightbook-key-width) * .61), calc(var(--lightbook-key-height) * .58));
+  --lightbook-key-width: calc((100cqw - 15 * var(--gap)) / 16);
+  --lightbook-key-height: calc((100cqh - 5 * var(--gap)) / 6);
+  --lightbook-key-padding: 1px;
+  --lightbook-primary-size: min(20px, calc(var(--lightbook-key-width) * .67), calc(var(--lightbook-key-height) * .56));
+  --key-depth: min(3px, calc(var(--lightbook-key-height) * .075));
   height: 100%;
 }
-.lightbook-keys { display: grid; height: 100%; grid-template-rows: repeat(6, minmax(0, 1fr)); gap: var(--gap); touch-action: none; }
-.lightbook-key-row { display: grid; grid-template: minmax(0, 1fr) / repeat(60, minmax(0, 1fr)); gap: var(--gap); min-width: 0; min-height: 0; }
-.lightbook-deck .lightbook-key {
-  --lightbook-actual-key-width: calc(var(--lightbook-key-width) * var(--lightbook-key-units) + (var(--lightbook-key-units) - 1) * var(--gap));
-  position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0;
-  width: 100%; height: 100%; gap: 0; padding: 0; border: 0; border-radius: min(7px, calc(var(--lightbook-key-height) * .22));
-  background: var(--key); color: var(--text); box-shadow: 0 1px 0 #14182835;
-  font: 450 min(var(--lightbook-primary-size), calc((var(--lightbook-actual-key-width) - 2 * var(--lightbook-key-padding)) / var(--lightbook-label-limit)))/1 system-ui, sans-serif;
-  touch-action: none; white-space: nowrap; transition: background-color 85ms ease;
+/* Keep the input strip aligned with the native keyboard. Spare space goes
+   below the last row instead of stretching the portrait keycaps. */
+[data-wide=false] .lightbook-deck {
+  --lightbook-key-height: min(calc((100cqh - 5 * var(--gap)) / 6), max(32px, calc(var(--lightbook-key-width) * 1.6)));
+  height: calc(6 * var(--lightbook-key-height) + 5 * var(--gap));
 }
+.lightbook-keys { display: grid; height: 100%; grid-template-rows: repeat(6, minmax(0, 1fr)); gap: var(--gap); touch-action: none; }
+.lightbook-key-row { display: grid; grid-template: minmax(0, 1fr) / repeat(64, minmax(0, 1fr)); gap: var(--gap); min-width: 0; min-height: 0; }
+.lightbook-deck .lightbook-key {
+  --lightbook-actual-key-width: calc((var(--lightbook-key-width) + var(--gap)) * var(--lightbook-key-units) - var(--gap));
+  --key-size: min(13px, calc(var(--lightbook-key-height) * .38));
+  --key-face: #454549;
+  position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0;
+  width: 100%; height: 100%; gap: 0; padding: 0; border: 0;
+  border-radius: min(9px, calc(var(--lightbook-key-height) * .2), calc(var(--lightbook-key-width) * .24));
+  color: #ebebef; background: var(--key-face);
+  box-shadow: inset 0 1px 0 #ffffff12, inset 0 calc(-1 * var(--key-depth)) 0 #0003;
+  font: 580 min(var(--key-size), calc((var(--lightbook-actual-key-width) - 2 * var(--lightbook-key-padding)) / var(--lightbook-label-limit)))/1 system-ui, sans-serif;
+  touch-action: none; white-space: nowrap; transition: none;
+}
+.lightbook-key[data-lightbook-key^=Key], .lightbook-key[data-lightbook-key^=Arrow] { --key-size: var(--lightbook-primary-size); }
+.lightbook-key-row:first-child .lightbook-key, .lightbook-key-row .lightbook-key:last-child,
+.lightbook-deck .lightbook-key:is([aria-pressed], [data-lightbook-key^=Arrow], [data-lightbook-key=Backspace], [data-lightbook-key=Enter], [data-lightbook-key=Tab]) {
+  --key-face: #323236;
+}
+.lightbook-key:has(small) { --key-size: min(var(--lightbook-primary-size), calc(var(--lightbook-key-height) * .43)); }
+.lightbook-key-row:first-child .lightbook-key:has(svg) { --key-size: min(12px, calc(var(--lightbook-key-height) * .36), calc(var(--lightbook-key-width) * .48)); }
+.lightbook-key[data-lightbook-key=Minus] small { transform: scaleX(1.45); }
 /* Split the gutter between neighbours. The visible keycap stays inset
    and pointer capture keeps a sliding finger on the original key. */
 .lightbook-key::before { content: ""; position: absolute; inset: calc(var(--gap) * -.5); }
-.lightbook-deck .lightbook-key-wide, .lightbook-function-row .lightbook-key { background: var(--special-key); }
-.lightbook-deck [data-lightbook-key=Space] { background: var(--key); }
-.lightbook-legend { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; max-width: calc(100% - 2 * var(--lightbook-key-padding)); max-height: calc(100% - 2 * var(--lightbook-key-padding)); transform: translate(var(--lightbook-legend-x, 0px), var(--lightbook-legend-y, 0px)); pointer-events: none; }
-.lightbook-key:has(small) { --lightbook-primary-size: min(18px, calc(var(--lightbook-key-height) * .46)); }
-.lightbook-legend small { font: inherit; font-size: .65em; color: var(--muted); }
+.lightbook-legend { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: min(3px,calc(var(--lightbook-key-height) * .055)); max-width: calc(100% - 2 * var(--lightbook-key-padding)); max-height: calc(100% - 2 * var(--lightbook-key-padding)); transform: translate(var(--lightbook-legend-x, 0px), var(--lightbook-legend-y, 0px)); pointer-events: none; }
+.lightbook-legend small { font: inherit; font-size: .76em; color: #c4c4ca; }
 .lightbook-legend > * { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; line-height: 1; }
 .lightbook-legend-text { display: inline-block; white-space: pre; line-height: 1; }
 .lightbook-baseline { display: inline-block; width: 0; height: 0; padding: 0; margin: 0; vertical-align: baseline; }
 .lightbook-key-glyph { display: block; width: 1em; height: 1em; max-height: 100%; flex: none; }
+.lightbook-key-row:first-child .lightbook-legend > svg:not(.lightbook-compact) { font-size: 1.2em; }
+.lightbook-legend > .lightbook-compact { display: none; }
+@container (max-width: 560px) {
+  .lightbook-legend > .lightbook-compact { display: block; font-size: var(--lightbook-primary-size); }
+  .lightbook-legend > .lightbook-compact + span { display: none; }
+}
+@container (max-height: 160px) and (max-width: 560px) {
+  .lightbook-key-row:first-child .lightbook-legend > svg:not(.lightbook-compact) { display: none; }
+}
+@container (min-width: 561px) {
+  [data-wide=true] .lightbook-key-row:first-child .lightbook-legend { flex-direction: row; gap: 3px; }
+  .lightbook-key-row:not(:first-child) .lightbook-legend-text { text-transform: uppercase; }
+}
 .lightbook-deck .lightbook-key.is-pressed, .lightbook-deck .lightbook-key:active:not(:disabled) {
-  transform: none; background: var(--text); color: var(--page); box-shadow: none; transition: none;
+  background: #405f84; color: #f3f7ff; box-shadow: inset 0 1px 3px #0003;
 }
 .lightbook-key.is-pressed .lightbook-legend small { color: inherit; }
-.lightbook-deck .lightbook-key:disabled { opacity: 1; color: var(--muted); }
-.lightbook-caps-led { position: absolute; width: 3px; height: 3px; left: 4px; top: 4px; border-radius: 50%; background: var(--muted); }
+.lightbook-deck .lightbook-key:disabled { opacity: .55; }
+.lightbook-caps-led { position: absolute; width: 3px; height: 3px; left: 4px; top: 4px; border-radius: 50%; background: #787880; }
 .lightbook-key[aria-pressed=true] .lightbook-caps-led { background: var(--running); }
 #panel-trackpad { padding-left: max(10px,var(--left)); padding-right: max(10px,var(--right)); }
 #panel-trackpad[data-win=true] {
@@ -429,87 +369,101 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .lightbook-trackpad.is-dragging { background: var(--control); }
 .lightbook-trackpad.is-dragging svg { opacity: .86; transform: scale(.9); }
 .dock-settings { scrollbar-width: none; overflow-y: auto; overscroll-behavior: contain; padding: 0 max(12px,var(--right)) var(--safe) max(12px,var(--left)); font-size: 14px; }
-.dock-settings .settings-section { max-width: 720px; margin: 0 auto 12px; padding: 12px 16px; }
+.dock-settings .settings-section { max-width: 720px; margin: 0 auto 20px; }
 .dock-settings::-webkit-scrollbar { display: none; }
 .dock-settings .custom-select-trigger { background: transparent; justify-content: flex-end; padding: 0; color: var(--muted); gap: 4px; font-size: 14px; }
 .dock-settings .custom-select-trigger[data-open] { color: var(--text); }
-.dock-settings .resolution-grid { grid-template-columns: 1fr 1fr; padding-top: 6px; }
-.dock-settings .resolution-grid > div { min-width: 0; }
 .encoder-info { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--muted); font-size: 13px; }
 .encoder-info:has(#encoder-status:empty) { display: none; }
 .encoder-info > span:first-child { flex: none; }
 .encoder-info #encoder-status { margin: 0; text-align: right; overflow-wrap: anywhere; }
-.dock-settings .encoder-info { margin: 0 0 8px; }
+.dock-settings .encoder-info { margin: 0; padding-bottom: 12px; }
 .dock-settings summary { cursor: pointer; padding: 10px 0; }
-.dock-settings .session-action { padding-block: 0; }
 .session-action button { justify-content: center; }
-.choice-control::before, .dock-tabs::before { background: #414146; }
 .choice-control[data-first=none]::before { display: none; }
-.dock-settings .dock-choices { padding-block: 5px; }
-.dock-settings h3 { margin: 2px 0 6px; }
 .dock-settings p { font-size: 13px; overflow-wrap: anywhere; line-height: 1.5; color: var(--muted); }
 .choice-row, .touch-option, .dock-action, .dock-settings .preference-field {
   display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 10px;
   margin: 0; padding: 0; font-size: 14px; font-weight: 400; color: var(--text);
 }
-.choice-row + .choice-row, .choice-row + .dock-action, .touch-option + .touch-option, .touch-option + .choice-row, .dock-action + .dock-action, .dock-settings .preference-field + .preference-field { border-top: 1px solid var(--border); }
+.mobile-settings-rows > :is(.choice-row, .touch-option, .preference-field):not(:first-child),
+.mobile-settings-rows .stream-fields .preference-field + .preference-field,
+.shortcut-editor .touch-option + .touch-option { border-top: 1px solid var(--border); }
 .choice-control { position: relative; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--control); padding: 3px; border-radius: 11px; width: min(66%,250px); }
 .choice-control::before { inset: 3px auto 3px 3px; width: calc(50% - 3px); border-radius: 8px; transform: none; }
 .choice-control[data-first=false]::before { transform: translateX(100%); }
+.picture-scale .choice-control { grid-template-columns: repeat(3,minmax(0,1fr)); width: min(74%,320px); }
+.picture-scale .choice-control::before { width: calc((100% - 6px) / 3); }
+.picture-scale [data-scale=original]::before { transform: translateX(100%); }
+.picture-scale [data-scale=manual]::before { transform: translateX(200%); }
+#custom-resolution { border-top: 1px solid var(--border); }
+#custom-resolution select { margin: 0; }
+#custom-resolution p { margin: 4px 0 10px; }
+.dock-connection details { padding: 0; border-top: 1px solid var(--border); }
+.dock-connection summary { display: flex; justify-content: space-between; align-items: center; list-style: none; min-height: 48px; font-size: 14px; font-weight: 400; }
+.dock-connection summary::-webkit-details-marker { display: none; }
+.dock-connection summary svg { color: var(--muted); }
+.dock-connection details[open] summary svg { transform: rotate(90deg); }
+.dock-connection-info { white-space: pre-line; overflow-wrap: anywhere; }
+@media (max-width: 359px) {
+  .dock-settings .picture-scale { display: grid; grid-template-columns: minmax(0,1fr); padding: 10px 0; }
+  .dock-settings .picture-scale .choice-control { width: 100%; }
+}
 .choice-control button { font-size: 13px; line-height: 1.2; min-height: 30px; gap: 5px; color: var(--muted); }
 .dock-settings .preference-field > label:not(.lightbook-setting-label) { margin: 0; font-size: inherit; color: inherit; }
 .dock-settings .preference-field > .custom-select, .touch-option select { width: 58%; min-width: 0; }
 .touch-option select { font-size: 14px; text-align: right; background: transparent; border: 0; color: var(--muted); padding: 0; text-overflow: ellipsis; }
 .touch-option input[type=range] { width: 55%; min-width: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 .dock-action { background: none; width: 100%; border: 0; border-radius: 0; }
+/* Extend the complete tap target to the card edges, keeping the label
+   and the divider aligned with the other rows. */
+.mobile-settings-rows :is(.dock-action, summary) {
+  position: relative; margin-inline: calc(-1 * var(--row-inset));
+  padding-inline: var(--row-inset); width: calc(100% + 2 * var(--row-inset));
+}
+.mobile-settings-rows > .dock-action:not(:first-child)::before {
+  content: ""; position: absolute; inset: 0 var(--row-inset) auto; border-top: 1px solid var(--border);
+}
+.mobile-settings-rows summary:active { background: var(--pressed); }
+.mobile-settings-rows .custom-select-trigger:active:not(:disabled) { background: transparent; }
+.mobile-settings-rows :is(.preference-field:has(.custom-select-trigger:enabled), .touch-option:has(select:enabled)):active {
+  background: var(--pressed);
+  box-shadow: var(--row-inset) 0 var(--pressed), calc(-1 * var(--row-inset)) 0 var(--pressed);
+}
+.mobile-settings-rows :is(.dock-action, summary):focus-visible { outline-offset: -3px; }
 .dock-action svg { color: var(--muted); }
 .session-action .dock-action { color: #ff6963; }
 @media (hover:hover) and (pointer:fine) {
-  .dock-edge:hover, .dock-tabs button[aria-selected=false]:hover { color: var(--text); }
+  .mobile-rail button:hover, .dock-tabs button[aria-selected=false]:hover { color: var(--text); }
   .mobile-key:hover:not(:disabled):not([aria-pressed=true]), .lightbook-key:hover:not(:disabled):not(.is-pressed) { filter: brightness(.93); }
 }
 /* Base the strip on the unobscured window, including during native IME resize. */
-.touch-desktop.compact-mobile .mobile-shortcuts { --strip: 44px; --gap: 2px; }
-.touch-desktop.compact-mobile .mobile-shortcuts[data-system=false] {
-  --deck-height: min(calc(var(--strip) + 6 * (var(--row-limit) + var(--gap)) + var(--safe)), calc(var(--room) * .64));
-}
-.compact-mobile .lightbook-legend small { display: none; }
-@media (max-width: 460px) {
-  .dock-tabs:lang(en) button { font-size: 12px; flex-direction: column; gap: 2px; }
-  .dock-tabs:lang(en)::before { inset-block: 3px; }
-}
 @media (max-width: 360px) {
-  .touch-desktop .mobile-shortcuts { --edge: 44px; }
-  .dock-tabs button { font-size: 13px; gap: 3px; }
-  .dock-tabs svg { width: 15px; height: 15px; }
   .choice-control button { font-size: 12px; gap: 3px; }
   .choice-control svg { display: none; }
-  .lightbook-deck .lightbook-key { --lightbook-key-padding: 1px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .mobile-shortcuts *, .dock-tabs::before, .choice-control::before { transition: none !important; }
+  .mobile-shortcuts *, .choice-control::before { transition: none !important; }
 }
 
 @media (max-width: 540px) {
   .choice-row:lang(en) .choice-control { width: 66%; flex-shrink: 0; }
   .choice-row:lang(en) button { white-space: normal; padding-inline: 3px; line-height: 1.12; font-size: 12px; }
   .choice-row:lang(en) { gap: 6px; font-size: 13px; }
-}
-.editing-settings .mobile-shortcuts[data-deck=true][data-panel=settings] {
-  top: calc(var(--dock-top, 0px) + max(0px, var(--mobile-height) - var(--keyboard-inset) - var(--deck-height)));
-  max-height: calc(var(--mobile-height) - var(--keyboard-inset));
+  .picture-scale:lang(en) { display: grid; grid-template-columns: minmax(0,1fr); padding: 10px 0; }
+  .picture-scale:lang(en) .choice-control { width: 100%; }
 }
 /* Headless UI portals live outside the rotated chrome. */
-:root:has(.mobile-landscape.picture-rotated) .settings-positioner {
+:root:has(.picture-rotated) .settings-positioner {
   transform-origin: top left; transform: translateX(100vw) rotate(90deg);
   width: 100dvh; height: 100vw;
 }
-:root:has(.mobile-landscape.picture-rotated) .settings-dialog { height: min(90vw,600px); }
-:root:has(.mobile-landscape.picture-rotated) .settings-heading { padding-block: 8px; }
+:root:has(.picture-rotated) .settings-dialog { height: min(90vw,600px); }
+:root:has(.picture-rotated) .settings-heading { padding-block: 8px; }
 
 /* A portal positioned against the physical portrait viewport would otherwise
    shrink to the narrow space beside the rotated controls. */
-:root:has(.mobile-landscape.picture-rotated) .custom-select-options {
+:root:has(.picture-rotated) .custom-select-options {
   position: fixed !important; inset: 50% auto auto 50% !important;
   transform: translate(-50%, -50%) rotate(90deg) !important;
   width: min(272px, calc(100dvh - 32px)); max-height: calc(100vw - 28px) !important;
@@ -521,9 +475,8 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   left: calc(var(--mobile-left, 0px) + var(--mobile-bar-height));
   width: var(--desktop-area-width); height: var(--desktop-area-height); padding: 0; overflow: visible;
 }
-.mobile-landscape.picture-rotated .mobile-chrome {
+.picture-rotated .mobile-chrome {
   --dock-left: 0px; --dock-top: 0px; --dock-width: var(--mobile-height);
-  --keyboard-inset: 0px;
   --lzc-safe-area-inset-left: var(--lzc-safe-area-top, env(safe-area-inset-top, 0px));
   --lzc-safe-area-inset-right: var(--lzc-safe-area-bottom, env(safe-area-inset-bottom, 0px));
   --lzc-safe-area-inset-bottom: var(--lzc-safe-area-left, env(safe-area-inset-left, 0px));
@@ -533,7 +486,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
   width: var(--mobile-height); height: var(--mobile-width);
   transform-origin: top left; transform: rotate(90deg);
 }
-.mobile-landscape.picture-rotated .mobile-shortcuts { pointer-events: auto; }
+.mobile-landscape.picture-rotated .mobile-shortcuts { pointer-events: auto; --keyboard-inset: 0px; }
 #viewport.touch-desktop.mobile-landscape.picture-rotated.fit #desktop {
   width: min(var(--desktop-area-height), calc(var(--desktop-area-width) * var(--desktop-aspect, 1.777778)));
   height: auto; max-width: none; max-height: var(--desktop-area-width); flex-shrink: 0;
@@ -542,7 +495,6 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 
 .configure-shortcuts { margin-top: 12px; border-top: 1px solid var(--border); }
 .dock-editor { overflow: hidden; padding: 0 12px var(--safe); }
-.dock-settings[data-covered=true] { visibility: hidden; }
 .shortcut-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; max-width: 720px; margin: 0 auto; font-size: 14px; }
 .settings-dialog > .shortcut-editor { padding: 0 24px 20px; }
 .shortcut-editor header { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; flex-shrink: 0; text-align: center; }
@@ -551,7 +503,7 @@ button { transition: background-color 125ms ease, color 125ms ease, opacity 125m
 .shortcut-editor header button:last-child { justify-self: end; min-width: 44px; color: var(--accent); }
 .shortcut-editor p { font-size: 13px; color: var(--muted); margin: 4px 0; }
 .shortcut-editor form, .shortcut-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; min-height: 0; }
-.shortcut-editor .settings-section { margin: 0 0 12px; padding: 6px 14px; }
+.shortcut-editor .settings-section { margin: 0 0 12px; padding: 6px 14px; border-radius: 14px; background: var(--card); }
 .shortcut-row { display: flex; background: var(--surface); padding: 0 4px 0 14px; }
 .shortcut-row:first-child { border-radius: 12px 12px 0 0; }
 .shortcut-row:has(+ footer) { border-radius: 0 0 12px 12px; }

@@ -109,6 +109,7 @@ static IOPMAssertionID idleSleepAssertion = kIOPMNullAssertionID;
 static CGDirectDisplayID detached[64];
 static atomic_uint detachedCount;
 static unsigned primaryHz;
+static unsigned mirrorHz;
 static BOOL setCanvas(unsigned width, unsigned height, double scale);
 
 // Do not classify an ordinary monitor with an unknown manufacturer as
@@ -340,6 +341,7 @@ int lrd_viewport_reset(void) {
       if (applied)
         CGDisplayModeRelease(applied);
       applied = original = NULL;
+      mirrorHz = 0;
       physical = 0;
       return 0;
     } @catch (NSException *exception) {
@@ -458,6 +460,24 @@ static BOOL activateCanvas(id<DisplayHandle> display, unsigned w, unsigned h,
   return NO;
 }
 
+// Sample the selected physical mode before attaching the mirror. A
+// ProMotion mode can report zero, in which case ask its own NSScreen.
+static unsigned physicalRefresh(CGDirectDisplayID id) {
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
+  double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
+  if (mode)
+    CGDisplayModeRelease(mode);
+  if (hz > 0 && hz <= 1000)
+    return MAX(60u, (unsigned)lround(hz));
+  if (@available(macOS 12.0, *)) {
+    for (NSScreen *screen in NSScreen.screens) {
+      if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == id)
+        return MAX(60u, (unsigned)screen.maximumFramesPerSecond);
+    }
+  }
+  return 60;
+}
+
 static BOOL setCanvas(unsigned width, unsigned height, double scale) {
   if (!supported())
     return NO;
@@ -480,10 +500,12 @@ static BOOL setCanvas(unsigned width, unsigned height, double scale) {
     if (!display)
       return NO;
   }
-  // Only the session's virtual primary may use a faster clock. A mirror
-  // used to fit an existing physical desktop keeps its original 60 Hz.
-  unsigned preferred = virtualPrimary ? primaryHz : 60;
-  const unsigned rates[] = { preferred, 120, 90, 60 };
+  // The mirror also drives the physical cursor. Keep its source at
+  // the monitor's cadence independently of the viewer's encode rate.
+  if (!virtualPrimary && !mirrorHz)
+    mirrorHz = physicalRefresh(physical);
+  unsigned preferred = virtualPrimary ? primaryHz : mirrorHz;
+  const unsigned rates[] = { preferred, 144, 120, 90, 60 };
   for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
     unsigned hz = rates[i];
     if (i && hz >= preferred)

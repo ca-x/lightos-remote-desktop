@@ -62,7 +62,7 @@ impl Capture {
             size,
             first_deadline: Some(now + Duration::from_millis(400)),
             textures: TexturePool::default(),
-            demand: Arc::new(AtomicBool::new(false)),
+            demand: Arc::new(AtomicBool::new(true)),
             fallback: None,
         })
     }

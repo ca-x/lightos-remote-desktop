@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn lrd_nv_encode_texture(
         ctx: *mut c_void,
         texture: *mut c_void,
+        index: u32,
         rate: u32,
         output: *mut u8,
         capacity: u32,
@@ -110,12 +111,13 @@ pub(super) fn open(
                     output.len() as u32,
                     &mut written,
                 ),
-                Surface::Texture(handle) => {
+                Surface::Texture(index, handle) => {
                     use std::os::windows::io::AsRawHandle;
                     ensure!(nv && packed, "encoder cannot import a GPU texture");
                     lrd_nv_encode_texture(
                         transform.handle(),
-                        handle.as_raw_handle(),
+                        handle.map_or(std::ptr::null_mut(), AsRawHandle::as_raw_handle),
+                        u32::from(index),
                         bps,
                         output.as_mut_ptr(),
                         output.len() as u32,

@@ -1,4 +1,4 @@
-import type { ScreenControlMode, StreamStrategy, TouchPreferences, VideoTransport } from "./preferences";
+import type { ScreenControlMode, VideoQuality, FrameRate, TouchPreferences } from "./preferences";
 
 export interface DesktopChoice {
   standby_supported?: boolean;
@@ -57,10 +57,11 @@ export interface ControlState {
 
 
 export interface SessionView {
-  mode: "fit" | "original" | "actual" | "manual";
+  mode: "fit" | "original" | "manual";
   fullscreen: boolean;
-  strategy: StreamStrategy;
-  transport: VideoTransport;
+  quality: VideoQuality;
+  fps: FrameRate;
+  presetFallback?: string;
   width: number;
   height: number;
   keyboardCaptured: boolean;
@@ -71,6 +72,7 @@ export interface SessionView {
 }
 
 export interface ConnectionReading {
+  idle?: boolean;
   fps?: number;
   hz?: number;
   rtt?: number;
@@ -105,30 +107,15 @@ export interface Elements {
   "mobile-fullscreen-exit": HTMLButtonElement;
   "mobile-fullscreen-rotate": HTMLButtonElement;
   viewport: HTMLElement;
-  text: HTMLTextAreaElement;
   width: HTMLInputElement;
   height: HTMLInputElement;
-  "restore-display": HTMLButtonElement;
-  "video-transport": HTMLSelectElement;
   "video-codec": HTMLSelectElement;
-  "stream-strategy": HTMLSelectElement;
-  "shortcut-ctrl": HTMLInputElement;
-  "shortcut-alt": HTMLInputElement;
-  "shortcut-shift": HTMLInputElement;
-  "shortcut-super": HTMLInputElement;
-  "shortcut-key": HTMLSelectElement;
+  "video-quality": HTMLSelectElement;
+  "frame-rate": HTMLSelectElement;
   "desktop-source": HTMLSelectElement;
   "monitor-source": HTMLSelectElement;
-  "keyboard-section": HTMLElement;
-  "settings-section": HTMLElement;
-  "clipboard-section": HTMLElement;
   "apply-size": HTMLButtonElement;
-  "send-text": HTMLButtonElement;
-  "clipboard-get": HTMLButtonElement;
-  "clipboard-set": HTMLButtonElement;
-  "paste-local": HTMLButtonElement;
   "keyboard-capture": HTMLButtonElement;
-  "send-shortcut": HTMLButtonElement;
   audio: HTMLButtonElement;
   connection: HTMLButtonElement;
   "takeover-connection": HTMLButtonElement;

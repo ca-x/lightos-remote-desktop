@@ -25,6 +25,7 @@ pub(super) struct Gate {
     pub enabled: bool,
     pub refresh: bool,
     pub deadline: Option<Instant>,
+    pub next_picture: Option<Instant>,
     pub refine_at: Option<Instant>,
     pub epoch: u64,
 }
@@ -50,6 +51,8 @@ pub(super) struct Media<'a> {
     protected_desktop: bool,
     bounds: VideoBounds,
     strategy: SchedulingStrategy,
+    profile: Option<StreamProfile>,
+    next_picture: Option<Instant>,
     link_scale: policy::LinkScale,
     encode_load: load::EncodeLoad,
     detail: policy::Refinements,
@@ -94,6 +97,8 @@ impl<'a> Media<'a> {
             protected_desktop: false,
             bounds: VideoBounds::default(),
             strategy: SchedulingStrategy::Auto,
+            profile: None,
+            next_picture: None,
             link_scale: policy::LinkScale::default(),
             encode_load: Default::default(),
             detail: policy::Refinements::default(),
@@ -142,6 +147,7 @@ impl<'a> Media<'a> {
     }
 
     fn reset_delivery(&mut self) {
+        self.next_picture = None;
         self.hdr.take();
         #[cfg(windows)]
         self.resize.take();
@@ -213,9 +219,25 @@ impl<'a> Media<'a> {
         });
     }
 
+    fn nominal_fps(&self) -> u32 {
+        self.profile.map_or(self.state.config.fps, |p| p.fps)
+    }
+
     fn sync_strategy(&mut self) {
-        let requested = self.flow.borrow().strategy();
-        if requested != self.strategy {
+        let (requested, profile) = {
+            let flow = self.flow.borrow();
+            (flow.strategy(), flow.profile())
+        };
+        if requested != self.strategy || profile != self.profile {
+            if self.nominal_fps() != profile.map_or(self.state.config.fps, |p| p.fps) {
+                // Hardware timestamps, H.264 levels and GOPs may depend on
+                // the opening clock. Change it at a clean reference boundary.
+                self.pipeline.encoder.take();
+                self.pipeline.codec = None;
+                self.next_picture = None;
+            }
+            self.hdr.take();
+            self.profile = profile;
             self.strategy = requested;
             #[cfg(windows)]
             self.resize.take();
@@ -248,6 +270,7 @@ impl<'a> Media<'a> {
             backend: self.pipeline.selected,
             epoch,
             strategy: self.strategy,
+            profile: self.profile,
         };
         if self.metrics.enter(stream, &self.frames) {
             // A backend change (including an in-place fallback) invalidates
@@ -266,6 +289,21 @@ impl<'a> Media<'a> {
                 )
             }
         };
+        let refine_at = self.detail.deadline();
+        #[cfg(windows)]
+        let (refresh, refine_at) = if (refresh || refine_at.is_some())
+            && self
+                .frames
+                .borrow()
+                .as_ref()
+                .is_some_and(|frame| frame.surface_retired())
+        {
+            // Wait on the capture watch instead of retrying an abandoned
+            // keyed mutex on a still desktop.
+            (false, None)
+        } else {
+            (refresh, refine_at)
+        };
         Ok(Gate {
             enabled: ((!self.first_sent && !live) || self.state.codec_capabilities.initialized())
                 && (writable
@@ -275,7 +313,14 @@ impl<'a> Media<'a> {
                     || self.state.backend.lock_screen_epoch() != self.lock_screen_epoch),
             refresh: !self.capture_paused && refresh,
             deadline,
-            refine_at: self.detail.deadline(),
+            next_picture: self.next_picture.filter(|_| {
+                self.profile.is_some()
+                    && !self.capture_paused
+                    && !self.state.backend.paused()
+                    && !self.desktop_epoch_pending(epoch)
+                    && self.state.backend.lock_screen_epoch() == self.lock_screen_epoch
+            }),
+            refine_at,
             epoch,
         })
     }

@@ -4,7 +4,6 @@ import { ChevronRight, Download, Expand, FileUp, Keyboard, Monitor, Shrink, Slid
 import { UploadPicker } from "./UploadPicker";
 import { FileBrowser } from "./FileBrowser";
 import { DesktopDrawerHandle } from "./DesktopDrawerHandle";
-import { ModePicker } from "./ControlSettings";
 import { useTranslation } from "react-i18next";
 import { translateClient } from "./i18n";
 import { PerformanceMeter } from "./PerformanceMeter";
@@ -68,8 +67,9 @@ interface DesktopToolbarProps {
   setRemoteInput: (enabled: boolean) => void;
   mobileControls?: { showKeyboard: () => void; shortcuts: boolean; toggleShortcuts: () => void;
     shortcutEditor: ReactNode; editShortcuts: () => void;
-    changeLayout: (mobile: boolean) => void; homeHref: string; homeLabel: string; leaveForHome: MouseEventHandler<HTMLAnchorElement> };
+    homeHref: string; homeLabel: string; leaveForHome: MouseEventHandler<HTMLAnchorElement> };
   displaySettings: ReactNode;
+  pictureScale: ReactNode;
   fileSetup?: ReactNode;
   audioSetup?: {label: string; run: () => void};
   audioNotice?: string;
@@ -80,7 +80,7 @@ interface DesktopToolbarProps {
 }
 
 export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChange, controls, view, status, invoke, choose, setRemoteInput, mobileControls,
-    displaySettings, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, connectionToggle, about }: DesktopToolbarProps) {
+    displaySettings, pictureScale, fileSetup, audioSetup, audioNotice, clipboardSettings, appearanceSettings, connectionToggle, about }: DesktopToolbarProps) {
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const generalActive = open && tab === "general";
@@ -132,17 +132,14 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
           </nav>
           <TabPanels className="desktop-drawer-pages">
             <DrawerPage label={t("displayMenu")}>
-              {mobileControls && <section className="desktop-drawer-group desktop-drawer-mobile-controls" aria-label={t("controlLayout")}>
+              {mobileControls && <section className="desktop-drawer-group" aria-label={t("keyboardTab")}>
                 <div className="desktop-drawer-rows">
-                  <ModePicker mobile={false} change={mobileControls.changeLayout} />
                   <Action label={t("openSystemKeyboard")} trailing={<Keyboard size={16} aria-hidden="true" />}
                     onClick={mobileControls.showKeyboard} disabled={!controls.ready} />
                 </div>
               </section>}
               <DrawerGroup title={t("picture")}>
-                <Toggle label={t("adaptPicture")} checked={view.mode === "fit"} onClick={() => invoke("mode-fit")} />
-                <Action label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} onClick={() => invoke("fullscreen")}
-                  trailing={view.fullscreen ? <Shrink size={16} aria-hidden="true" /> : <Expand size={16} aria-hidden="true" />} />
+                {pictureScale}
                 {audioSetup
                   ? <Action label={t("remoteAudio")} trailing={audioSetup.label} onClick={audioSetup.run} opens />
                   : <Toggle label={t("remoteAudio")} checked={controls.audioEnabled} disabled={!controls.ready || !controls.audioAvailable} onClick={() => invoke("audio")} />}
@@ -161,6 +158,8 @@ export function DesktopToolbar({ enabled, open, onOpen, onClose, tab, onTabChang
                     {controls.outputs.map(output => <option key={output.name} value={output.name}>{output.name} · {output.width} × {output.height}</option>)}
                   </Select>
                 </Row>}
+                <Action label={t(view.fullscreen ? "exitFullscreen" : "fullscreen")} onClick={() => invoke("fullscreen")}
+                  trailing={view.fullscreen ? <Shrink size={16} aria-hidden="true" /> : <Expand size={16} aria-hidden="true" />} />
                 {sourceHint && <p className="desktop-drawer-note">{sourceHint}</p>}
               </DrawerGroup>
               {mobileControls && <DrawerGroup title={t("session")}>

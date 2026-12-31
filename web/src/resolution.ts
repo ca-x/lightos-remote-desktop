@@ -26,7 +26,7 @@ export function unscaledResolution(width: number, height: number, density: numbe
 
 // Match the viewer's aspect first. A small window should show a scaled
 // workspace, not make applications lay out for a phone-sized Mac/PC.
-export function sharedDesktopResolution(cssWidth: number, cssHeight: number, pixelRatio: number, macOS: boolean, outputScale = 1) {
+export function sharedDesktopResolution(cssWidth: number, cssHeight: number, pixelRatio: number, macOS: boolean, outputScale = 1, mobile = false) {
   const long = Math.max(cssWidth, cssHeight), short = Math.min(cssWidth, cssHeight);
   // A portrait phone with the trackpad open can be nearly square. Keep
   // at least a normal browser window's width, even in that layout.
@@ -36,6 +36,15 @@ export function sharedDesktopResolution(cssWidth: number, cssHeight: number, pix
   const density = Number.isFinite(pixelRatio) ? Math.max(1, pixelRatio) : 1;
   const dpi = !macOS && Number.isFinite(outputScale) ? Math.max(1, outputScale) : 1;
   const factor = Math.min(Math.max(density, workspace * dpi), 3840 / cssWidth, 2160 / cssHeight);
+  // A phone in portrait often has more than 2x density but fewer
+  // than 1920 physical pixels across. Give AppKit a real HiDPI desktop,
+  // with room for a usable window, without changing the viewport aspect.
+  if (mobile && macOS && density >= 1.5) {
+    const retina = Math.min(Math.max(density, workspace * 2), 3840 / cssWidth, 2160 / cssHeight);
+    const width = Math.round(cssWidth * retina / 4) * 4;
+    const height = Math.round(cssHeight * retina / 4) * 4;
+    if (width >= 1600 && height >= 1080) return {width, height, scale: 2};
+  }
   const width = Math.max(320, Math.round(cssWidth * factor / 2) * 2);
   const height = Math.max(200, Math.round(cssHeight * factor / 2) * 2);
   // Only request 2x macOS backing when there is room for a usable logical

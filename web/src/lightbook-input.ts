@@ -1,4 +1,4 @@
-import { createTouchPair, type TouchPairSample } from "./touch-pair";
+import { createTouchPair, picturePinch, type TouchPairSample } from "./touch-pair";
 import type { TouchPreferences } from "./preferences";
 import type { TouchFeedback } from "./platform";
 import { isMobilePlatform } from "./platform";
@@ -13,6 +13,7 @@ interface TrackpadOptions {
   active: () => boolean;
   ready: () => boolean;
   touchOnly?: boolean;
+  accepts?: (target: EventTarget | null) => boolean;
   needsHardwareFocus?: () => boolean;
   rotated?: () => boolean;
   buttonHeld?: () => boolean;
@@ -37,7 +38,14 @@ interface Options extends TrackpadOptions {
   release?: () => void;
 }
 const zoomStep = Math.log(1.12);
-const isModifier = (code: string) => /^(Control|Alt|Meta|Shift)(Left|Right)$/.test(code);
+const isModifier = (code: string) => code === "Fn" || /^(Control|Alt|Meta|Shift)(Left|Right)$/.test(code);
+
+// Fn is local to the compact keyboard. The host receives the resulting key.
+const fnKeys: Readonly<Record<string, string>> = {
+  ArrowLeft: "Home", ArrowRight: "End", ArrowUp: "PageUp", ArrowDown: "PageDown",
+  Backspace: "Delete", AltLeft: "AltRight",
+  F10: "AudioVolumeMute", F11: "AudioVolumeDown", F12: "AudioVolumeUp",
+};
 
 export function createLightBookInput(options: Options) {
   const keyboard = options.root.querySelector?.<HTMLElement>("#lightbook-keys");
@@ -47,7 +55,8 @@ export function createLightBookInput(options: Options) {
   // Keep the delegated listener stable while inactive keyboard rows are unmounted.
   const keyButtons = () => keyboard.querySelectorAll<HTMLButtonElement>("button");
   const keyTouches = new Map<number, { button: HTMLButtonElement; code: string; modifier: boolean; used: boolean; latched: boolean }>();
-  const down = new Set<string>(), latched = new Set<string>();
+  // Keep the actual key-down mapping when Fn is released before its partner.
+  const down = new Map<string, string>(), latched = new Set<string>();
   let caps = false;
   const live = () => options.active() && options.ready();
   const listen = (target: EventTarget, name: string, callback: (event: any) => void) => target.addEventListener(name, callback, {signal:lifecycle.signal,passive:false});
@@ -65,14 +74,19 @@ export function createLightBookInput(options: Options) {
       if (button.hasAttribute("aria-pressed")) button.setAttribute("aria-pressed",String(pressed));
     }
   }
-  function press(code:string) {
-    if (!down.has(code) && options.key(code,true)) {
-      down.add(code);
-      if (code === "CapsLock") caps=!caps;
+  function press(code: string) {
+    if (down.has(code)) return;
+    const output = down.has("Fn") ? fnKeys[code] ?? code : code;
+    if (output === "Fn" || [...down.values()].includes(output) || options.key(output, true)) {
+      down.set(code, output);
+      if (code === "CapsLock") caps = !caps;
     }
   }
-  function releaseKey(code:string) {
-    if (!held(code) && !latched.has(code) && down.delete(code)) options.key(code,false);
+  function releaseKey(code: string) {
+    const output = down.get(code);
+    if (!output || held(code) || latched.has(code)) return;
+    down.delete(code);
+    if (output !== "Fn" && ![...down.values()].includes(output)) options.key(output, false);
   }
   function usedModifiers() { for(const key of keyTouches.values()) if(key.modifier) key.used=true; }
   function consumeLatches() {
@@ -143,7 +157,13 @@ export function createLightBookInput(options: Options) {
     for(const[id,key]of oldKeys)if(key.button.hasPointerCapture?.(id))key.button.releasePointerCapture(id);
     visual();
   }
-  function cancel(){const codes=[...down],locked=caps;trackpad.cancel();reset();for(const code of codes)options.key(code,false);if(locked)options.release?.();}
+  function cancel() {
+    const codes = new Set(down.values()), locked = caps;
+    trackpad.cancel();
+    reset();
+    for (const code of codes) if (code !== "Fn") options.key(code, false);
+    if (locked) options.release?.();
+  }
   listen(window,"blur",cancel);
   listen(document,"visibilitychange",()=>{if(document.hidden)cancel();});
   return {reset,cancel,usedModifiers,consumeLatches,touching:trackpad.touching,dispose(){cancel();trackpad.dispose();lifecycle.abort();}};
@@ -299,7 +319,9 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
   let moved = false, dragging = false, began = 0, lastTap = -Infinity;
   let hold: ReturnType<typeof setTimeout> | null = null;
   const live = () => options.active() && options.ready();
-  const listen = (target: EventTarget, name: string, callback: (event: any) => void) => target.addEventListener(name, callback, {signal:lifecycle.signal,passive:false});
+  const listen = (target: EventTarget, name: string, callback: (event: any) => void) => target.addEventListener(name, event => {
+    if (!options.accepts || options.accepts(event.target)) callback(event);
+  }, { signal: lifecycle.signal, passive: false });
   // iOS can still show its native loupe on tap-and-hold despite user-select:none
   // and cancelled pointerdown. Claim the trackpad touch stream itself, without
   // suppressing the header buttons' clicks or the real text input's gestures.
@@ -388,14 +410,26 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
   }
   function applyPair(next: TouchPairSample) {
     if (!live() || gesture === "ignore" || !last || !origin) return;
-    const from = gesture === "pending" ? origin : last;
+    let from = gesture === "pending" ? origin : last;
     const separation = Math.abs(next.distance - origin.distance);
     // A tentative pinch should never turn into a secondary click on lift.
     if (separation > 5) moved = true;
-    const distanceChanged = separation > Math.max(8, origin.distance * .06);
-    if ((gesture === "pending" || gesture === "pan") && distanceChanged) gesture = "pinch";
-    if (gesture === "pending" && Math.hypot(next.x - origin.x, next.y - origin.y) > 4) {
-      gesture = options.picture?.active() ? "pan" : "scroll";
+    const distanceChanged = options.picture ? picturePinch(origin, next, gesture === "scroll")
+      : separation > Math.max(8, origin.distance * .06);
+    if (gesture !== "pinch" && distanceChanged && (gesture !== "scroll" || options.picture)) {
+      if (gesture === "scroll") options.actionEnded?.();
+      from = { ...from, distance: origin.distance };
+      gesture = "pinch";
+    }
+    if (gesture === "pending") {
+      const travel = Math.hypot(next.x - origin.x, next.y - origin.y);
+      // Ignore a little initial drift while the fingers start separating.
+      // It still disqualifies a two-finger tap, even if both lift immediately.
+      if (travel > 4) {
+        moved = true;
+        if (options.picture?.active()) gesture = "pan";
+        else if (!options.picture || travel > 8) gesture = "scroll";
+      }
     }
     if (gesture === "pinch" && from.distance > 0 && next.distance > 0) {
       moved = true;
@@ -458,7 +492,7 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
     gesture="single";last=origin=null;moved=false;
   }
   const nativePair=createTouchPair(pad,{
-    enabled:live,
+    enabled:live, accepts:options.accepts,
     start(sample,first){
       cancelHold();stopDrag();lastTap=-Infinity;
       if(pairFrame!==null)cancelAnimationFrame(pairFrame);pairFrame=null;
@@ -540,8 +574,11 @@ export function createTrackpadInput(pad: HTMLElement, options: TrackpadOptions, 
     if(pad.hasPointerCapture?.(event.pointerId))pad.releasePointerCapture(event.pointerId);
     if(!contacts.size){gesture="single";last=origin=null;moved=false;}
   });
-  listen(pad,"contextmenu",(event:Event)=>event.preventDefault());
-  listen(pad,"pointercancel",(event:PointerEvent)=>{if(nativePair.active())contacts.delete(event.pointerId);else cancel();});
+  listen(pad,"contextmenu",(event:Event)=>{if(options.active())event.preventDefault();});
+  listen(pad,"pointercancel",(event:PointerEvent)=>{
+    if (!contacts.has(event.pointerId)) return;
+    if(nativePair.active())contacts.delete(event.pointerId);else cancel();
+  });
   listen(pad,"lostpointercapture",(event:PointerEvent)=>{if(nativePair.active())contacts.delete(event.pointerId);else if(contacts.has(event.pointerId))cancel();});
   listen(pad,"wheel",(event:WheelEvent)=>{if(options.touchOnly||!live())return;event.preventDefault();momentum.stop();if(!event.ctrlKey&&!event.metaKey)options.scroll(event.deltaX,event.deltaY);});
   function reset(){

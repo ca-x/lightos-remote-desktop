@@ -62,8 +62,32 @@ impl SchedulingStrategy {
     }
 }
 
+/// Explicit viewer controls. Legacy peers keep the original adaptive policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamProfile {
+    pub fps: u32,
+    pub bitrate_bps: u32,
+}
+
+impl StreamProfile {
+    pub fn interval(self) -> Duration {
+        Duration::from_secs_f64(1.0 / f64::from(self.fps))
+    }
+
+    pub fn from_wire(fps: u64, mbps: u64) -> Option<Self> {
+        if !matches!(fps, 30 | 60 | 90 | 144) || !matches!(mbps, 8 | 14 | 30) {
+            return None;
+        }
+        Some(Self {
+            fps: fps as u32,
+            bitrate_bps: mbps as u32 * 1_000_000,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct FrameScheduler {
+    profile: Option<StreamProfile>,
     strategy: SchedulingStrategy,
     enabled: bool,
     sequenced: bool,
@@ -84,6 +108,7 @@ impl Default for FrameScheduler {
     fn default() -> Self {
         Self {
             strategy: SchedulingStrategy::Auto,
+            profile: None,
             enabled: false,
             sequenced: false,
             pending: VecDeque::new(),
@@ -111,10 +136,34 @@ impl FrameScheduler {
         })
     }
     pub fn configure(&mut self, enabled: bool, sequenced: bool, strategy: SchedulingStrategy) {
+        self.profile = None;
         self.enabled = enabled;
         self.sequenced = sequenced;
         self.strategy = strategy;
         self.reset();
+    }
+    pub fn configure_profile(
+        &mut self,
+        enabled: bool,
+        sequenced: bool,
+        strategy: SchedulingStrategy,
+        profile: Option<StreamProfile>,
+    ) {
+        // Keep outstanding ACKs and congestion feedback across bitrate changes.
+        if profile.is_none()
+            || self.enabled != enabled
+            || self.sequenced != sequenced
+            || self.strategy != strategy
+        {
+            self.configure(enabled, sequenced, strategy);
+        }
+        if self.profile != profile {
+            self.profile = profile;
+            self.refresh_requested = true;
+        }
+    }
+    pub fn profile(&self) -> Option<StreamProfile> {
+        self.profile
     }
     pub fn enabled(&self) -> bool {
         self.enabled
@@ -153,6 +202,12 @@ impl FrameScheduler {
         self.viewer_hz
     }
     pub fn target(&self) -> RateTarget {
+        if let Some(profile) = self.profile {
+            return RateTarget {
+                fps: profile.fps,
+                quality_percent: 100,
+            };
+        }
         if self.enabled && self.sequenced {
             self.qos.target()
         } else {
@@ -173,7 +228,10 @@ impl FrameScheduler {
     /// Only a skipped access unit needs a retry timer. Fresh captures do
     /// not wait on this timer or on the encoder's nominal frame rate.
     pub fn frame_skipped(&mut self) {
-        self.retry_at = self.last_started.map(|at| at + self.frame_interval);
+        let retry_interval = self
+            .profile
+            .map_or(self.frame_interval, StreamProfile::interval);
+        self.retry_at = self.last_started.map(|at| at + retry_interval);
         self.refresh_requested = true;
     }
     pub fn next_frame_at(&self) -> Option<Instant> {

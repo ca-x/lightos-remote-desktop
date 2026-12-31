@@ -589,6 +589,50 @@ fn display_geometry(monitor: &Monitor, name: String, description: String) -> Res
     })
 }
 
+impl WindowsPlatform {
+    fn check_access(key: &str, check_capture_support: bool) -> Result<NativeAccess> {
+        // One fresh WTS snapshot per check. Re-querying it independently for
+        // identity, lock state and permissions can mix different sessions and
+        // adds several round trips for every pointer event. Never cache it
+        // across checks. A desktop switch must still fence each injection.
+        let id = current_session_id()?;
+        let session = session_details(id)?;
+        ensure!(session.key(id)? == key, "interactive user session changed");
+        if session.locked_console(id) && lock_screen::authorized() {
+            return Ok(NativeAccess::Surface(NativeSurface::LockScreen));
+        }
+        if id == 0 || !session.active || !session.unlocked {
+            return Ok(NativeAccess::Unavailable);
+        }
+        process_dpi_ready()?;
+        // The opted-in SYSTEM host uses DXGI/GDI, not the user's WinRT
+        // capture API. Some Windows 10 builds fail even its support probe.
+        if consent_host_enabled() {
+            ensure!(
+                windows_service::consent_mode::current_console(),
+                "authorized Windows console ended"
+            );
+        } else if check_capture_support
+            && !GraphicsCaptureApi::is_cursor_settings_supported()
+                .context("query Windows desktop capture support")?
+        {
+            return Ok(NativeAccess::Unavailable);
+        }
+        match input_desktop_access()? {
+            InputDesktopAccess::Default => Ok(NativeAccess::Surface(NativeSurface::Desktop)),
+            InputDesktopAccess::Protected if windows_service::consent_mode::current_console() => {
+                Ok(
+                    consent_capture::observe().map_or(NativeAccess::AwaitingWindowsConsent, |id| {
+                        NativeAccess::Surface(NativeSurface::WindowsConsent(id))
+                    }),
+                )
+            }
+            InputDesktopAccess::Protected => Ok(NativeAccess::Protected),
+            InputDesktopAccess::Unavailable => Ok(NativeAccess::Unavailable),
+        }
+    }
+}
+
 impl NativePlatform for WindowsPlatform {
     fn supports_cursor(&self) -> bool {
         true
@@ -648,44 +692,11 @@ impl NativePlatform for WindowsPlatform {
     }
 
     fn capture_access(&self, key: &str) -> Result<NativeAccess> {
-        // One fresh WTS snapshot per check. Re-querying it independently for
-        // identity, lock state and permissions can mix different sessions and
-        // adds several round trips for every pointer event. Never cache it
-        // across checks. A desktop switch must still fence each injection.
-        let id = current_session_id()?;
-        let session = session_details(id)?;
-        ensure!(session.key(id)? == key, "interactive user session changed");
-        if session.locked_console(id) && lock_screen::authorized() {
-            return Ok(NativeAccess::Surface(NativeSurface::LockScreen));
-        }
-        if id == 0 || !session.active || !session.unlocked {
-            return Ok(NativeAccess::Unavailable);
-        }
-        process_dpi_ready()?;
-        // The opted-in SYSTEM host uses DXGI/GDI, not the user's WinRT
-        // capture API. Some Windows 10 builds fail even its support probe.
-        if consent_host_enabled() {
-            ensure!(
-                windows_service::consent_mode::current_console(),
-                "authorized Windows console ended"
-            );
-        } else if !GraphicsCaptureApi::is_cursor_settings_supported()
-            .context("query Windows desktop capture support")?
-        {
-            return Ok(NativeAccess::Unavailable);
-        }
-        match input_desktop_access()? {
-            InputDesktopAccess::Default => Ok(NativeAccess::Surface(NativeSurface::Desktop)),
-            InputDesktopAccess::Protected if windows_service::consent_mode::current_console() => {
-                Ok(
-                    consent_capture::observe().map_or(NativeAccess::AwaitingWindowsConsent, |id| {
-                        NativeAccess::Surface(NativeSurface::WindowsConsent(id))
-                    }),
-                )
-            }
-            InputDesktopAccess::Protected => Ok(NativeAccess::Protected),
-            InputDesktopAccess::Unavailable => Ok(NativeAccess::Unavailable),
-        }
+        Self::check_access(key, true)
+    }
+
+    fn stream_access(&self, key: &str) -> Result<NativeAccess> {
+        Self::check_access(key, false)
     }
 
     fn lock_screen_input(&self, command: &crate::backend::InputCommand) -> Option<Result<()>> {
@@ -1090,7 +1101,9 @@ impl GraphicsCaptureApiHandler for CaptureHandler {
         Ok(Self {
             frames: ctx.flags,
             damage: GraphicsCaptureApi::is_dirty_region_supported().unwrap_or(false),
-            texture_demand: Arc::new(AtomicBool::new(false)),
+            // Start on the GPU. The first consumer can request CPU frames
+            // for a software codec, and can read this first snapshot back.
+            texture_demand: Arc::new(AtomicBool::new(true)),
             textures: media_codec::texture::TexturePool::default(),
         })
     }
@@ -1199,10 +1212,8 @@ struct WindowsCapture {
 
 impl NativeCapture for WindowsCapture {
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>> {
-        if !session_active()? {
-            self.events.clear_frame();
-            return Ok(None);
-        }
+        // The callback checks the session before taking a snapshot. The
+        // capture loop checks access before waiting and again before publish.
         let frame = self.events.next(timeout.min(Duration::from_secs(2)))?;
         if self
             .control

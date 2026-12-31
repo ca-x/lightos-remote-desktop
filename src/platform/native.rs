@@ -1120,7 +1120,19 @@ fn run_capture(
     let mut last_frame = Instant::now();
     let mut waiting_for_first = true;
     while keep_running(shared, cancelled) {
-        let access = platform.capture_access(key)?;
+        // Recheck platform support on open and during regular display checks.
+        // A live stream still needs fresh desktop and session checks on both
+        // sides of the wait, but not another WinRT feature probe per frame.
+        let check_display =
+            last_check.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(500));
+        let access = if !check_display
+            && capture.is_some()
+            && capture_surface == Some(NativeSurface::Desktop)
+        {
+            platform.stream_access(key)?
+        } else {
+            platform.capture_access(key)?
+        };
         let current_surface = access.surface();
         if lease.standby && Instant::now() >= check_standby {
             ensure!(
@@ -1231,7 +1243,7 @@ fn run_capture(
         let may_retry = surface.sensitive()
             || pending.is_some()
             || surface_started.elapsed() < Duration::from_secs(4);
-        if last_check.is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(500)) {
+        if check_display || last_check.is_none() {
             // The macOS mirror source can stay online after its last
             // physical sink is detached. Reconnect through desktop selection.
             #[cfg(target_os = "macos")]
@@ -1314,7 +1326,11 @@ fn run_capture(
         if !keep_running(shared, cancelled) {
             break;
         }
-        let access = platform.capture_access(key)?;
+        let access = if surface == NativeSurface::Desktop {
+            platform.stream_access(key)?
+        } else {
+            platform.capture_access(key)?
+        };
         if access.surface() != Some(surface) {
             shared.pause_capture(access.is_protected());
             capture.take();
@@ -1352,6 +1368,20 @@ fn run_capture(
             }
             Err(error) => return Err(error),
         };
+        // A still desktop might never produce another damage event after
+        // an encoder exit. Reopen once to replace an abandoned final frame.
+        #[cfg(windows)]
+        if next.is_none()
+            && !waiting_for_first
+            && shared
+                .frames
+                .borrow()
+                .as_ref()
+                .is_some_and(|frame| frame.surface_retired())
+        {
+            capture.take();
+            continue;
+        }
         if let Some(mut frame) = next {
             validate_frame(&frame)?;
             if pending.is_some() {
@@ -1776,6 +1806,20 @@ fn run_input(
                             })
                     })
             };
+            #[cfg(target_os = "macos")]
+            if surface == Some(NativeSurface::Desktop)
+                && matches!(command, InputCommand::Move { .. })
+            {
+                // capture_access above checked this GUI session and both
+                // permissions in this iteration. poll_recv never waits: a
+                // wakeup restarts the loop with a fresh check. Keep the
+                // release, guard and epoch check directly at the HID post.
+                // The next iteration checks the surface again. Repeating
+                // those synchronous TCC queries on both sides of every
+                // move otherwise coalesces much of a touch sweep.
+                held.apply(platform, &mut enigo, &command, &output, authorized)?;
+                continue;
+            }
             let active = || {
                 authorized()
                     && platform

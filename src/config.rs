@@ -52,7 +52,7 @@ pub struct Config {
     pub width: u32,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_HEIGHT", default_value_t = 720)]
     pub height: u32,
-    /// Nominal codec and virtual display refresh. Live capture and delivery are uncapped.
+    /// Nominal codec and virtual display refresh. Viewers can select their delivery frame rate.
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_FPS", default_value_t = 120)]
     pub fps: u32,
     #[arg(long, env = "LIGHTOS_REMOTE_DESKTOP_QUALITY", default_value_t = 75)]

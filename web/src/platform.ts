@@ -22,10 +22,10 @@ export function isMobilePlatform() {
     || /\b(iPhone|iPod)\b/i.test(browserPlatform()) || /\b(iPhone|iPod)\b/i.test(navigator.userAgent);
 }
 
-// A virtual desktop has no physical screen to supply its dimensions.
-// Until the host identifies the desktop, keep PC connections non-invasive.
+// Mobile starts at the host's existing resolution, even on a virtual desktop.
+// On a PC the virtual display can follow the window from the first frame.
 export function defaultWindowMode(source?: "physical" | "virtual"): "fit" | "original" {
-  return source === "virtual" || isMobilePlatform() ? "fit" : "original";
+  return source === "virtual" && !isMobilePlatform() ? "fit" : "original";
 }
 
 export function isDesktopClient() {

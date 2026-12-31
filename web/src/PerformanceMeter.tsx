@@ -77,11 +77,8 @@ export function ConnectionOverlay() {
     };
   }, [container]);
 
-  // Only this display substitutes the screen cadence on a static picture.
-  // Raw counters, diagnostics and adaptive delivery retain their real values.
-  const fps = reading.fps || reading.hz;
-  return <div ref={container} className="connection-overlay" role="group" aria-label={t("connectionInfo")} aria-live="off">
-    <span>{t("pictureRate")}</span><b>{fps ?? "—"} <small>FPS</small></b>
+  return <div ref={container} className="connection-overlay" role="group" aria-label={t("connectionInfo")} aria-live="off" title={t("frameMeterHint")}>
+    <span>{t("pictureRate")}</span><b>{reading.idle ? t("pictureIdle") : <>{reading.fps ?? "—"} <small>FPS</small></>}</b>
     <span>{t("displayRate")}</span><b>{reading.hz ?? "—"} <small>Hz</small></b>
     <span>{t("networkDelay")}</span><b>{reading.rtt ?? "—"} <small>ms</small></b>
   </div>;

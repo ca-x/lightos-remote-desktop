@@ -64,12 +64,10 @@ class DesktopScaler {
 
 public:
   HRESULT scale(ID3D11Device *device, ID3D11DeviceContext *gpu,
-                ID3D11Texture2D *source, ID3D11Texture2D *target,
+                ID3D11ShaderResourceView *input, ID3D11Texture2D *target,
                 IDXGIKeyedMutex *mutex) {
     if (!output)
       DX(prepare(device, target));
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
-    DX(device->CreateShaderResourceView(source, nullptr, &input));
     D3D11_TEXTURE2D_DESC desc = {};
     target->GetDesc(&desc);
     D3D11_VIEWPORT view = {0, 0, static_cast<float>(desc.Width),
@@ -80,7 +78,7 @@ public:
     gpu->VSSetShader(vertex.Get(), nullptr, 0);
     gpu->PSSetShader(pixel.Get(), nullptr, 0);
     gpu->PSSetSamplers(0, 1, sampler.GetAddressOf());
-    gpu->PSSetShaderResources(0, 1, input.GetAddressOf());
+    gpu->PSSetShaderResources(0, 1, &input);
     gpu->RSSetViewports(1, &view);
     gpu->OMSetRenderTargets(1, output.GetAddressOf(), nullptr);
     gpu->Draw(3, 0);

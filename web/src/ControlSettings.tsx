@@ -1,10 +1,10 @@
+import { Select } from "./Select";
 import { PerformanceMeter } from "./PerformanceMeter";
 import { useCallback, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, Monitor, Smartphone } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { ControlState, SessionView } from "./types";
-import { isMobilePlatform } from "./platform";
 import { translateClient } from "./i18n";
 import type { TouchPreferences } from "./preferences";
 
@@ -20,6 +20,15 @@ export function useSettingsSection(docked: boolean) {
     dialog: <div ref={docked ? undefined : mount}/>,
     render: (children: ReactNode) => createPortal(children, host),
   };
+}
+
+export function SettingsGroup({ mobile, title, id, className = "", hidden, children }: {
+  mobile: boolean; title?: string; id?: string; className?: string; hidden?: boolean; children: ReactNode;
+}) {
+  return <section id={id} hidden={hidden} className={`${mobile ? "settings-section" : "desktop-drawer-group"} ${className}`} aria-label={title}>
+    {title && <h3>{title}</h3>}
+    <div className={mobile ? "mobile-settings-rows" : "desktop-drawer-rows"}>{children}</div>
+  </section>;
 }
 
 interface PickerProps {
@@ -39,23 +48,16 @@ export function Picker({label, options, first, allowReselect, change}: PickerPro
   </div>;
 }
 
-export function ModePicker({mobile, change}: {mobile: boolean; change: (mobile: boolean) => void}) {
-  const {t} = useTranslation();
-  return <Picker label={t("controlLayout")} first={mobile} change={change} options={[
-    <><Smartphone size={15}/>{t("mobileLayout")}</>, <><Monitor size={15}/>{t("pcLayout")}</>
-  ]}/>;
-}
-
 export function Switch({label, checked, disabled, onChange}: {label:string; checked:boolean; disabled?:boolean; onChange:()=>void}) {
   return <label className="touch-option"><span>{label}</span><input type="checkbox" role="switch"
     className="switch-track" checked={checked} disabled={disabled} onChange={onChange}/></label>;
 }
 
-export function TouchOptions({value, change, children}: {value:TouchPreferences; change:(value:TouchPreferences)=>void; children:ReactNode}) {
+export function TouchOptions({mobile, value, change, children}: {mobile:boolean; value:TouchPreferences; change:(value:TouchPreferences)=>void; children:ReactNode}) {
   const {t} = useTranslation();
   const labels = {pointer:t("pointerSpeed"), scroll:t("scrollSpeed"), natural:t("naturalScroll"),
     inertia:t("momentum"), tap:t("tapClick"), haptics:t("haptics")};
-  return <section className="settings-section touch-options"><h3>{t("trackpadSettings")}</h3>
+  return <SettingsGroup mobile={mobile} className="touch-options" title={t("trackpadSettings")}>
     {children}
     {(["pointer","scroll"] as const).map(key => <label key={key} className="touch-option">{labels[key]}
       <input type="range" min=".4" max="2" step=".1" value={value[key]}
@@ -63,39 +65,94 @@ export function TouchOptions({value, change, children}: {value:TouchPreferences;
     </label>)}
     {(["natural","inertia","tap","haptics"] as const).map(key =>
       <Switch key={key} label={labels[key]} checked={value[key]} onChange={()=>change({...value,[key]:!value[key]})}/>)}
-  </section>;
+  </SettingsGroup>;
 }
 
-export const sizes = ["1280×720", "1600×900", "1920×1080", "2560×1440"];
+const sizes = ["1280×720", "1600×900", "1920×1080", "2560×1440", "3840×2160", "1080×1920"];
+
+type PictureScaleProps = {
+  controls: ControlState;
+  view: SessionView;
+  mobile: boolean;
+  active: boolean;
+  invoke: (name: string) => void;
+  applyPreset: (size: string) => void;
+  selectCustom: () => void;
+};
+
+export function PictureScale({ controls, view, mobile, active, invoke, applyPreset, selectCustom }: PictureScaleProps) {
+  const { t } = useTranslation();
+  const activeScale = view.mode;
+  const currentSize = `${view.width}×${view.height}`;
+  const noResize = !controls.ready || controls.switchingDesktop || !controls.resizeAvailable;
+  const label = t("mobilePresets");
+  const value = sizes.includes(currentSize) ? currentSize : "";
+  const options = <>
+    <option value="" disabled hidden>{t("chooseResolution")}</option>
+    {sizes.map(size => <option key={size} value={size}>
+      {size.replace("×", " × ")}{size === "1080×1920" ? " · " + t("portrait") : ""}
+    </option>)}
+  </>;
+  return <>
+    <div className="choice-row picture-scale">
+      <span>{t("screenSize")}</span>
+      <div className="choice-control" role="group" aria-label={t("screenSize")} data-scale={activeScale}>
+        <button type="button" aria-pressed={activeScale === "fit"}
+          onClick={() => { if (activeScale !== "fit") invoke("mode-fit"); }}>{t("fit")}</button>
+        <button type="button" aria-pressed={activeScale === "original"}
+          onClick={() => invoke("mode-actual")}>{t("actual")}</button>
+        <button type="button" aria-pressed={activeScale === "manual"} aria-expanded={activeScale === "manual"}
+          aria-controls="custom-resolution" onClick={() => { if (activeScale !== "manual") selectCustom(); }}>{t("custom")}</button>
+      </div>
+    </div>
+    {activeScale === "manual" && <div id="custom-resolution">
+      {!controls.resizeAvailable ? <p>{t("physicalResize")}</p> : <>
+        {mobile ? <label className="touch-option">{label}
+          <select aria-label={label} disabled={noResize} value={value}
+            onChange={event => applyPreset(event.target.value)}>{options}</select>
+        </label> : <div className="preference-field">
+          <label htmlFor="drawer-resolution-trigger">{label}</label>
+          <Select id="drawer-resolution" active={active} aria-label={label} disabled={noResize} value={value}
+            onChange={event => applyPreset(event.target.value)}>{options}</Select>
+        </div>}
+        {view.presetFallback
+          ? <p role="status">{t("presetFallback",{size:view.presetFallback})}</p>
+          : controls.desktopMode === "physical" && <p>{t("resolutionHint")}</p>}
+      </>}
+    </div>}
+  </>;
+}
+
 type DockSettingsProps = {
   meterVisible: boolean;
   connectionToggle?: ReactNode;
   controls: ControlState;
   view: SessionView;
   status: Record<string,string>;
-  mode: ReactNode;
   editShortcuts:()=>void;
   syncFailed:boolean;
   inputPickers: ReactNode;
-  strategy: ReactNode;
+  streamOptions: ReactNode;
   display: ReactNode;
   preferences: ReactNode;
   about: ReactNode;
-  setRemoteInput?: (value:boolean)=>void;
-  utility: (type:"keyboard"|"clipboard")=>void;
+  pictureScale: ReactNode;
+  clipboard: ReactNode;
   choose: (name:string,value:string)=>void;
   invoke: (name:string)=>void;
 };
 
-export function DockSettings({meterVisible,connectionToggle,controls,view,status,mode,inputPickers,editShortcuts,syncFailed,strategy,display,preferences,about,utility,choose,invoke,setRemoteInput}:DockSettingsProps) {
+export function DockSettings({meterVisible,connectionToggle,controls,view,status,inputPickers,editShortcuts,syncFailed,streamOptions,display,preferences,about,clipboard,pictureScale,choose,invoke}:DockSettingsProps) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
   const unavailable = controls.choices.find(choice => choice.mode === "virtual" && !choice.available && !choice.setup);
   return <>
-    <section className="settings-section dock-choices">{strategy}{mode}{inputPickers}
+    <SettingsGroup mobile title={t("general")}>
+      {streamOptions}{inputPickers}
       <button className="dock-action" type="button" onClick={editShortcuts}>{t("shortcutToolbarSettings")}<ChevronRight size={16}/></button>
       {syncFailed && <p role="status">{t("syncRetry")}</p>}
-    </section>
-    <section className="settings-section"><h3>{t("deviceAndAudio")}</h3>
+    </SettingsGroup>
+    <SettingsGroup mobile title={t("deviceAndAudio")}>
       {!!controls.choices.length && <label className="touch-option">{t("source")}
         <select value={controls.desktopMode} disabled={controls.switchingDesktop} onChange={e=>choose("desktop-source",e.target.value)}>
           {controls.choices.map(c=><option key={c.mode} value={c.mode} disabled={!c.available && !c.setup}>{translateClient(c.label)}</option>)}
@@ -107,36 +164,32 @@ export function DockSettings({meterVisible,connectionToggle,controls,view,status
         </select></label>}
       <Switch label={t("sound")} disabled={!controls.ready || !controls.audioAvailable}
         checked={controls.audioEnabled} onChange={()=>invoke("audio")}/>
-      <Picker label={t("pictureSize")} allowReselect={!isMobilePlatform()}
-        first={view.mode==="fit" ? true : view.mode==="actual" ? false : null} options={[t("fit"),t("actual")]}
-        change={fit=>invoke(fit?"mode-fit":"mode-actual")}/>
-    </section>
+      {pictureScale}
+    </SettingsGroup>
     {display}
-    <section className="settings-section"><h3>{t("inputSettings")}</h3>
-      {setRemoteInput && <Switch label={t("remoteInput")} checked={!!view.remoteInput} disabled={!controls.ready}
-        onChange={()=>setRemoteInput(!view.remoteInput)}/>}
-      {controls.switchApp && <button type="button" className="dock-action" disabled={!controls.ready || controls.switchingDesktop}
-        onClick={() => controls.switchApp?.()}>{t("switchApp")}{controls.switchAppShortcut && <span>{controls.switchAppShortcut}</span>}</button>}
-      <button type="button" className="dock-action" disabled={!controls.ready} onClick={()=>utility("keyboard")}>{t("sendChord")}<ChevronRight size={16}/></button>
-      <button type="button" className="dock-action" onClick={()=>utility("clipboard")}>{t("clipboard")}<ChevronRight size={16}/></button>
-    </section>
     {preferences}
-    <section className="settings-section">{connectionToggle}<h3>{t("connectionInfo")}</h3>
-      <p>{status.state}</p>
-      {controls.ready && <>
-        {meterVisible && <PerformanceMeter />}
-        <p>{status.performance}</p>
-        <p style={{whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{status["video-details"]}</p>
-      </>}
-      {controls.wanted && (status["desktop-status"] || status.message) && <details>
-        <summary>{t("sessionDetails")}</summary>
-        <p>{status["desktop-status"]}</p>
-        {status.message !== status["desktop-status"] && <p>{status.message}</p>}
-      </details>}
-    </section>
+    <SettingsGroup mobile title={t("session")} className="dock-connection">
+      {clipboard}
+      {connectionToggle}
+      <details onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary>{t("connectionInfo")}<ChevronRight size={16} aria-hidden="true" /></summary>
+        {expanded && meterVisible && <div className="dock-connection-info">
+          <p>{status.state}</p>
+          {controls.ready && <>
+            <PerformanceMeter />
+            <p>{status.performance}</p>
+            <p>{status["video-details"]}</p>
+          </>}
+          {controls.wanted && <>
+            {status["desktop-status"] && <p>{status["desktop-status"]}</p>}
+            {status.message && status.message !== status["desktop-status"] && <p>{status.message}</p>}
+          </>}
+        </div>}
+      </details>
+    </SettingsGroup>
     {about}
-    {controls.wanted && <section className="settings-section session-action">
+    {controls.wanted && <SettingsGroup mobile className="session-action">
       <button type="button" className="dock-action" onClick={()=>invoke("connection")}>{t("disconnectSession")}</button>
-    </section>}
+    </SettingsGroup>}
   </>;
 }

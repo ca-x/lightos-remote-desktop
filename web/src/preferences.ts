@@ -23,7 +23,6 @@ export function readMobilePCRemoteInput() {
 export function saveMobilePCRemoteInput(enabled: boolean) {
   useLocalPreferences(mobilePCRemoteInputKey, enabled ? "on" : "off");
 }
-export type LanguagePreference = "system" | "zh" | "en";
 
 export function readPreference<Value extends string>(key: string, choices: readonly Value[], fallback: Value): Value {
   try {
@@ -33,8 +32,7 @@ export function readPreference<Value extends string>(key: string, choices: reado
 }
 
 
-export function resolveLanguage(preference: LanguagePreference, languages: readonly string[]): "zh" | "en" {
-  if (preference !== "system") return preference;
+export function resolveLanguage(languages: readonly string[]): "zh" | "en" {
   for (const language of languages) {
     if (/^zh(?:-|$)/i.test(language)) return "zh";
     if (/^en(?:-|$)/i.test(language)) return "en";
@@ -42,53 +40,30 @@ export function resolveLanguage(preference: LanguagePreference, languages: reado
   return "en";
 }
 
-export const languageKey = "lightos-desktop-language";
-export const languages = ["system", "zh", "en"] as const;
-
-const videoTransportKey = "lightos-desktop-video-transport";
-export const videoTransports = ["auto", "webrtc", "websocket"] as const;
-export type VideoTransport = typeof videoTransports[number];
-
-export function videoTransport(value: unknown): VideoTransport {
-  return videoTransports.find(option => option === value) ?? "auto";
-}
-
-export function readVideoTransport(): VideoTransport {
-  try { return videoTransport(localStorage.getItem(videoTransportKey)); }
-  catch { return "auto"; }
-}
-
-export function saveVideoTransport(choice: VideoTransport) {
-  useLocalPreferences(videoTransportKey, choice);
-}
-
 export const videoCodecKey = "lightos-desktop-video-codec";
-export const streamStrategyKey = "lightos-desktop-stream-strategy";
 export const videoCodecs = ["auto", "h265", "h264", "jpeg"] as const;
-export const streamStrategies = ["auto", "quality_first", "refresh_first", "data_saver"] as const;
-export type StreamStrategy = typeof streamStrategies[number];
+export const videoQualityKey = "lightos-desktop-video-quality";
+export const videoQualities = ["auto", "8", "14", "30"] as const;
+export type VideoQuality = typeof videoQualities[number];
+export const frameRateKey = "lightos-desktop-frame-rate";
+export const frameRates = ["30", "60", "90", "144"] as const;
+export type FrameRate = typeof frameRates[number];
 
-export function streamStrategy(value: unknown): StreamStrategy {
-  if (value === "smooth") return "refresh_first";
-  return streamStrategies.includes(value as StreamStrategy) ? value as StreamStrategy : "auto";
-}
-
-// A phone on cellular and a desktop on LAN can use the same account. Keep
-// this choice local, including while a slow gateway preference load completes.
-let localStrategy: StreamStrategy | undefined;
-export function saveStreamStrategy(value: StreamStrategy) {
-  localStrategy = value;
-  useLocalPreferences(streamStrategyKey, value);
-}
-
-export function readStreamStrategy(): StreamStrategy {
-  if (localStrategy !== undefined) return localStrategy;
+// The viewing device owns both choices. A gateway account may have several
+// displays and links with different capabilities.
+export function readStreamOptions() {
   try {
-    const stored = localStorage.getItem(streamStrategyKey);
-    const choice = streamStrategy(stored);
-    if (stored != null && stored !== choice) saveStreamStrategy(choice);
-    return choice;
-  } catch { return "auto"; }
+    const quality = localStorage.getItem(videoQualityKey);
+    const fps = localStorage.getItem(frameRateKey);
+    return {
+      quality: videoQualities.find(v => v === quality) ?? "auto",
+      fps: frameRates.find(v => v === fps) ?? "60",
+    };
+  } catch { return {quality: "auto", fps: "60"} as const; }
+}
+export function saveStreamOptions(quality: VideoQuality, fps: FrameRate) {
+  useLocalPreferences(videoQualityKey, quality);
+  useLocalPreferences(frameRateKey, fps);
 }
 
 export const encoderBackendKey = "lightos-desktop-encoder-backend";
@@ -152,15 +127,7 @@ function accept(values: Record<string,unknown> | null, notify: boolean) {
   if (!values) return;
   for (const [name, value] of Object.entries(values)) {
     const key = prefix + name;
-    if (key === streamStrategyKey) {
-      // Import a legacy account choice once on devices without a local value.
-      if (localStrategy !== undefined) continue;
-      try { if (localStorage.getItem(key) != null) continue; } catch { continue; }
-      const choice = streamStrategy(value);
-      saveStreamStrategy(choice);
-      if (notify) window.dispatchEvent(new StorageEvent("storage", {key, newValue:choice}));
-      continue;
-    }
+    if (name === "stream-strategy" || key === videoQualityKey || key === frameRateKey) continue;
     const next = typeof value === "string" ? value : JSON.stringify(value);
     if (pending.has(key) || current.get(key) === next) continue;
     current.set(key,next);
@@ -189,11 +156,9 @@ export function desktopPreferences() {
   } as const;
 }
 
-export function openingDesktopURL(source?: string, standby = false, transport = readVideoTransport()) {
+export function openingDesktopURL(source?: string, standby = false) {
   const url = new URL("./ws", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  // Apply this to the speculative opening socket as well as every reconnect.
-  if (transport !== "auto") url.searchParams.set("video_transport", transport);
   if (standby) {
     url.searchParams.set("desktop", "virtual");
     url.searchParams.set("standby", "true");

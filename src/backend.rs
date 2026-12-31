@@ -373,6 +373,13 @@ pub struct Frame {
 }
 
 impl Frame {
+    #[cfg(windows)]
+    pub(crate) fn surface_retired(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(|surface| surface.is_retired())
+    }
+
     pub(crate) fn mark_published(&mut self, previous: Option<&Frame>) {
         self.capture_sequence =
             previous.map_or(1, |frame| frame.capture_sequence.saturating_add(1));

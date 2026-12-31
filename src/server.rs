@@ -5,7 +5,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use stream_scheduler::{FrameScheduler, LatencySamples, RateTarget, SchedulingStrategy};
+use stream_scheduler::{
+    FrameScheduler, LatencySamples, RateTarget, SchedulingStrategy, StreamProfile,
+};
 
 use axum::{
     Extension, Router,

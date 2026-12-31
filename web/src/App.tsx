@@ -1,9 +1,9 @@
 import { DesktopToolbar, Toggle, type DesktopToolTab } from "./DesktopToolbar";
 import { useDesktopSetup } from "./DesktopSetup";
 import { flushSync } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler } from "react";
 import { Dialog, DialogBackdrop, DialogDescription, DialogPanel, DialogTitle } from "@headlessui/react";
-import { Shrink, Smartphone, X } from "lucide-react";
+import { Shrink, Smartphone } from "lucide-react";
 import logo from "./assets/logo.webp?inline";
 import { useTranslation } from "react-i18next";
 import { MeterContext, ConnectionOverlay } from "./PerformanceMeter";
@@ -13,19 +13,19 @@ import "../../manager/web/connection.css";
 import { animateConnection } from "../../manager/web/connecting.js";
 import { readShortcuts, ShortcutSettings } from "./ShortcutSettings";
 import { ControlDock, initialPanel, type Panel } from "./ControlDock";
-import { DockSettings, ModePicker, Picker, Switch, TouchOptions, sizes, useSettingsSection } from "./ControlSettings";
+import { DockSettings, Picker, SettingsGroup, Switch, TouchOptions, PictureScale, useSettingsSection } from "./ControlSettings";
 import { defaultWindowMode, isMobilePlatform } from "./platform";
 import { useAutoRefresh } from "./use-auto-refresh";
 import { Select } from "./Select";
-import { Scrollbars, ScrollTextarea } from "./ScrollArea";
+import { Scrollbars } from "./ScrollArea";
 import type { ClipboardState } from "./clipboard-relay";
 import type { ClientOptions, ControlState, MeterListeners, SessionView } from "./types";
 import i18n, { translateClient } from "./i18n";
-import { videoTransports, streamStrategies, type StreamStrategy, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, lightBookKey, lightBookModes, trackpadTypeKey, trackpadTypes, languageKey, languages, readPreference, resolveLanguage, savePreference, screenControlKey, screenControlModes, type LanguagePreference, type ScreenControlMode } from "./preferences";
+import { videoQualities, frameRates, type VideoQuality, watchControlPreferences, shortcutKey, shortcutBarKey, readTouchPreferences, touchKey, trackpadTypeKey, trackpadTypes, readPreference, resolveLanguage, savePreference, screenControlKey, screenControlModes, type ScreenControlMode } from "./preferences";
 
-const strategyLabels = {
-  auto: "automatic", quality_first: "qualityFirst", refresh_first: "refreshFirst", data_saver: "dataSaver",
-} as const satisfies Record<StreamStrategy, string>;
+const qualityLabels = {
+  auto: "automatic", "8": "hd", "14": "ultraHd", "30": "originalQuality",
+} as const satisfies Record<VideoQuality, string>;
 
 const initialControls: ControlState = {
   ready: false, wanted: true, audioAvailable: false, audioEnabled: false,
@@ -33,7 +33,7 @@ const initialControls: ControlState = {
   refreshingDesktops: false, choices: [], outputs: [],
 };
 
-const initialView: SessionView = { mode: defaultWindowMode(), fullscreen: false, strategy: "auto", transport: "auto", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
+const initialView: SessionView = { mode: defaultWindowMode(), fullscreen: false, quality: "auto", fps: "60", width: 1280, height: 720, keyboardCaptured: false, version: "", output: "" };
 
 function ReconnectPanel({ deadline, home, leave, retry }: { deadline:number; home:string; leave:MouseEventHandler<HTMLAnchorElement>; retry:()=>void }) {
   const { t } = useTranslation();
@@ -56,16 +56,6 @@ function ReconnectPanel({ deadline, home, leave, retry }: { deadline:number; hom
 }
 
 type AppProps = Pick<ClientOptions, "opening">;
-
-function SettingsGroup({ mobile, title, id, className = "", hidden, children }: {
-  mobile: boolean; title?: string; id?: string; className?: string; hidden?: boolean; children: ReactNode;
-}) {
-  // Switching the control layout must not replace any client-bound controls.
-  return <section id={id} hidden={hidden} className={`${mobile ? "settings-section" : "desktop-drawer-group"} ${className}`} aria-label={title}>
-    {title && <h3>{title}</h3>}
-    <div className={mobile ? "mobile-settings-rows" : "desktop-drawer-rows"}>{children}</div>
-  </section>;
-}
 
 function ClipboardNotice({controls, state}: {controls: ControlState; state: ClipboardState}) {
   const {t} = useTranslation();
@@ -93,7 +83,6 @@ function ClipboardNotice({controls, state}: {controls: ControlState; state: Clip
 
 function Workspace({opening}: AppProps) {
   const viewport = useRef<HTMLElement>(null);
-  const utilityScroll = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [meters] = useState<MeterListeners>(() => ({ overlay: new Set(), details: new Set() }));
   const [showOverlay, setShowOverlay] = useState(readConnectionOverlay);
@@ -102,7 +91,6 @@ function Workspace({opening}: AppProps) {
     setShowOverlay(!showOverlay);
   }
   const [desktopTab, setDesktopTab] = useState<DesktopToolTab>("display");
-  const [utility, setUtility] = useState<"clipboard" | "keyboard" | null>(null);
   const [view, setView] = useState(initialView);
   const [status, setStatus] = useState<Record<string, string>>({});
   const close = (focusable?: HTMLElement) => { setOpen(false); setEditingShortcuts(false); focusable?.focus({ preventScroll: true }); };
@@ -111,22 +99,18 @@ function Workspace({opening}: AppProps) {
   const [clipboardState, setClipboardState] = useState<ClipboardState>({enabled:false, available:false});
   const clipboardLocked = !controls.ready || controls.clipboardLocked;
   const syncDisabled = clipboardLocked || !clipboardState.available;
-  const pasteUnavailable = clipboardState.access === "clipboardInsecure" || clipboardState.access === "clipboardUnavailable";
   const toggleClipboard = () => lifecycle.current?.setClipboardSync(!clipboardState.enabled);
   const [leaving, setLeaving] = useState(false);
   const [showProtectedNotice, setShowProtectedNotice] = useState(false);
   const [ownership, setOwnership] = useState<"busy" | "replaced" | "unavailable" | null>(null);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
-  const [language, setLanguage] = useState<LanguagePreference>(() => readPreference(languageKey, languages, "system"));
   const mobile = isMobilePlatform();
   const [landscape, setLandscape] = useState(false);
   const showDeck = mobile && !landscape;
   const drawerMode = !showDeck;
   const [landscapeShortcuts, setLandscapeShortcuts] = useState(false);
   const [panel, setPanel] = useState<Panel>(initialPanel);
-  const lastPanel = useRef<Panel>(panel);
   const [touch, setTouch] = useState(readTouchPreferences);
-  const defaultKeyboard = "off";
   const [shortcuts,setShortcuts] = useState(readShortcuts);
   const [keys,setKeys] = useState(()=>readPreference(shortcutBarKey,["tabs","keys"] as const,"tabs")==="keys");
   const [editingShortcuts,setEditingShortcuts] = useState(false);
@@ -178,16 +162,13 @@ function Workspace({opening}: AppProps) {
       setShortcuts(items);
       savePreference(shortcutKey,JSON.stringify(items));
     }}/>;
-  const [lightBookPreference, setLightBookPreference] = useState(() => readPreference(lightBookKey, lightBookModes, defaultKeyboard));
   const [trackpadType, setTrackpadType] = useState(() => readPreference(trackpadTypeKey, trackpadTypes, "mac"));
   const [screenControl, setScreenControl] = useState(() => readPreference(screenControlKey, screenControlModes, "trackpad"));
-  const systemKeyboard = mobile && lightBookPreference === "off";
   const inputState = useRef({ showDeck, screenControl, touch, trackpadType });
   const dismissMobilePanel = useRef<() => boolean>(() => false);
   dismissMobilePanel.current = () => {
     if (editingShortcuts) setEditingShortcuts(false);
-    else if (utility) setUtility(null);
-    else if (showDeck && panel === "settings") selectPanel("trackpad");
+    else if (showDeck && panel !== "closed") selectPanel("closed");
     else return false;
     return true;
   };
@@ -196,10 +177,8 @@ function Workspace({opening}: AppProps) {
   const appearanceVisible = drawerMode ? open && desktopTab === "general" : settingsVisible;
   // These controls keep their DOM identity when the mobile dock moves them or
   // when PC tabs are selected. The session client binds to those same nodes.
-  const keyboardFields = useSettingsSection(false);
-  const clipboardFields = useSettingsSection(!drawerMode);
   const displayFields = useSettingsSection(showDeck);
-  const strategyField = useSettingsSection(showDeck);
+  const streamFields = useSettingsSection(showDeck);
   const preferences = useSettingsSection(showDeck);
   const about = useSettingsSection(showDeck);
   const lifecycle = useRef<ReturnType<typeof createClient> | null>(null);
@@ -227,7 +206,6 @@ function Workspace({opening}: AppProps) {
           setLandscape(active);
           setLandscapeShortcuts(false);
           setOpen(false);
-          setUtility(null);
           setEditingShortcuts(false);
         },
         onControls: setControls,
@@ -236,7 +214,7 @@ function Workspace({opening}: AppProps) {
         onOwnership(state) {
           setOwnership(state);
           setTakeoverOpen(state === "busy");
-          if (state === "busy") { setOpen(false); setUtility(null); }
+          if (state === "busy") { setOpen(false); }
         },
         onSessionView: setView,
         onStatus: (id, text) => setStatus(current => current[id] === text ? current : { ...current, [id]: text }),
@@ -268,11 +246,10 @@ function Workspace({opening}: AppProps) {
   }, [showDeck, screenControl, touch, trackpadType, panel]);
   useLayoutEffect(() => {
     lifecycle.current?.layoutMobile();
-  }, [landscape, showDeck, landscapeShortcuts, systemKeyboard, shortcuts]);
+  }, [landscape, showDeck, landscapeShortcuts, panel, keys, shortcuts]);
 
   useEffect(() => {
     if (!showDeck || panel !== "keyboard" || !controls.ready) return;
-    if (!systemKeyboard) { lifecycle.current?.showSystemKeyboard(false); return; }
     const resume = () => {
       if (!document.hidden && document.activeElement?.id !== "mobile-input") lifecycle.current?.showSystemKeyboard();
     };
@@ -286,11 +263,11 @@ function Workspace({opening}: AppProps) {
       document.removeEventListener("visibilitychange", resume);
       document.removeEventListener("fullscreenchange", resume);
     };
-  }, [showDeck, panel, systemKeyboard, controls.ready]);
+  }, [showDeck, panel, controls.ready]);
 
   useEffect(() => {
     const apply = () => {
-      void i18n.changeLanguage(resolveLanguage(language, navigator.languages ?? [navigator.language]));
+      void i18n.changeLanguage(resolveLanguage(navigator.languages ?? [navigator.language]));
       document.documentElement.lang = i18n.language === "zh" ? "zh-CN" : "en";
       const desktopName = document.querySelector<HTMLMetaElement>('meta[name="lightos-desktop-name"]')?.content.trim();
       document.title = desktopName || `LightOS · ${i18n.t("title")}`;
@@ -299,18 +276,16 @@ function Workspace({opening}: AppProps) {
     apply();
     window.addEventListener("languagechange", apply);
     return () => window.removeEventListener("languagechange", apply);
-  }, [language]);
+  }, []);
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
       if (event.key === connectionOverlayKey || event.key === null) setShowOverlay(readConnectionOverlay());
-      if (event.key === languageKey || event.key === null) setLanguage(readPreference(languageKey, languages, "system"));
       if (event.key === shortcutKey || event.key === null) setShortcuts(readShortcuts());
       if (event.key === shortcutBarKey || event.key === null) setKeys(readPreference(shortcutBarKey,["tabs","keys"] as const,"tabs")==="keys");
       if (event.key === screenControlKey || event.key === null) setScreenControl(readPreference(screenControlKey, screenControlModes, "trackpad"));
       if (event.key === touchKey || event.key === null) setTouch(readTouchPreferences());
       if (event.key === trackpadTypeKey || event.key === null) setTrackpadType(readPreference(trackpadTypeKey, trackpadTypes, "mac"));
-      if (event.key === lightBookKey || event.key === null) setLightBookPreference(readPreference(lightBookKey, lightBookModes, defaultKeyboard));
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -322,31 +297,10 @@ function Workspace({opening}: AppProps) {
       setEditingShortcuts(false);
       lifecycle.current?.switchLightBookPanel();
     }
-    if (next === "keyboard" && systemKeyboard) lifecycle.current?.showSystemKeyboard();
+    if (next === "keyboard") lifecycle.current?.showSystemKeyboard();
     if (next === "settings") void lifecycle.current?.refreshDesktops();
-    else lastPanel.current = next;
     setPanel(next);
   };
-  const changeMode = (docked: boolean) => {
-    setOpen(false); setDesktopTab("display"); setUtility(null);
-    setEditingShortcuts(false);
-    setPanel(lastPanel.current);
-    const incoming = docked ? document.getElementById("mobile-shortcuts") : null;
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (incoming?.animate && !reduced) {
-      incoming.getAnimations().forEach(animation => animation.cancel());
-      incoming.animate([{ opacity: 0, translate: "0 12px" }, { opacity: 1, translate: "0 0" }],
-        { duration: 260, easing: "cubic-bezier(.22,1,.36,1)" });
-    }
-    if (mobile && docked !== showDeck) lifecycle.current?.toggleLandscape();
-  };
-  const modePicker = <ModePicker mobile={showDeck} change={changeMode}/>;
-  const keyboardPicker = <Picker label={t("keyboardType")} options={[t("systemKeys"),t("lightbookKeyboard")]}
-    first={systemKeyboard} change={system => {
-      const next = system ? "off" : "on";
-      savePreference(lightBookKey,next);
-      setLightBookPreference(next);
-    }}/>;
   const trackpadPicker = <Picker label={t("trackpadType")} options={["Mac","Win"]}
     first={trackpadType === "mac"} change={mac => {
       const next = mac ? "mac" : "win";
@@ -360,7 +314,6 @@ function Workspace({opening}: AppProps) {
     node.value = value;
     node.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const noResize = !controls.ready || !controls.resizeAvailable;
   const sharedPrimary = controls.choices.find(choice => choice.mode === "virtual" && choice.shared_session);
   const canReturn = !ownership && controls.desktopMode === "virtual"
     && controls.choices.some(choice => choice.mode === "physical" && choice.available);
@@ -388,46 +341,21 @@ function Workspace({opening}: AppProps) {
     (document.getElementById("height") as HTMLInputElement).value = height;
     invoke("apply-size");
   };
-  const standbySettings = controls.toggleStandby && <SettingsGroup mobile={showDeck} title={drawerMode ? t("device") : undefined}>
+  const standbySettings = controls.toggleStandby && <SettingsGroup mobile={showDeck} title={t("device")}>
     <Switch label={t("displayStandby")} checked={!!controls.standby}
       disabled={!controls.ready || controls.switchingDesktop || (!controls.standby && !canUseVirtual && controls.desktopMode !== "virtual")}
       onChange={controls.toggleStandby}/>
   </SettingsGroup>;
-  const resolutionSettings = <SettingsGroup key="resolution" mobile={!drawerMode} id="settings-section" title={t(drawerMode ? "screenSize" : "resolution")}
-    className={drawerMode ? "desktop-drawer-resolution" : undefined} hidden={drawerMode && view.mode === "fit"}>
-    {!drawerMode && controls.desktopMode === "physical" && controls.resizeAvailable && <p>{t("fitHint")}</p>}
-    {drawerMode && <div className="preference-field">
-      <label htmlFor="drawer-resolution-trigger">{t("displayPresets")}</label>
-      <Select id="drawer-resolution" active={displayVisible && view.mode !== "fit"} value={`${view.width}×${view.height}`} disabled={noResize} aria-label={t("displayPresets")}
-        onChange={event => applyPreset(event.target.value)}>
-        {[...new Set([...sizes, `${view.width}×${view.height}`])].map(size => <option key={size} value={size}>{size.replace("×", " × ")}</option>)}
-      </Select>
-    </div>}
-    {!drawerMode && !controls.resizeAvailable && <p>{t("physicalResize")}</p>}
-    {!drawerMode && showDeck && !noResize && <label className="touch-option">{t("displayPresets")}
-      <select value="" onChange={e => applyPreset(e.target.value)}>
-        <option value="" disabled>{view.width} × {view.height}</option>
-        {sizes.map(size => <option key={size}>{size}</option>)}
-      </select>
-    </label>}
-    <form hidden={(showDeck || drawerMode) && !controls.resizeAvailable} id="resize" className="resolution-grid" aria-label={t("resolution")}>
-      <div><label htmlFor="width">{t("width")}</label><input id="width" type="number" min="320" max="3840" step="1" defaultValue="1280" required disabled={noResize} /></div>
-      <div><label htmlFor="height">{t("height")}</label><input id="height" type="number" min="200" max="2160" step="1" defaultValue="720" required disabled={noResize} /></div>
-      <button id="apply-size" type="submit" disabled={noResize}>{t("resize")}</button>
-    </form>
-    <div className={drawerMode ? "desktop-drawer-footer-action" : undefined} hidden={controls.desktopMode !== "physical" || !controls.resizeAvailable}>
-      <button id="restore-display" type="button" disabled={noResize}>{t("restoreDisplay")}</button>
-    </div>
-    {drawerMode && !controls.resizeAvailable && <p className="desktop-drawer-note">{t("physicalResize")}</p>}
-  </SettingsGroup>;
+  const pictureScale = <PictureScale controls={controls} view={view} mobile={showDeck} active={displayVisible}
+    invoke={invoke} applyPreset={applyPreset} selectCustom={() => lifecycle.current?.selectCustomResolution()}/>;
   const streamingSettings = <SettingsGroup key="streaming" mobile={!drawerMode} id="stream-section" title={t("streamSettings")}>
-    {drawerMode && strategyField.dialog}
+    {drawerMode && streamFields.dialog}
     <div className="preference-field"><label htmlFor="video-codec-trigger">{t("videoCodec")}</label>
       <Select active={displayVisible} id="video-codec" aria-label={t("videoCodec")} defaultValue="auto">
-        <option value="auto">{view.transport === "websocket" ? t("automatic") : t("autoCodec")}</option>
-        <option value="h265" disabled={view.transport === "websocket"}>H.265</option>
+        <option value="auto">{t("autoCodec")}</option>
+        <option value="h265">H.265</option>
         <option value="h264">H.264</option>
-        <option value="jpeg" disabled={view.transport === "webrtc"}>JPEG</option>
+        <option value="jpeg">JPEG</option>
       </Select>
     </div>
     <div className="preference-field"><label htmlFor="encoder-backend-trigger">{t("encoderBackend")}</label><Select active={displayVisible} id="encoder-backend" aria-label={t("encoderBackend")} defaultValue="auto"><option value="auto">{t("automatic")}</option><option value="vaapi">VA-API</option><option value="nvenc">NVENC</option><option value="qsv">Intel QSV</option><option value="amf">AMF</option><option value="videotoolbox">VideoToolbox</option></Select></div>
@@ -474,7 +402,6 @@ function Workspace({opening}: AppProps) {
       <div className="desktop-recovery-actions">
         {ownership && ownership !== "unavailable" && <button type="button" className="recovery-primary" onClick={() => setTakeoverOpen(true)}>{t("takeoverDesktop")}</button>}
         {(!ownership || ownership === "unavailable") && <button type="button" className={canUseVirtual ? undefined : "recovery-primary"} onClick={() => managedDesktop ? location.reload() : invoke("connection")}>{t("reconnectDesktop")}</button>}
-        {!ownership && view.transport !== "auto" && <button type="button" onClick={() => { choose("video-transport","auto"); invoke("connection"); }}>{t("useAutoTransport")}</button>}
         {!ownership && controls.standby && controls.toggleStandby && controls.choices.some(choice => choice.available)
           ? <button type="button" disabled={controls.switchingDesktop} onClick={controls.toggleStandby}>{t("retryWithoutStandby")}</button>
           : canReturn && <button type="button" disabled={controls.switchingDesktop} onClick={() => choose("desktop-source", "physical")}>{t("usePhysicalDesktop")}</button>}
@@ -493,21 +420,29 @@ function Workspace({opening}: AppProps) {
     <button id="mobile-fullscreen-exit" className="mobile-fullscreen-exit" type="button" hidden aria-label={t("exitFullscreen")} title={t("exitFullscreen")}><Shrink size={22} aria-hidden="true"/></button>
     <button id="mobile-fullscreen-rotate" className="mobile-fullscreen-exit mobile-fullscreen-rotate" type="button" hidden aria-label={t("enterLandscape")} title={t("enterLandscape")}><Smartphone className="landscape-icon" size={22} aria-hidden="true"/></button>
     <ControlDock active={showDeck} ready={controls.ready} panel={panel} select={selectPanel}
-      shortcuts={shortcuts} systemKeyboard={systemKeyboard} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
-      setKeys={value=>{setKeys(value);savePreference(shortcutBarKey,value?"keys":"tabs");}}
-      haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} homeLabel={homeLabel} leaveForHome={leaveForHome}>
+      shortcuts={shortcuts} windowsTrackpad={trackpadType === "win"} editor={showDeck && editor} keys={keys}
+      audio={controls.audioEnabled} audioAvailable={controls.audioAvailable} toggleAudio={()=>invoke("audio")}
+      rotate={()=>{ selectPanel("closed"); lifecycle.current?.rotateMobile(); }}
+      haptics={touch.haptics} landscapeShortcuts={landscapeShortcuts} homeHref={homeHref} leaveForHome={leaveForHome}>
       {showDeck && <DockSettings meterVisible={settingsVisible}
-        connectionToggle={<Switch label={t("showConnectionOverlay")} checked={showOverlay} onChange={toggleOverlay} />} controls={controls} view={view} status={status} mode={modePicker}
-        inputPickers={mobile && <>{keyboardPicker}{trackpadPicker}</>}
+        connectionToggle={<Switch label={t("showConnectionOverlay")} checked={showOverlay} onChange={toggleOverlay} />} controls={controls} view={view} status={status}
+        inputPickers={<>{trackpadPicker}<Switch label={t("mobileShortcuts")} checked={keys} onChange={()=>{
+          setKeys(!keys); savePreference(shortcutBarKey,keys?"tabs":"keys");
+        }}/></>}
         editShortcuts={()=>setEditingShortcuts(true)} syncFailed={syncFailed}
-        strategy={strategyField.dock} display={displayFields.dock} preferences={preferences.dock} about={about.dock}
-        utility={setUtility} choose={choose} invoke={invoke}/>}
+        streamOptions={streamFields.dock} display={displayFields.dock} preferences={preferences.dock} about={about.dock}
+        pictureScale={pictureScale}
+        clipboard={<>
+          <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onChange={toggleClipboard} />
+          <ClipboardNotice controls={controls} state={clipboardState} />
+        </>}
+        choose={choose} invoke={invoke}/>}
     </ControlDock>
     </div>
     <DesktopToolbar enabled={drawerMode} open={open} onOpen={() => { lifecycle.current?.prepareTools(); setOpen(true); }} onClose={() => close()}
       tab={desktopTab} onTabChange={setDesktopTab} controls={controls} view={view} status={status} invoke={invoke} choose={choose}
       fileSetup={setup.panel} audioSetup={setup.audioAction} audioNotice={setup.audioNotice}
-      displaySettings={displayFields.dialog}
+      displaySettings={displayFields.dialog} pictureScale={drawerMode && pictureScale}
       clipboardSettings={<>
         <Toggle label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onClick={toggleClipboard} />
         <ClipboardNotice controls={controls} state={clipboardState} />
@@ -517,9 +452,16 @@ function Workspace({opening}: AppProps) {
       mobileControls={mobile && landscape ? { showKeyboard: () => { flushSync(() => close()); lifecycle.current?.showSystemKeyboard(); },
         shortcuts: landscapeShortcuts, toggleShortcuts: () => { setLandscapeShortcuts(!landscapeShortcuts); close(); },
         shortcutEditor: editor, editShortcuts: () => setEditingShortcuts(true),
-        changeLayout: changeMode, homeHref, homeLabel, leaveForHome } : undefined} />
+        homeHref, homeLabel, leaveForHome } : undefined} />
     <div hidden aria-hidden="true">
+      {/* One stable submission target for both native and custom preset pickers. */}
+      <form id="resize">
+        <input id="width" type="hidden"/><input id="height" type="hidden"/>
+        <button id="apply-size" type="submit"/>
+      </form>
       <button type="button" id="audio" /><button type="button" id="fullscreen" /><button type="button" id="landscape-keyboard" />
+      <button id="keyboard-capture" type="button" aria-pressed="false" disabled={!controls.ready} />
+      <p id="keyboard-state" />
       <button type="button" id="mode-fit" /><button type="button" id="mode-actual" />
       <p id="state" /><p id="performance" /><p id="video-details" /><p id="message" />
       <p id="display-mode" />
@@ -537,69 +479,37 @@ function Workspace({opening}: AppProps) {
         </div>
       </DialogPanel></div>
     </Dialog>
-    {!drawerMode ? <Dialog static open={utility !== null} onClose={() => setUtility(null)} className={`settings-shell ${utility ? "is-open" : ""}`} inert={utility === null} aria-hidden={utility === null}>
-      <DialogBackdrop className="settings-backdrop" /><div className="settings-positioner"><DialogPanel className="settings-dialog utility-dialog">
-        <header className="settings-heading"><DialogTitle>{t(utility === "keyboard" ? "keyboard" : "clipboard")}</DialogTitle><button type="button" className="icon-button" aria-label={t("closeSettings")} onClick={() => setUtility(null)}><X size={20} aria-hidden="true" /></button></header>
-        <div className="scroll-area settings-scroll-area"><div ref={utilityScroll} className="settings-content scroll-viewport" tabIndex={0}>
-          {keyboardFields.dialog}{clipboardFields.dock}
-        </div><Scrollbars target={utilityScroll} axis="y" /></div>
-      </DialogPanel></div>
-    </Dialog> : <div hidden>{keyboardFields.dialog}{mobile && clipboardFields.dialog}</div>}
-    {keyboardFields.render(
-      <section id="keyboard-section" hidden={utility !== "keyboard"} className="settings-section">
-        <button id="keyboard-capture" hidden type="button" aria-pressed="false" disabled={!controls.ready} />
-        <p id="keyboard-state" hidden />
-        <fieldset id="shortcut-modifiers"><legend>{t("chord")}</legend><label><input id="shortcut-ctrl" type="checkbox" /> Ctrl</label><label><input id="shortcut-alt" type="checkbox" /> Alt</label><label><input id="shortcut-shift" type="checkbox" /> Shift</label><label><input id="shortcut-super" type="checkbox" /> Super</label></fieldset>
-        <div><label htmlFor="shortcut-key-trigger">{t("mainKey")}</label><Select active={mobile && utility === "keyboard"} id="shortcut-key" aria-label={t("mainKey")} /></div>
-        <button id="send-shortcut" type="button" disabled={!controls.ready}>{t("sendChord")}</button>
-      </section>
-    )}
-    {mobile && clipboardFields.render(
-      <SettingsGroup mobile id="clipboard-section" hidden={drawerMode || utility !== "clipboard"}>
-        <Switch label={t("automaticClipboard")} checked={clipboardState.enabled} disabled={syncDisabled} onChange={toggleClipboard} />
-        <ClipboardNotice controls={controls} state={clipboardState} />
-        <div className="text-controls"><label htmlFor="text">{t("input")}</label><ScrollTextarea id="text" rows={5} spellCheck={false} autoComplete="off" />
-          <div className="clipboard-actions">
-            <button id="send-text" type="button" disabled={clipboardLocked}>{t("sendText")}</button>
-            <button id="clipboard-get" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("getClipboard")}</button>
-            <button id="clipboard-set" type="button" disabled={clipboardLocked || controls.remoteClipboardUnavailable}>{t("setClipboard")}</button>
-            <button id="paste-local" type="button" disabled={clipboardLocked || pasteUnavailable}>{t("pasteLocal")}</button>
-          </div>
-        </div>
-      </SettingsGroup>
-    )}
-    {strategyField.render(<div className="stream-fields">
+    {streamFields.render(<div className="stream-fields">
       <div className="preference-field">
-        <label htmlFor="stream-strategy-trigger">{t("streamStrategy")}</label>
-        <Select active={displayVisible} id="stream-strategy" aria-label={t("streamStrategy")} defaultValue="auto">
-          {streamStrategies.map(value => <option key={value} value={value}>{t(strategyLabels[value])}</option>)}
+        <label htmlFor="video-quality-trigger">{t("videoQuality")}</label>
+        <Select active={displayVisible} id="video-quality" aria-label={t("videoQuality")} defaultValue="auto">
+          {videoQualities.map(value => <option key={value} value={value}>{t(qualityLabels[value])}</option>)}
         </Select>
       </div>
       <div className="preference-field">
-        <label htmlFor="video-transport-trigger">{t("videoTransport")}</label>
-        <Select active={displayVisible} id="video-transport" disabled={controls.switchingDesktop || controls.authorizationPending} aria-label={t("videoTransport")} defaultValue="auto">
-          {videoTransports.map(value => <option key={value} value={value}>{value === "auto" ? t("automatic") : value === "webrtc" ? "WebRTC" : "WebSocket"}</option>)}
+        <label htmlFor="frame-rate-trigger">{t("frameRate")}</label>
+        <Select active={displayVisible} id="frame-rate" aria-label={t("frameRate")} defaultValue="60">
+          {frameRates.map(value => <option key={value} value={value}>{value}{t("frameUnit")}</option>)}
         </Select>
       </div>
     </div>)}
     {displayFields.render(<>
         {showDeck && standbySettings}
-        {drawerMode ? [streamingSettings, resolutionSettings] : [resolutionSettings, streamingSettings]}
+        {streamingSettings}
     </>)}
     {preferences.render(<>
         {drawerMode && standbySettings}
-        <SettingsGroup mobile={!drawerMode} id="preferences-section" title={drawerMode || showDeck ? t("preferences") : undefined}>
-          <div className="preference-field"><label htmlFor="language-trigger">{t("language")}</label><Select active={appearanceVisible} id="language" aria-label={t("language")} value={language} onChange={(event) => { const value = event.target.value as LanguagePreference; savePreference(languageKey, value); setLanguage(value); }}><option value="system">{t("browser")}</option><option value="zh">简体中文</option><option value="en">English</option></Select></div>
-          {view.macCursor && <div className="preference-field">
+        {view.macCursor && <SettingsGroup mobile={showDeck} id="preferences-section" title={t("preferences")}>
+          <div className="preference-field">
             <label htmlFor="mac-cursor-trigger">{t("macCursor")}</label>
             <Select active={appearanceVisible} id="mac-cursor" aria-label={t("macCursor")} value={view.macCursor}
               onChange={event => lifecycle.current?.setMacCursor(event.target.value === "always" ? "always" : "system")}>
               <option value="always">{t("cursorAlways")}</option>
               <option value="system">{t("system")}</option>
             </Select>
-          </div>}
-        </SettingsGroup>
-        {(mobile || showDeck) && <TouchOptions value={touch} change={next => {
+          </div>
+        </SettingsGroup>}
+        {mobile && <TouchOptions mobile={showDeck} value={touch} change={next => {
           savePreference(touchKey, JSON.stringify(next));
           setTouch(next);
         }}>
@@ -617,7 +527,7 @@ function Workspace({opening}: AppProps) {
         </TouchOptions>}
     </>)}
     {about.render(
-      <SettingsGroup mobile={!drawerMode} className="about-section" title={drawerMode ? t("about") : undefined}>
+      <SettingsGroup mobile={!drawerMode} className="about-section" title={t("about")}>
         <div className="about-brand">
           <img src={logo} width="48" height="48" alt="" />
           <div>

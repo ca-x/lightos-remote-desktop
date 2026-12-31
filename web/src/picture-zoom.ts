@@ -22,6 +22,8 @@ export function createPictureZoom(options: {
   const listen = (target: EventTarget, name: string, handler: (event: any) => void) => {
     target.addEventListener(name, handler, { signal: lifecycle.signal, capture: true, passive: false });
   };
+  const pictureTarget = (target: EventTarget | null) =>
+    target === canvas || (target === viewport && viewport.classList.contains("touch-desktop"));
   function base() {
     const rect = canvas.getBoundingClientRect();
     return { left: rect.left - x, top: rect.top - y, width: rect.width / scale, height: rect.height / scale };
@@ -93,7 +95,7 @@ export function createPictureZoom(options: {
     event.stopPropagation();
     // Chromium trackpad pinches arrive as Ctrl+wheel. Other targets only
     // suppress browser zoom; ordinary wheel scrolling still reaches the peer.
-    if (event.target !== canvas || safari || options.touching()) return;
+    if (!pictureTarget(event.target) || safari || options.touching()) return;
     const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
     const point = anchor(event);
     gesture(point, point, Math.exp(-clamp(event.deltaY * units, -100, 100) * .01));
@@ -110,7 +112,7 @@ export function createPictureZoom(options: {
   }
   listen(document, "gesturestart", (event: Event & { scale?: number; clientX?: number; clientY?: number }) => {
     event.preventDefault();
-    safari = event.target === canvas && options.enabled() && !options.touching()
+    safari = pictureTarget(event.target) && options.enabled() && !options.touching()
       ? { scale: 1, point: anchor(event) } : null;
   });
   listen(document, "gesturechange", (event: Event & { scale?: number; clientX?: number; clientY?: number }) => {

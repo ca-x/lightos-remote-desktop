@@ -1,14 +1,18 @@
-import { Ampersand, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Asterisk, AtSign, ChevronUp, Delete, DollarSign, Equal, Hash, Minus, Percent, Plus } from "lucide-react";
+import {
+  Ampersand, Asterisk, AtSign, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Command, Delete,
+  DollarSign, Equal, Hash, LayoutDashboard, Mic, Minus, MoonStar, Option, Percent, Play,
+  Plus, Search, SkipBack, SkipForward, Sun, SunDim, Volume1, Volume2, VolumeX,
+} from "lucide-react";
 import { memo, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { createLightBookLegendLayout } from "./lightbook-legend-layout";
 
-type Key = { code: string; label: string; units?: number; upper?: string };
+type Key = { code: string; label: string; units: number; upper?: string; icon?: typeof Sun };
 const key = (code: string, label: string, units = 1, upper?: string): Key => ({ code, label, units, upper });
 const letters = (text: string) => Array.from(text, label => key(`Key${label}`, label));
 // Punctuation has very different font baselines (comma, quote, caret, etc.).
 // Give every mark an optically centered drawing inside the same legend slot.
-const glyphs = { "^": ChevronUp, "*": Asterisk, "_": Minus, "−": Minus, "+": Plus, "=": Equal, "@": AtSign, "#": Hash, "$": DollarSign, "%": Percent, "&": Ampersand, "⌫": Delete, "↑": ArrowUp, "←": ArrowLeft, "↓": ArrowDown, "→": ArrowRight };
+const glyphs = { "^": ChevronUp, "*": Asterisk, "_": Minus, "−": Minus, "+": Plus, "=": Equal, "@": AtSign, "#": Hash, "$": DollarSign, "%": Percent, "&": Ampersand, "↑": ChevronUp, "←": ChevronLeft, "↓": ChevronDown, "→": ChevronRight };
 const marks: Record<string, { path?: string; dots?: [number, number][] }> = {
   ",": { path: "M9 6.5c0 2-1 3.5-2.5 4", dots: [[9, 6.5]] },
   ".": { dots: [[8, 8]] },
@@ -41,38 +45,61 @@ function legend(value: string) {
   return Glyph ? <Glyph className="lightbook-key-glyph" viewBox={"^*_−+=↑←↓→".includes(value) ? "4 4 16 16" : "0 0 24 24"} strokeWidth={1.8} aria-hidden="true" />
     : <span className="lightbook-legend-text">{value}<i className="lightbook-baseline" aria-hidden="true"/></span>;
 }
+// Six rows of 16 units, with quarter-unit offsets for the staggered rows.
+const functionIcons = [SunDim, Sun, LayoutDashboard, Search, Mic, MoonStar, SkipBack, Play, SkipForward, VolumeX, Volume1, Volume2];
 const rows: Key[][] = [
-  [key("Escape", "Esc", 1.5), ...Array.from({length:12}, (_,i) => key(`F${i+1}`, `F${i+1}`)), key("Delete", "Del", 1.5)],
-  [key("Backquote", "`", 1, "~"), ...Array.from("1234567890", (n,i) => key(`Digit${n}`, n, 1, "!@#$%^&*()"[i])), key("Minus", "−", 1, "_"), key("Equal", "=", 1, "+"), key("Backspace", "⌫", 2)],
-  [key("Tab", "Tab", 1.5), ...letters("QWERTYUIOP"), key("BracketLeft", "[", 1, "{"), key("BracketRight", "]", 1, "}"), key("Backslash", "\\", 1.5, "|")],
-  [key("CapsLock", "Caps", 1.75), ...letters("ASDFGHJKL"), key("Semicolon", ";", 1, ":"), key("Quote", "'", 1, '"'), key("Enter", "Enter", 2.25)],
-  [key("ShiftLeft", "Shift", 2.25), ...letters("ZXCVBNM"), key("Comma", ",", 1, "<"), key("Period", ".", 1, ">"), key("Slash", "/", 1, "?"), key("ShiftRight", "Shift", 2.75)],
+  [key("Escape", "Esc"), ...functionIcons.map((icon, i) => ({ ...key("F"+(i+1), "F"+(i+1)), icon })),
+    key("PrintScreen", "PrtSc"), key("Insert", "Ins"), key("Delete", "Del")],
+  [key("Backquote", "`", 1, "~"), ...Array.from("1234567890", (n,i) => key("Digit"+n, n, 1, "!@#$%^&*()"[i])),
+    key("Minus", "−", 1, "_"), key("Equal", "=", 1, "+"), key("Backspace", "Backspace", 2), key("Home", "Home")],
+  [key("Tab", "Tab", 1.5), ...letters("QWERTYUIOP"), key("BracketLeft", "[", 1, "{"),
+    key("BracketRight", "]", 1, "}"), key("Backslash", "\\", 1.5, "|"), key("End", "End")],
+  [key("CapsLock", "Caps", 1.75), ...letters("ASDFGHJKL"), key("Semicolon", ";", 1, ":"),
+    key("Quote", "'", 1, '"'), key("Enter", "Enter", 2.25), key("PageUp", "PgUp")],
+  [key("ShiftLeft", "Shift", 2.25), ...letters("ZXCVBNM"), key("Comma", ",", 1, "<"), key("Period", ".", 1, ">"),
+    key("Slash", "/", 1, "?"), key("ShiftRight", "Shift", 1.75), key("ArrowUp", "↑"), key("PageDown", "PgDn")],
+  [key("ControlLeft", "Ctrl", 1.25), key("AltLeft", "Opt", 1.25), key("MetaLeft", "Cmd", 1.25), key("Space", " ", 6.25),
+    key("MetaRight", "Cmd"), key("Fn", "Fn"), key("ControlRight", "Ctrl"),
+    key("ArrowLeft", "←"), key("ArrowDown", "↓"), key("ArrowRight", "→")],
 ];
 
+const compactSymbols: Record<string, typeof Command> = {
+  Backspace: Delete, PrintScreen: Camera, MetaLeft: Command, MetaRight: Command, AltLeft: Option,
+};
+const spokenNames: Record<string, string> = {
+  MetaLeft: "Command", MetaRight: "Command", AltLeft: "Option", CapsLock: "Caps Lock",
+  PrintScreen: "Print Screen", Insert: "Insert", Delete: "Delete", PageUp: "Page Up", PageDown: "Page Down",
+};
+
 export const LightBook = memo(function LightBook({ active, ready }: { active: boolean; ready: boolean }) {
-  const {t} = useTranslation();
+  const { t } = useTranslation();
   const deck = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (active && deck.current) return createLightBookLegendLayout(deck.current);
   }, [active]);
-  const renderKey = (item: Key) => <button key={item.code} type="button" className={`lightbook-key ${!item.upper && item.code.length > 3 && !item.code.startsWith("Key") && !item.code.startsWith("Digit") ? "lightbook-key-wide" : ""}`}
-    data-lightbook-key={item.code} style={{gridColumn:`span ${(item.units ?? 1)*4}`, "--lightbook-key-units":item.units ?? 1, "--lightbook-label-limit":Math.max(1,item.label.length*.6)} as CSSProperties}
-    disabled={!ready} aria-label={item.code === "Space" ? t("lightbookSpace") : item.code === "CapsLock" ? "Caps Lock" : item.label} aria-pressed={/^(Control|Alt|Meta|Shift)|CapsLock/.test(item.code) ? false : undefined}>
-    <span className="lightbook-legend">{item.upper && <small aria-hidden="true">{legend(item.upper)}</small>}<span>{legend(item.label)}</span></span>
-    {item.code === "CapsLock" && <i className="lightbook-caps-led" aria-hidden="true" />}
-  </button>;
+
+  function renderKey({ code, label, units, upper, icon: Icon }: Key) {
+    const Symbol = compactSymbols[code];
+    const name = code === "Space" ? t("lightbookSpace") : spokenNames[code] ?? label;
+    const style = {
+      gridColumn: "span "+units*4, "--lightbook-key-units": units,
+      "--lightbook-label-limit": Math.max(1, label.length * .72),
+    } as CSSProperties;
+    return <button key={code} type="button" className="lightbook-key" style={style} data-lightbook-key={code}
+      disabled={!ready} aria-label={name}
+      aria-pressed={/^(Control|Alt|Meta|Shift|Fn|CapsLock)/.test(code) ? false : undefined}>
+      <span className="lightbook-legend">
+        {Icon && <Icon className="lightbook-key-glyph" strokeWidth={2.25} aria-hidden="true"/>}
+        {upper && <small aria-hidden="true">{legend(upper)}</small>}
+        {Symbol && <Symbol className="lightbook-key-glyph lightbook-compact" strokeWidth={1.9} aria-hidden="true"/>}
+        <span>{legend(label)}</span>
+      </span>
+      {code === "CapsLock" && <i className="lightbook-caps-led" aria-hidden="true"/>}
+    </button>;
+  }
   return <section ref={deck} className="lightbook-deck" aria-label={t("lightbookKeyboard")}>
     <div id="lightbook-keys" className="lightbook-keys" role="group" aria-label={t("lightbookKeyboard")}>
-      {active && <>
-      {rows.map((row,i) => <div className={`lightbook-key-row ${i===0 ? "lightbook-function-row" : ""}`} key={i}>{row.map(renderKey)}</div>)}
-      <div className="lightbook-key-row lightbook-bottom-row">
-        {[
-          key("ControlLeft", "Ctrl", 1.25), key("MetaLeft", "Super", 1.5), key("AltLeft", "Alt", 1.25),
-          key("Space", " ", 4.25), key("AltRight", "Alt", 1.25), key("MetaRight", "Super", 1.5),
-          key("ArrowLeft", "←"), key("ArrowUp", "↑"), key("ArrowDown", "↓"), key("ArrowRight", "→"),
-        ].map(renderKey)}
-      </div>
-      </>}
+      {active && rows.map(row => <div className="lightbook-key-row" key={row[0].code}>{row.map(renderKey)}</div>)}
     </div>
   </section>;
 });

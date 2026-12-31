@@ -242,6 +242,11 @@ pub trait NativePlatform: PermissionProvider {
             .session_surface(key)?
             .map_or(NativeAccess::Unavailable, NativeAccess::Surface))
     }
+    /// An open capture has already negotiated its API capabilities. Still
+    /// revalidate the session and the current desktop at each frame boundary.
+    fn stream_access(&self, key: &str) -> Result<NativeAccess> {
+        self.capture_access(key)
+    }
     fn displays(&self) -> Result<Vec<DisplayOutput>>;
     fn refresh_display(&self, previous: &DisplayOutput) -> Result<DisplayOutput> {
         self.displays()?

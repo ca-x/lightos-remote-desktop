@@ -93,13 +93,19 @@ impl Media<'_> {
         let flow = self.flow.borrow();
         let limit = if flow.sequenced() {
             let viewport = self.bounds.for_frame(source);
-            let requested = self.link_scale.bounds(
-                self.strategy,
-                source,
-                viewport,
-                budget,
-                flow.viewer_hz().min(self.state.config.fps),
-            );
+            // The explicit tiers control bitrate. A low startup bandwidth
+            // estimate must not downscale a phone's native-size request.
+            let requested = if self.profile.is_some() {
+                viewport
+            } else {
+                self.link_scale.bounds(
+                    self.strategy,
+                    source,
+                    viewport,
+                    budget,
+                    flow.viewer_hz().min(self.nominal_fps()),
+                )
+            };
             self.metrics.viewport_bound = viewport;
             self.metrics.policy_bound = requested;
             self.encode_load.bounds(source, requested)
@@ -120,7 +126,7 @@ impl Media<'_> {
         };
         let size = fit_dimensions(source, limit);
         if let Some(link) = self.live_link().filter(|link| !link.hevc) {
-            return policy::avc_picture(size, self.state.config.fps, link.receive_level);
+            return policy::avc_picture(size, self.nominal_fps(), link.receive_level);
         }
         size
     }
@@ -146,13 +152,24 @@ impl Media<'_> {
             backend: self.pipeline.selected,
             budget,
             fps: self.pipeline.codec_clock(
-                self.state.config.fps,
+                self.nominal_fps(),
                 size,
                 self.live_link().is_some_and(|link| link.hevc),
             ),
             target: self.flow.borrow().target(),
         };
         let started = Instant::now();
+        // Retain the fractional cadence across timer jitter. When capture or
+        // the writer stalls, resume from now without a burst of stale frames.
+        self.next_picture = self.profile.map(|profile| {
+            let step = profile.interval();
+            let slot = self.next_picture.unwrap_or(started);
+            if started.saturating_duration_since(slot) >= step {
+                started + step
+            } else {
+                slot + step
+            }
+        });
         let refinement = !changed && !refresh;
         let idle_ms = if refinement {
             self.detail.idle_ms()
@@ -257,7 +274,14 @@ impl Media<'_> {
                 false,
             ),
         };
-        let rate = if policy.backend == Some(EncoderBackend::X264)
+        let rate = if let Some(profile) = self.profile {
+            // Set a real encoder target on both transports. Queue credit
+            // and the RTC pacer still govern admission under congestion.
+            media_codec::EncoderRate {
+                fps: policy.fps,
+                bitrate_bps: profile.bitrate_bps,
+            }
+        } else if policy.backend == Some(EncoderBackend::X264)
             && matches!(
                 policy.strategy,
                 SchedulingStrategy::Auto | SchedulingStrategy::QualityFirst
@@ -295,9 +319,15 @@ impl Media<'_> {
 
     async fn jpeg(&mut self, pixels: Pixels, picture: &Picture) -> FrameResult<Vec<u8>> {
         let codec_start = Instant::now();
-        let quality = picture
-            .policy
-            .jpeg_quality(self.state.config.quality, picture.timing.refinement);
+        // JPEG is a per-picture fallback without a video bitrate controller.
+        let quality = match self.profile.map(|profile| profile.bitrate_bps) {
+            Some(8_000_000) => 78,
+            Some(14_000_000) => 88,
+            Some(30_000_000) => 95,
+            _ => picture
+                .policy
+                .jpeg_quality(self.state.config.quality, picture.timing.refinement),
+        };
         self.pipeline.applied_jpeg_quality = Some(quality);
         self.pipeline.applied_rate = None;
         let (width, height) = picture.size;
@@ -389,7 +419,8 @@ impl Media<'_> {
                 &mut self.hdr,
                 &frame,
                 picture.size,
-                self.state.config.fps,
+                picture.policy.fps,
+                self.profile.map(|profile| profile.bitrate_bps),
             )
             .await;
             self.guard(picture.epoch)?;

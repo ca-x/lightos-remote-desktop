@@ -6,7 +6,7 @@ import { pictureScrollDelta } from "./picture-geometry";
 import { createScreenRotation, mobileOrientationControl } from "./screen-rotation";
 import { createLightBookInput, createMomentum, createTrackpadInput } from "./lightbook-input";
 import { createPictureZoom } from "./picture-zoom";
-import { readVideoTransport, saveVideoTransport, videoTransport, remoteInputKey, mobilePCRemoteInputKey, readMobilePCRemoteInput, saveMobilePCRemoteInput, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, streamStrategyKey, streamStrategy, readStreamStrategy, saveStreamStrategy, type ScreenControlMode } from "./preferences";
+import { remoteInputKey, mobilePCRemoteInputKey, readMobilePCRemoteInput, saveMobilePCRemoteInput, macCursorKey, macCursorModes, encoderBackendKey, encoderBackends, readPreference, savePreference, videoCodecKey, videoCodecs, videoQualityKey, videoQualities, frameRateKey, frameRates, readStreamOptions, saveStreamOptions, type ScreenControlMode } from "./preferences";
 import { supportedVideoConfig } from "./video-codec";
 import { createDesktopDecoder, type DesktopDecoder } from "./video-decoder";
 import { createNativeInput } from "./native-input";
@@ -62,12 +62,11 @@ export function createClient(options: ClientOptions = {}) {
   }
   let hostHDR = false, hdrRejected = false;
   const wantHDR = () => hostHDR && !hdrRejected && hdrSurface && hdrDisplay?.matches &&
-    transportPreference !== "webrtc" && videoPreference === "auto" && backendPreference === "auto" &&
+    videoPreference === "auto" && backendPreference === "auto" &&
     lockScreenEpoch === null && !windowsConsent;
 
   const viewport = element("viewport");
-  const textBox = document.getElementById("text") as HTMLTextAreaElement | null;
-  const controls = ["apply-size", "keyboard-capture", "send-shortcut"] as const;
+  const controls = ["apply-size", "keyboard-capture"] as const;
   const listeners = new AbortController();
   const keyboard = createKeyboardInput({
     send, release, active: () => !destroyed && !desktopPaused,
@@ -161,7 +160,7 @@ export function createClient(options: ClientOptions = {}) {
 
   function beginVideo() {
     cancelOpeningVideo();
-    if (transportPreference === "webrtc" || videoPreference === "jpeg" || (!remoteWindows && !/^Win/.test(navigator.platform))) {
+    if (videoPreference === "jpeg" || (!remoteWindows && !/^Win/.test(navigator.platform))) {
       requestPreferredVideo(true);
       return;
     }
@@ -189,29 +188,20 @@ export function createClient(options: ClientOptions = {}) {
     if (resume) audio.fallback();
   }
 
-  function failRtcOnly() {
-    options.dismissMobilePanel?.();
-    disconnect();
-    connection.failure = "WebRTC video is unavailable. Retry or change the video transport in settings.";
-    message(connection.failure);
-  }
-
   function offerPeer(avcOnly = false) {
     if (wantHDR()) return;
     if (openingVideo !== null || !ready || desktopPaused || windowsConsent || connection.switching || viewportTimeout !== null ||
-        transportPreference === "websocket" || videoPreference === "jpeg") return;
+        videoPreference === "jpeg") return;
     if (!rtcAvailable || typeof RTCPeerConnection === "undefined" || !window.HTMLVideoElement?.prototype.requestVideoFrameCallback) {
-      if (transportPreference === "webrtc") failRtcOnly();
       return;
     }
     releasePeer(true);
     try {
       const current: DesktopPeer = new DesktopPeer({
         send, translate,
-        display: {width:sourceWidth, height:sourceHeight, clock:videoClock},
+        display: {width:sourceWidth, height:sourceHeight, clock:profileSupported ? Number(fps) : videoClock},
         controlActive: () => performance.now() - connection.lastActivity < 2400,
-        // No preceding socket video request sets the encoder in RTC-only mode.
-        backend: transportPreference === "webrtc" && backendSelection ? backendPreference : undefined,
+        backend: backendSelection ? backendPreference : undefined,
         frame(video, codec, backend, width, height, embedded) {
           if (current !== peer || !ready || desktopPaused || destroyed || connection.switching) return;
           const videoWidth = "displayWidth" in video ? video.displayWidth : video.videoWidth;
@@ -236,8 +226,7 @@ export function createClient(options: ClientOptions = {}) {
           if (retryAVC && !desktopPaused) {
             rtcFailure = "H.265 解码或连接失败，重试 H.264";
             offerPeer(true);
-          } else if (transportPreference === "webrtc") failRtcOnly();
-          else rtcFailure = "WebRTC 不可用，回退 WebSocket";
+          } else rtcFailure = "WebRTC 不可用，回退 WebSocket";
         },
         audioFailed() {
           if (current !== peer || !current.hasAudio) return;
@@ -247,12 +236,11 @@ export function createClient(options: ClientOptions = {}) {
       },++rtcSequence,avcOnly ? "h264" : videoPreference,audio.available,inputChannels && lockScreenEpoch === null);
       peer = current;
     } catch {
-      if (transportPreference === "webrtc") failRtcOnly();
+      rtcFailure = "WebRTC 不可用，回退 WebSocket";
     }
   }
 
   let composing = false;
-  let clipboardPending = false;
   let resumeWanted = false;
   let trackpadMoveFrame: number | null = null;
   let pendingTrackpadMove: { x: number; y: number } | null = null;
@@ -261,6 +249,7 @@ export function createClient(options: ClientOptions = {}) {
   let videoRequestIds = false;
   let videoScaling = false;
   let videoClock = 0;
+  let profileSupported = false;
   let sourceWidth = canvas.width;
   let sourceHeight = canvas.height;
   let lastVideoBounds: string | null = null;
@@ -282,20 +271,15 @@ export function createClient(options: ClientOptions = {}) {
   let decodeAttempt = { key:"", failures:0, until:0, reason:"" };
   function resetDecodeAttempt(){decodeAttempt={key:"",failures:0,until:0,reason:""};}
   element("encoder-backend").value = backendPreference;
-  let transportPreference = readVideoTransport();
-  element("video-transport").value = transportPreference;
-  let savedCodec = readPreference(videoCodecKey, videoCodecs, "auto");
-  function compatibleCodec() {
-    // Preserve a conflicting codec preference for when the transport changes back.
-    return (transportPreference === "webrtc" && savedCodec === "jpeg") ||
-      (transportPreference === "websocket" && savedCodec === "h265") ? "auto" : savedCodec;
-  }
-  let videoPreference = compatibleCodec();
-  let strategyPreference = readStreamStrategy();
-  let strategyV2 = false;
+  let videoPreference = readPreference(videoCodecKey, videoCodecs, "auto");
+  let { quality, fps } = readStreamOptions();
+  let autoMbps: 8 | 14 | 30 = 14;
+  let candidateMbps: number | undefined;
+  let measured = false;
   let serverVideoCodecs: string[] = [];
   element("video-codec").value = videoPreference;
-  element("stream-strategy").value = strategyPreference;
+  element("video-quality").value = quality;
+  element("frame-rate").value = fps;
   let frameAcknowledgements = false;
   let losslessAvailable = false;
   // Only fit follows the window. Original and manual show the whole source
@@ -305,6 +289,9 @@ export function createClient(options: ClientOptions = {}) {
   // confirmed source may change the display defaults for this connection.
   type DisplaySource = "physical" | "virtual";
   let windowSource: DisplaySource | undefined;
+  // Resolution is a host setting. Always contain the complete picture in the
+  // viewer, independently of the number of pixels requested from the host.
+  viewport.classList.toggle("fit", true);
   const windowModes: Partial<Record<DisplaySource, SessionView["mode"]>> = {};
   function selectWindowSource(source: unknown) {
     if ((source !== "physical" && source !== "virtual") || source === windowSource) return;
@@ -313,13 +300,16 @@ export function createClient(options: ClientOptions = {}) {
     windowMode = windowModes[source] ?? defaultWindowMode(source);
   }
   let fullscreenFit = false;
-  // Reserve the scrollable 1:1 canvas for an explicit PC "Actual size".
-  const containCanvas = () => windowMode !== "actual" || !!mobile?.isTouch();
+  // A virtual host without viewport support has no restore_display command.
+  // Remember its mode before this controller's first resize, including scale.
+  let virtualOriginal: {width: number; height: number; scale?: number} | undefined;
   const followsWindow = () => windowMode === "fit" || (fullscreenFit && !nativeViewport && windowMode !== "original");
   let desktopFullscreen = false;
   let fullscreenFallback = false;
   let pictureRotated = false;
   let mobileLandscape = false;
+  // Mobile controls can rotate independently of the optional PC layout.
+  let dockOrientation: "portrait" | "landscape" | undefined;
   let screenControl = options.screenControl ?? "trackpad";
   let videoDecoder: DesktopDecoder | null = null;
   let videoWindow = 3;
@@ -373,6 +363,8 @@ export function createClient(options: ClientOptions = {}) {
   let nativeViewport = false;
   let initialDisplayScale = 1;
   let viewportRequest = 0;
+  let pendingPreset: string | undefined;
+  let presetFallback: string | undefined;
   let viewportTimeout: Timer | null = null;
   let pendingSurface: { width: number; height: number; timer: Timer } | null = null;
   const adjustingDisplay = () => viewportTimeout !== null || pendingSurface !== null;
@@ -826,6 +818,8 @@ export function createClient(options: ClientOptions = {}) {
   let pendingPing: {id: number; started: number} | null = null;
   let latestRtt: number | null = null;
   function pictureBounds() {
+    const exposed = mobile?.visibleBounds();
+    if (exposed) return exposed;
     const mobileBounds = mobile?.bounds();
     if (mobileBounds) return { left: mobileBounds.left, top: mobileBounds.top,
       right: mobileBounds.left + mobileBounds.width, bottom: mobileBounds.top + Math.max(0, mobileBounds.height - mobileBounds.bar) };
@@ -844,12 +838,16 @@ export function createClient(options: ClientOptions = {}) {
     cursor.setAlwaysVisible(mode === "always");
     publishSessionView();
   }
-  const screenTrackpadEnabled = () => (lightBookEnabled || !!mobile?.isTouch()) && screenControl === "trackpad";
+  // The first contact owns the gesture. Even in direct-touch mode the
+  // margins work as a relative pad, including when a second finger lands inside.
+  const touchSurface = () => lightBookEnabled || !!mobile?.isTouch();
+  const screenTrackpadEnabled = (): boolean => touchSurface() && (screenControl === "trackpad" || screenTrackpad.touching());
   const pictureZoom = createPictureZoom({ canvas, viewport, bounds: pictureBounds,
     enabled: () => ready && !desktopPaused && (nativeViewport || desktopMode === "physical" || lightBookEnabled || mobile?.isTouch() === true),
     touching: () => !!(mobile?.touching() || screenTrackpad.touching() || lightBook?.touching()),
     changed: () => { cursor.layout(); localPointer?.refresh(); scheduleVideoScale(); } });
   const landscapeViewport = () => {
+    if (lightBookEnabled && mobile?.keyboardActive()) return mobile.landscapeFrame();
     const orientation = window.screen?.orientation?.type;
     if (orientation && mobile?.keyboardActive()) return orientation.startsWith("landscape");
     return window.innerWidth > window.innerHeight;
@@ -868,11 +866,11 @@ export function createClient(options: ClientOptions = {}) {
     });
   }
   function syncLandscape() {
-    // The native IME follows the device, not the CSS rotation. While it's
-    // open, align the picture with the device without leaving PC controls.
-    const rotated = mobileLandscape && !mobile?.keyboardActive() && !landscapeViewport();
+    const rotated = lightBookEnabled
+      ? dockOrientation !== undefined && (dockOrientation === "landscape") !== landscapeViewport()
+      : mobileLandscape && !mobile?.keyboardActive() && !landscapeViewport();
     if (pictureRotated === rotated) return;
-    if (rotated) mobile?.hideKeyboard();
+    if (rotated && !lightBookEnabled) mobile?.hideKeyboard();
     release();
     mobile?.cancelTouches();
     pictureRotated = rotated;
@@ -888,10 +886,26 @@ export function createClient(options: ClientOptions = {}) {
     release,
     rotated: syncLandscape,
   });
+  function rotateMobile() {
+    if (!lightBookEnabled || !mobile?.isTouch() || destroyed) return;
+    const wasRotated = pictureRotated;
+    dockOrientation = undefined;
+    screenRotation.reset();
+    if (!wasRotated) {
+      dockOrientation = landscapeViewport() ? "portrait" : "landscape";
+      screenRotation.toggle();
+    }
+    syncLandscape();
+    mobile.refreshLayout();
+  }
   function toggleLandscape() {
     if (!mobile?.isTouch() || destroyed) return;
     release();
     mobile.reset();
+    if (dockOrientation !== undefined) {
+      dockOrientation = undefined;
+      screenRotation.reset();
+    }
     mobileLandscape = !mobileLandscape;
     lastAutoResolution = lastRequestedSize = null;
     setLightBook(!mobileLandscape);
@@ -899,7 +913,6 @@ export function createClient(options: ClientOptions = {}) {
     if (!mobileLandscape) screenRotation.reset();
     syncLandscape();
 
-    viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || containCanvas());
     setToolsOpen(false);
     options.onLandscape?.(mobileLandscape);
     if (mobileLandscape) {
@@ -961,6 +974,8 @@ export function createClient(options: ClientOptions = {}) {
     renderSamples.length = decodeSamples.length = refreshSamples.length = 0;
     renderedFrames = refreshedFrames = decodedFrames = 0;
     metricsStarted = performance.now();
+    pictureFps = undefined;
+    hostIdle = false;
   }
 
   function recordDuration(samples: number[], elapsed: number) {
@@ -1138,55 +1153,65 @@ export function createClient(options: ClientOptions = {}) {
     setText("video-details", parts.join(" · ") + connectionDetails);
   }
 
-  // Sample short foreground bursts. A permanent animation loop would wake
-  // the browser on an otherwise idle desktop. This estimate is informational.
+  // Adaptation uses short bursts independent of the optional on-screen meter.
   const adaptiveIntervals: number[] = [];
   let adaptiveTiming = false, nextAdaptiveSample = 0;
   let scheduledAt: number | null = null;
   let adaptiveHz: number | undefined;
   let viewerHz: number | undefined;
+  let hostIdle = false;
   let pictureFps: number | undefined;
   const detailsVisible = () => !document.hidden && !!options.meters?.details.size;
   const meterVisible = () => detailsVisible() || (!document.hidden && !!options.meters?.overlay.size);
   function updateMeters() {
     if (!meterVisible()) return;
-    const reading = {
-      fps: pictureFps, hz: viewerHz, rtt: latestRtt === null ? undefined : Math.round(latestRtt),
-    };
-    options.meters?.overlay.forEach(listener => listener(reading));
+    const reading = { fps: pictureFps, hz: viewerHz, rtt: latestRtt === null ? undefined : Math.round(latestRtt) };
+    options.meters?.overlay.forEach(listener => listener({ ...reading, idle: hostIdle && pictureFps === 0 }));
     options.meters?.details.forEach(listener => listener(reading));
   }
   let cadenceFrame: number | null = null;
-  let lastCadence = -Infinity;
+  function stopCadence() {
+    if (cadenceFrame !== null) cancelAnimationFrame(cadenceFrame);
+    cadenceFrame = null;
+    viewerHz = undefined;
+  }
+
+  // Browser callbacks estimate the display cadence only. The FPS reading
+  // counts paints with a new remote frame in onRefresh, on both transports.
   function sampleDisplayCadence() {
-    if (!meterVisible() || cadenceFrame !== null || !ready || destroyed) return;
-    lastCadence = performance.now();
-    let previous = 0, remaining = 30;
+    if (cadenceFrame !== null || !meterVisible() || !ready || destroyed) return;
     const samples: number[] = [];
+    let previous = 0, start = 0, warmup = 12;
     const step = (time: number) => {
       cadenceFrame = null;
-      if (destroyed || !ready || !meterVisible()) {
-        lastCadence = -Infinity;
-        return;
-      }
+      if (destroyed || !ready || !meterVisible()) { stopCadence(); return; }
       const gap = time - previous;
-      if (previous > 0 && gap >= 1 && gap < 100) samples.push(gap);
-      previous = time;
-      if (--remaining) cadenceFrame = requestAnimationFrame(step);
-      else if (samples.length >= 12) {
-        // Ignore occasional missed paints during a high-load connection.
-        const period = samples.sort((a,b)=>a-b)[Math.floor(samples.length/4)];
-        viewerHz = Math.round(1000 / period);
+      if (previous && gap > 0 && gap < 1000) {
+        if (samples.length === 90) samples.shift();
+        samples.push(gap);
       }
+      previous = time;
+      if (warmup > 0) {
+        warmup--;
+        start = time;
+      } else if (time - start >= 500) {
+        const sorted = [...samples].sort((a, b) => a - b);
+        const median = sorted[Math.floor(sorted.length / 2)];
+        const hz = median ? Math.round(1000 / median) : undefined;
+        if (hz !== viewerHz) {
+          viewerHz = hz;
+          updateMeters();
+        }
+        start = time;
+      }
+      cadenceFrame = requestAnimationFrame(step);
     };
     cadenceFrame = requestAnimationFrame(step);
   }
 
   function stopMetrics() {
-    if (cadenceFrame !== null) cancelAnimationFrame(cadenceFrame);
-    cadenceFrame = null;
-    lastCadence = -Infinity;
-    viewerHz = pictureFps = adaptiveHz = undefined;
+    stopCadence();
+    pictureFps = adaptiveHz = undefined;
     adaptiveTiming = false;
     scheduledAt = null;
     nextAdaptiveSample = 0;
@@ -1214,7 +1239,7 @@ export function createClient(options: ClientOptions = {}) {
     // A managed host can report ready, then never send its first picture.
     // Retry media once on the authorized socket. Let slow decoders and
     // first-time permission flows keep their own deadlines.
-    const silent = connection.recovery.managedID && awaitingPicture && openingMedia !== "received" && !firstFit && transportPreference !== "webrtc";
+    const silent = connection.recovery.managedID && awaitingPicture && openingMedia !== "received" && !firstFit;
     if (!document.hidden && connection.socket && (now - connection.lastActivity >= 30_000 ||
         (awaitingPicture && elapsedReady >= (silent ? 8_000 : 45_000)))) {
       connection.failure = "Connection stopped responding; reconnecting.";
@@ -1230,13 +1255,14 @@ export function createClient(options: ClientOptions = {}) {
     const elapsed = now - metricsStarted;
     const watchingDetails = detailsVisible();
     adaptiveTiming = !document.hidden && now >= nextAdaptiveSample &&
-      (strategyPreference === "auto" || strategyPreference === "refresh_first");
+      quality === "auto";
     if (meterVisible()) {
       pictureFps = elapsed >= 250 ? Math.round(refreshedFrames * 1000 / elapsed) : undefined;
-      if (now - lastCadence >= 15000) sampleDisplayCadence();
+      sampleDisplayCadence();
+      updateMeters();
     } else {
-      viewerHz = pictureFps = undefined;
-      lastCadence = -Infinity;
+      pictureFps = undefined;
+      stopCadence();
     }
     const rate = (count: number) => elapsed >= 250 && !document.hidden ? (count * 1000 / elapsed).toFixed(1) : "--";
     const rendered = rate(renderedFrames);
@@ -1255,6 +1281,7 @@ export function createClient(options: ClientOptions = {}) {
     if (timedOut) {
       pendingPing = null;
       latestRtt = null;
+      hostIdle = false;
       updateMeters();
     }
     if (watchingDetails || !options.meters) {
@@ -1368,7 +1395,7 @@ export function createClient(options: ClientOptions = {}) {
     const next: SessionView = {
       mode: followsWindow() ? "fit" : windowMode,
       fullscreen: isDesktopFullscreen(),
-      strategy: strategyPreference, transport: transportPreference, width: sourceWidth, height: sourceHeight,
+      quality, fps, width: sourceWidth, height: sourceHeight, presetFallback,
       macCursor: remoteMac && lockScreenEpoch === null ? macCursor : undefined,
       keyboardCaptured, remoteInput: usesRemoteInput(), version: element("software-version").textContent ?? "", output: selectedOutput ?? "",
     };
@@ -1425,11 +1452,6 @@ export function createClient(options: ClientOptions = {}) {
       retainedFrame: retainedFrame && waitingForFrame, recovery, audioAvailable: audio.available && lockScreenEpoch === null, audioEnabled: audio.playing, resizeAvailable: resizeAvailable && lockScreenEpoch === null, desktopMode,
       switchingDesktop: connection.switching || changingMonitor, refreshingDesktops, virtualDisplayNotice, choices: desktopChoices, outputs: desktopOutputs });
     for (const id of controls) element(id).disabled = !ready || desktopPaused;
-    if (textBox) for (const id of ["send-text", "clipboard-get", "clipboard-set", "paste-local"] as const) {
-      element(id).disabled = !ready || clipboardLocked ||
-        (remoteClipboardUnavailable && (id === "clipboard-get" || id === "clipboard-set")) ||
-        (id === "paste-local" && !navigator.clipboard?.read && !navigator.clipboard?.readText);
-    }
     for (const id of ["width", "height", "apply-size"] as const) element(id).disabled = !ready || desktopPaused || lockScreenEpoch !== null || !resizeAvailable;
     element("resize").setAttribute("aria-disabled", String(!ready || !resizeAvailable));
     element("resize").setAttribute("title", translate(nativeViewport ? "临时调整本机桌面，断开后恢复" : resizeAvailable ? "调整虚拟桌面分辨率" : "物理桌面不支持更改显示器分辨率"));
@@ -1565,12 +1587,12 @@ export function createClient(options: ClientOptions = {}) {
     cancelTimer(autoResizeTimer);
     autoResizeTimer = null;
     finishViewport();
+    presetFallback = undefined;
     lastRequestedSize = null;
     ready = false;
     controlRelease = false;
     generation += 1;
     renderer.discardJpeg();
-    clipboardPending = false;
     frameAcknowledgements = false;
     losslessAvailable = false;
     sequencedFrames = false;
@@ -1584,7 +1606,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function desktopURL() {
-    const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby, transportPreference);
+    const url = openingDesktopURL(desktopConfirmed ? desktopMode : undefined, standby);
     // Only a previously identified native host can use a virtual primary.
     // Leave the first connection, physical output and manual layouts alone.
     if (desktopConfirmed && desktopMode === "virtual" && (remoteMac || remoteWindows) &&
@@ -1592,7 +1614,7 @@ export function createClient(options: ClientOptions = {}) {
       const view = viewerSize();
       if (view.width > 0 && view.height > 0) {
         const {width, height, scale} = sharedDesktopResolution(view.width, view.height,
-          window.devicePixelRatio || 1, remoteMac, initialDisplayScale);
+          window.devicePixelRatio || 1, remoteMac, initialDisplayScale, mobilePlatform);
         url.searchParams.set("initial_viewport", `${width}x${height}@${scale}`);
       }
     }
@@ -1606,7 +1628,6 @@ export function createClient(options: ClientOptions = {}) {
   function receiveBinary(data: ArrayBuffer) {
     if (!ready || desktopPaused) return;
     const kind = new Uint8Array(data, 0, 1)[0];
-    if (transportPreference === "webrtc" && !windowsConsent && kind !== 2) return;
     if (peer?.playing && (kind === 1 || kind === 3)) return;
     if (waitingForFrame && (kind === 1 || kind === 3 || kind === 4)) {
       openingMedia = "received";
@@ -1708,7 +1729,6 @@ export function createClient(options: ClientOptions = {}) {
       peer?.receive(value);
       return;
     }
-    if (transportPreference === "webrtc" && !windowsConsent && (value.type === "frame_id" || value.type === "video_config")) return;
     if (value.type === "virtual_output_changed" && desktopMode === "virtual" && !connection.switching) {
       discardPicture();
       const now = performance.now();
@@ -1828,6 +1848,7 @@ export function createClient(options: ClientOptions = {}) {
       markOpening("ready");
       openingMedia = "pending";
       sourceWidth = width; sourceHeight = height;
+      profileSupported = value.video_profiles === true;
       videoClock = Number.isInteger(value.video_clock_hz) ? value.video_clock_hz : 0;
       if (lockEpoch(value.lock_screen_epoch) !== null) {
         discardPicture();
@@ -1906,10 +1927,12 @@ export function createClient(options: ClientOptions = {}) {
         sampleMetrics();
       }
       frameAcknowledgements = value.frame_ack === true;
-      strategyV2 = value.stream_strategies_v2 === true;
+      autoMbps = 14;
+      candidateMbps = undefined;
+      measured = false;
       sequencedFrames = value.frame_ids === true;
       videoWindow = sequencedFrames && Number.isInteger(value.video_flow_window) ? Math.max(3, Math.min(12, value.video_flow_window)) : 3;
-      losslessAvailable = transportPreference !== "webrtc" && value.lossless_updates === true && frameAcknowledgements && sequencedFrames;
+      losslessAvailable = value.lossless_updates === true && frameAcknowledgements && sequencedFrames;
       serverVideoCodecs = Array.isArray(value.video_codecs) ? value.video_codecs.filter((codec: unknown) => typeof codec === "string") : [];
       backendSelection = value.backend_selection === true;
       updateEncoderCapabilities(value.codec_capabilities);
@@ -1918,7 +1941,7 @@ export function createClient(options: ClientOptions = {}) {
       lastVideoBounds = null;
       videoRequestId = 0;
       activeBackend = null; waitingForBackend = false; rejectedBackends.clear(); resetDecodeAttempt();
-      configureStreamStrategy();
+      configureStream();
       connection.ready();
       audio.configure(value);
       setText("state", "Connected");
@@ -1930,8 +1953,7 @@ export function createClient(options: ClientOptions = {}) {
       // encoder's native dimensions even when the visible stream fits easily.
       updateDisplayMode();
       inputChannels = value.data_channel === true;
-      rtcAvailable = value.rtc === true && transportPreference !== "websocket" &&
-        (transportPreference === "webrtc" || !new URLSearchParams(location.search).has("no_rtc"));
+      rtcAvailable = value.rtc === true && !new URLSearchParams(location.search).has("no_rtc");
       beginVideo();
       if (!ready) return;
       if (losslessAvailable) send({ type: "lossless_updates", enabled: true });
@@ -1961,12 +1983,16 @@ export function createClient(options: ClientOptions = {}) {
       serverVideoCodecs = Array.isArray(value.video_codecs) ? value.video_codecs.filter((codec: unknown) => typeof codec === "string") : [];
       // A background probe may enable H.264 after ready. Honor the saved codec
       // and backend choices through the normal negotiation path.
-      if (ready && transportPreference !== "webrtc" && (backendChanged || !hadH264) && serverVideoCodecs.includes("h264") && videoPreference !== "jpeg") requestPreferredVideo();
+      if (ready && (backendChanged || !hadH264) && serverVideoCodecs.includes("h264") && videoPreference !== "jpeg") requestPreferredVideo();
     } else if (value.type === "viewport" && nativeViewport && viewportTimeout !== null && value.id === viewportRequest) {
+      const requested = pendingPreset;
       finishViewport();
       if (typeof value.error === "string" || !validDimensions(value.width, value.height)) {
         viewportFailed(value.error);
       } else {
+        // A driver may accept a request but substitute its nearest display mode.
+        const actual = `${value.width} × ${value.height}`;
+        if (requested && windowMode === "manual" && requested !== actual) presetFallback = actual;
         // The acknowledgment describes a captured frame, not necessarily the
         // one already drawn. Video may be smaller than the desktop, so use
         // source geometry, not the encoded canvas size, to close this gap.
@@ -2069,11 +2095,17 @@ export function createClient(options: ClientOptions = {}) {
       updateControls();
     } else if (value.type === "pong" && pendingPing && value.id === pendingPing.id) {
       latestRtt = Math.max(0, performance.now() - pendingPing.started);
+      if (!document.hidden && profileSupported) {
+        updateAutoQuality(peer?.playing ? peer.mediaRtt ?? latestRtt : latestRtt);
+      }
       rttSamples.push(latestRtt);
-      updateMeters();
+      hostIdle = false;
       if (value.video_metrics && typeof value.video_metrics === "object") {
         pipelineMetrics = value.video_metrics;
         const m=value.video_metrics;
+        // Silence at the viewer alone could be a stall. Only mark idle when
+        // the host also confirms a full interval without any new pictures.
+        hostIdle = m.sample_ms >= 250 && m.source_fps === 0 && m.encode_fps === 0 && !m.capture_fps;
         sampledStream = (m.transport ?? "websocket") + "/" + (m.encoder_backend ?? "");
         hostMetrics=options.meters && !detailsVisible() ? "" : (m.sample_ms === undefined || m.sample_ms >= 250) && typeof m.encode_fps==="number" && typeof m.source_fps==="number" ?
           (typeof m.capture_fps==="number" && m.capture_fps > 0 ? translate("Captured")+" "+m.capture_fps.toFixed(1)+" FPS · " : "")+
@@ -2081,9 +2113,11 @@ export function createClient(options: ClientOptions = {}) {
             translate("Sampled")+" "+m.source_fps.toFixed(1)+" · "+translate("Encode")+" "+m.encode_fps.toFixed(1)+" FPS")+
           " · "+translate(m.hardware===true ? "Hardware encoder" : m.hardware===false ? "Software encoder" : "Encoder acceleration unknown")+
           (Number.isInteger(m.fps_limit)?" · "+translate("Limit")+" "+m.fps_limit+" FPS":"")+
+          (Number.isInteger(m.target_bps) && m.encoder_rate ? " · "+translate("Target bitrate")+" "+m.target_bps/1_000_000+" Mbps" : "")+
           (Number.isInteger(m.encoder_edge_limit)?" · "+translate("Encoder load limit")+" "+m.encoder_edge_limit+" px":"")+
           (["desktop","detail","motion","scroll"].includes(m.scene)?" · "+translate("Scene "+m.scene):"")+(m.budget?" · "+translate("Estimate")+" "+Math.round((m.link_estimate ?? m.budget)/1000)+" kbps":"") : "";
       }
+      updateMeters();
       if (rttSamples.length > 30) rttSamples.shift();
       pendingPing = null;
       const restricted = !desktopPaused && lockScreenEpoch === null && value.windows_input_restricted === true;
@@ -2101,13 +2135,6 @@ export function createClient(options: ClientOptions = {}) {
       }
     } else if (value.type === "video_config" && typeof value.codec === "string") {
       if (!peer?.playing) void configureVideo(value);
-    } else if (value.type === "clipboard" && typeof value.text === "string") {
-      if (!textBox || !clipboardPending) return;
-      clipboardPending = false;
-      if (validText(value.text)) {
-        textBox.value = value.text;
-        message("Remote clipboard loaded into the text box.");
-      }
     } else if (value.type === "security_options" && securityOptionsSupported && ready) {
       const notice = value.status === "policy" ? "Windows policy does not allow remote Ctrl+Alt+Del." :
         value.status === "service" ? "Enable or update lock screen access on this PC first." :
@@ -2152,39 +2179,49 @@ export function createClient(options: ClientOptions = {}) {
     } else send({ type: "frame_ack" });
   }
 
-  function configureStreamStrategy() {
-    if (!ready || !frameAcknowledgements) return;
-    // Preserve the local choice when an older host only knows legacy values.
-    let strategy: string = strategyPreference;
-    if (!strategyV2) {
-      if (strategy === "refresh_first") strategy = "smooth";
-      if (strategy === "data_saver") strategy = "auto";
+  // Use the existing media RTT while RTC is live, otherwise the socket
+  // heartbeat. Two consecutive samples and a small dead band prevent flapping.
+  function updateAutoQuality(rtt: number) {
+    if (!Number.isFinite(rtt) || rtt < 0) return;
+    const high = !measured ? 40 : autoMbps === 30 ? 45 : 35;
+    const medium = !measured ? 90 : autoMbps === 8 ? 80 : 100;
+    const next = rtt <= high ? 30 : rtt <= medium ? 14 : 8;
+    if (measured && next !== autoMbps && candidateMbps !== next) {
+      candidateMbps = next;
+      return;
     }
-    send({ type: "video_flow", enabled: true, sequenced: sequencedFrames, strategy, max_in_flight: videoWindow });
+    measured = true;
+    candidateMbps = undefined;
+    if (next === autoMbps) return;
+    autoMbps = next;
+    if (quality === "auto") configureStream();
+  }
+
+  function configureStream() {
+    if (!ready || !frameAcknowledgements) return;
+    // Older hosts understand the strategy hint and ignore the new fields.
+    const strategy = mobilePlatform || quality !== "auto" ? "quality_first" : "auto";
+    send({ type: "video_flow", enabled: true, sequenced: sequencedFrames, strategy,
+      max_in_flight: videoWindow, fps: Number(fps), target_mbps: quality === "auto" ? autoMbps : Number(quality) });
   }
 
   function configureVideoScale() {
     if (!ready || !videoScaling || document.hidden || destroyed) return;
     const bounds = mobile?.bounds();
-    const originalPixels = windowMode === "actual" || (nativeViewport && windowMode === "original");
-    const native = strategyPreference === "quality_first" || pictureZoom.active() || (!isDesktopFullscreen() && originalPixels);
+    // Fitting a Retina desktop to a narrow phone must not throw away the
+    // detail needed for pinch zoom or a later rotation.
+    const native = mobilePlatform || quality !== "auto" || pictureZoom.active() || windowMode === "original";
     if (!native && mobile?.keyboardActive()) return;
     let width = bounds?.width ?? viewport.clientWidth;
     let height = bounds ? bounds.height - bounds.bar : viewport.clientHeight;
     if (pictureRotated) [width, height] = [height, width];
     let maxSize = native ? null : encodingBounds(width, height, window.devicePixelRatio);
-    if (decoderLimited && !native && maxSize &&
-        (strategyPreference === "auto" || strategyPreference === "refresh_first")) {
-      const scale = strategyPreference === "refresh_first" ? 0.5 : 0.75;
+    if (decoderLimited && !native && maxSize) {
+      const scale = 0.75;
       maxSize = {
         width: Math.max(1, Math.floor(Math.min(maxSize.width, sourceWidth) * scale)),
         height: Math.max(1, Math.floor(Math.min(maxSize.height, sourceHeight) * scale)),
       };
-    }
-    if (!strategyV2 && strategyPreference === "data_saver") {
-      // Legacy hosts can still reduce pixels via their existing scale contract.
-      const [w,h] = sourceWidth >= sourceHeight ? [960,540] : [540,960];
-      maxSize = {width: Math.min(w, maxSize?.width ?? w), height: Math.min(h, maxSize?.height ?? h)};
     }
     const key = JSON.stringify(maxSize);
     if (key !== lastVideoBounds && send({ type: "video_scale", max_size: maxSize })) lastVideoBounds = key;
@@ -2221,7 +2258,6 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   function requestVideo(codec: string, rejected?: string, failure?: string) {
-    if (transportPreference === "webrtc") return;
     releasePeer(true);
     closeVideo();
     activeBackend = null;
@@ -2238,10 +2274,6 @@ export function createClient(options: ClientOptions = {}) {
   function requestPreferredVideo(initial = false) {
     cancelOpeningVideo();
     if (windowsConsent) return;
-    if (transportPreference === "webrtc") {
-      if (!initial || !peer) offerPeer(videoPreference === "h264");
-      return;
-    }
     // A virtual desktop starts with JPEG. Let it deliver the resized image
     // instead of switching streams twice while the old size is still queued.
     if (firstFit && !nativeViewport) return;
@@ -2259,22 +2291,9 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  // Reconnect only this desktop. Other open sessions keep their current
-  // transport until the viewer is opened again.
-  listen(element("video-transport"), "change", () => {
-    const choice = videoTransport(element("video-transport").value);
-    if (choice === transportPreference) return;
-    transportPreference = choice;
-    saveVideoTransport(choice);
-    videoPreference = compatibleCodec();
-    element("video-codec").value = videoPreference;
-    publishSessionView();
-    if (connection.wanted && connection.socket && !connection.switching) reopenDesktop();
-  });
   listen(element("video-codec"), "change", () => {
-    savedCodec = videoCodecs.find(codec => codec === element("video-codec").value) ?? "auto";
-    savePreference(videoCodecKey, savedCodec);
-    videoPreference = compatibleCodec();
+    videoPreference = videoCodecs.find(codec => codec === element("video-codec").value) ?? "auto";
+    savePreference(videoCodecKey, videoPreference);
     element("video-codec").value = videoPreference;
     if (ready) { closeVideo(); requestPreferredVideo(); }
   });
@@ -2285,13 +2304,16 @@ export function createClient(options: ClientOptions = {}) {
     resetDecodeAttempt();
     if (ready) { closeVideo(); requestPreferredVideo(); }
   });
-  listen(element("stream-strategy"), "change", () => {
-    strategyPreference = streamStrategy(element("stream-strategy").value);
-    saveStreamStrategy(strategyPreference);
-    configureStreamStrategy();
+  function changeStreamOptions() {
+    quality = videoQualities.find(v => v === element("video-quality").value) ?? "auto";
+    fps = frameRates.find(v => v === element("frame-rate").value) ?? "60";
+    saveStreamOptions(quality, fps);
+    configureStream();
     configureVideoScale();
     publishSessionView();
-  });
+  }
+  listen(element("video-quality"), "change", changeStreamOptions);
+  listen(element("frame-rate"), "change", changeStreamOptions);
 
   listen(window,"storage",({key,newValue}) => {
     if (key === macCursorKey || key === null) {
@@ -2303,7 +2325,7 @@ export function createClient(options: ClientOptions = {}) {
       updateKeyboardCapture();
     }
     const field = key === videoCodecKey ? "video-codec" : key === encoderBackendKey ? "encoder-backend" :
-      key === streamStrategyKey ? "stream-strategy" : null;
+      key === videoQualityKey ? "video-quality" : key === frameRateKey ? "frame-rate" : null;
     if (!field || !newValue) return;
     const select = element(field);
     if (select.value !== newValue && Array.from(select.options).some(o => !o.disabled && o.value === newValue)) {
@@ -2322,7 +2344,6 @@ export function createClient(options: ClientOptions = {}) {
       requestPreferredVideo();
       return;
     }
-    if (transportPreference === "webrtc") return;
     closeVideo();
     if (document.hidden) { waitingForBackend = true; return; }
     if (backendSelection && activeBackend && decodeAttempt.failures < (invalidConfig ? 1 : 3)) {
@@ -2663,7 +2684,7 @@ export function createClient(options: ClientOptions = {}) {
   listen(window, "keydown", (event) => {
     if (mobile?.isTouch() && !event.defaultPrevented && event.target === document.body &&
         !options.isToolsOpen?.() && !document.querySelector(".settings-shell.is-open") &&
-        (!lightBookEnabled || element("mobile-shortcuts").dataset.panel === "trackpad")) {
+        (!lightBookEnabled || ["closed","trackpad"].includes(element("mobile-shortcuts").dataset.panel ?? ""))) {
       hardwareKey(event);
     }
   });
@@ -2716,11 +2737,6 @@ export function createClient(options: ClientOptions = {}) {
   });
   listen(canvas, "compositionstart", (event) => { if (usesRemoteInput() || nativeInput.active() || nativeInput.acquiring()) { event.preventDefault();return; } composing = true; release(); });
   listen(canvas, "compositionend", (event) => { composing = false;if (!usesRemoteInput() && !nativeInput.active() && !nativeInput.acquiring()) commitInputText(event.data); });
-  if (textBox) {
-    listen(textBox, "compositionstart", () => { composing = true; });
-    listen(textBox, "compositionend", () => { composing = false; });
-    listen(textBox, "blur", () => { composing = false; });
-  }
   listen(document,"pointerdown",()=>{clipboardKeyEvent=null;},{capture:true});
   // Native browser/Electron menu accelerators can invoke Copy/Cut without
   // delivering the matching keydown. Never copy the hidden IME sentinel.
@@ -2831,10 +2847,12 @@ export function createClient(options: ClientOptions = {}) {
         } finally {
           enteringFullscreen = false;
         }
-        viewport.classList.toggle("fit", true);
         synchronizeFullscreen();
       } else {
-        if (mode !== windowMode) lastAutoResolution = lastRequestedSize = null;
+        if (mode !== windowMode) {
+          lastAutoResolution = lastRequestedSize = null;
+          pendingPreset = presetFallback = undefined;
+        }
         windowMode = mode;
         androidWindow?.exit();
         fullscreenFallback = false;
@@ -2852,29 +2870,26 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
   function updateDisplayMode() {
-    viewport.classList.toggle("fit", mobileLandscape || isDesktopFullscreen() || containCanvas());
     configureVideoScale();
     publishSessionView();
     updateCanvasDensity();
     const mode = isDesktopFullscreen() ? "fullscreen" : windowMode;
     element("mode-fit").setAttribute("aria-pressed", String(mode === "fit"));
-    element("mode-actual").setAttribute("aria-pressed", String(mode === "actual"));
+    element("mode-actual").setAttribute("aria-pressed", String(mode === "original"));
     element("fullscreen").setAttribute("aria-pressed", String(mode === "fullscreen"));
-    setText("display-mode", mode === "actual" && !containCanvas() ? "原始大小 · 按设定分辨率 1:1 显示" : mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : mode !== "fit" ? translate("当前桌面") + " · " + sourceWidth + " × " + sourceHeight : "适应窗口");
+    setText("display-mode", mode === "fullscreen" ? "全屏 · Ctrl+Alt+Shift+Esc 释放键盘" : mode !== "fit" ? translate("当前桌面") + " · " + sourceWidth + " × " + sourceHeight : "适应窗口");
     for (const attribute of ["aria-label", "title", "data-tip"]) element("fullscreen").setAttribute(attribute, translate(mode === "fullscreen" ? "退出全屏" : "全屏"));
   }
   function restoreOriginalDisplay() {
-    void displayMode(mobile?.isTouch() ? "actual" : "original", true);
+    void displayMode("original", true);
   }
   listen(element("mode-fit"), "click", () => {
     if (followsWindow()) restoreOriginalDisplay();
     else void displayMode("fit");
   });
-  listen(element("mode-actual"), "click", () => {
-    if (!isMobilePlatform() && !followsWindow() && windowMode === "actual") void displayMode("original");
-    else void displayMode("actual", true);
-  });
+  listen(element("mode-actual"), "click", restoreOriginalDisplay);
   function finishViewport() {
+    pendingPreset = undefined;
     cancelTimer(viewportTimeout);
     viewportTimeout = null;
     if (pendingSurface) {
@@ -2887,8 +2902,13 @@ export function createClient(options: ClientOptions = {}) {
     if (nativeViewport && (lockScreenEpoch !== null || viewportTimeout !== null)) return false;
     const sent = send({type:"resize", width, height, ...(scale ? {scale} : {}),
       ...(nativeViewport ? {viewport:true, id: ++viewportRequest} : {})});
+    if (sent && !nativeViewport && windowSource === "virtual") {
+      virtualOriginal ??= {width: sourceWidth, height: sourceHeight, scale: resizeScaleAvailable ? initialDisplayScale : undefined};
+    }
     if (sent && nativeViewport) {
       if (pendingSurface) finishViewport();
+      presetFallback = undefined;
+      if (windowMode === "manual" && !followsWindow()) pendingPreset = `${width} × ${height}`;
       canvas.setAttribute("aria-busy", "true");
       viewportTimeout = setTimeout(() => {
         viewportFailed();
@@ -2927,17 +2947,27 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
   function restoreDisplay() {
-    if (!nativeViewport) return;
+    cancelTimer(autoResizeTimer);
+    autoResizeTimer = null;
     lastAutoResolution = lastRequestedSize = null;
+    presetFallback = undefined;
     editingSize = false;
     finishViewport();
     ++viewportRequest;
-    release();
-    send({type:"restore_display"});
+    if (!ready || desktopPaused || lockScreenEpoch !== null) return;
+    if (nativeViewport) {
+      release();
+      send({type:"restore_display"});
+    } else if (windowSource === "virtual" && virtualOriginal && resizeAvailable) {
+      release();
+      // A resize can still be in flight even if the last painted dimensions
+      // match. Send the original size after it on the ordered control channel.
+      const {width, height, scale} = virtualOriginal;
+      if (requestSize(width, height, scale)) virtualOriginal = undefined;
+    }
     updateCanvasDensity();
     publishSessionView();
   }
-  listen(element("restore-display"), "click", restoreOriginalDisplay);
   function canAutoResize() {
     return ready && resizeAvailable && !desktopPaused && !enteringFullscreen && lockScreenEpoch === null &&
       !adjustingDisplay() && !mobile?.keyboardActive() && followsWindow() &&
@@ -2969,11 +2999,10 @@ export function createClient(options: ClientOptions = {}) {
     if (!canAutoResize()) return;
     const {width: viewWidth, height: viewHeight, bounds} = viewerSize();
     if (viewWidth <= 0 || viewHeight <= 0) return;
-    // The mobile layout has already debounced the measured keyboard inset.
-    // Include its settled height in the same deduplication as any window.
+    // viewerSize uses the resting viewport, independent of the input deck.
     const scaled = resizeScaleAvailable;
     const target = nativeViewport
-      ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale)
+      ? sharedDesktopResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, remoteMac, initialDisplayScale, mobilePlatform)
       : scaled ? (bounds
       ? mobileResolution(viewWidth, viewHeight, window.devicePixelRatio || 1)
       : captureResolution(viewWidth, viewHeight, window.devicePixelRatio || 1, resizeScales))
@@ -3067,32 +3096,6 @@ export function createClient(options: ClientOptions = {}) {
     if (!isDesktopFullscreen()) await displayMode("fullscreen");
     else { canvas.focus({ preventScroll: true }); await captureKeyboard(); }
   });
-  element("shortcut-key").replaceChildren();
-  for (const code of Object.keys(KEY_CODES)) {
-    const option = document.createElement("option");
-    option.value = code;
-    option.textContent = code;
-    element("shortcut-key").appendChild(option);
-  }
-  element("shortcut-key").value = "Enter";
-  listen(element("send-shortcut"), "click", () => {
-    if (!ready) return;
-    const mainKey = element("shortcut-key").value;
-    if (!Object.hasOwn(KEY_CODES, mainKey)) return;
-    const chord: number[] = [];
-    for (const [id, code] of [["shortcut-ctrl", "ControlLeft"], ["shortcut-alt", "AltLeft"], ["shortcut-shift", "ShiftLeft"], ["shortcut-super", "MetaLeft"]] as const) {
-      if (element(id).checked) chord.push(KEY_CODES[code]);
-    }
-    if (!chord.includes(KEY_CODES[mainKey])) chord.push(KEY_CODES[mainKey]);
-    if (isSecurityChord(chord)) {
-      requestSecurityOptions();
-      setToolsOpen(false, true);
-      return;
-    }
-    sendChord(chord);
-    message("组合键已发送到远程桌面。");
-    setToolsOpen(false, true);
-  });
   function isSecurityChord(chord: number[]) {
     return remoteWindows && chord.length === 3 && chord.includes(KEY_CODES.Delete)
       && (chord.includes(KEY_CODES.ControlLeft) || chord.includes(KEY_CODES.ControlRight))
@@ -3162,7 +3165,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     editingSize = false;
     release();
-    if (windowMode === "fit" || windowMode === "original") windowMode = "manual";
+    windowMode = "manual";
     fullscreenFit = false;
     updateDisplayMode();
     cancelTimer(autoResizeTimer);
@@ -3171,16 +3174,6 @@ export function createClient(options: ClientOptions = {}) {
     if (requestSize(width, height)) message("Resize requested; waiting for the server.");
     publishSessionView();
   });
-  if (textBox) {
-    listen(element("send-text"), "click", () => { if (!composing) typeText(textBox.value); });
-    listen(element("clipboard-get"), "click", () => {
-      clipboardPending = send({ type: "clipboard_get" });
-    });
-    listen(element("clipboard-set"), "click", () => {
-      if (validText(textBox.value) && send({ type: "clipboard_set", text: textBox.value })) message("Remote clipboard update requested.");
-    });
-    listen(element("paste-local"), "click", () => { localPasteShift = false; void clipboard.read(true, false, () => setToolsOpen(false, true)); });
-  }
 
   function destroy() {
     preview.destroy();
@@ -3302,6 +3295,12 @@ export function createClient(options: ClientOptions = {}) {
     move(point: { x: number; y: number }) {
       pictureZoom.reveal(point);
       cursor.moveNormalized(point.x, point.y);
+      // Touch samples already follow the digitizer. On a Mac send the
+      // absolute point in this turn, even if video rendering misses a vsync.
+      if (remoteMac && mobilePlatform) {
+        send({ type: "move", ...point });
+        return;
+      }
       pendingTrackpadMove = point;
       if (trackpadMoveFrame === null) trackpadMoveFrame = requestAnimationFrame(flushTrackpadMove);
     },
@@ -3322,6 +3321,11 @@ export function createClient(options: ClientOptions = {}) {
     ...trackpadOptions, root: element("mobile-shortcuts"), active: () => lightBookEnabled, zoom: zoomRemoteContent, release,
     key(code, pressed) {
       if (!Object.hasOwn(KEY_CODES, code) || !ready || desktopPaused) return false;
+      if (remoteMac && code === "PrintScreen") {
+        // macOS has no native Print Screen key.
+        if (pressed) sendChord([KEY_CODES.MetaLeft, KEY_CODES.ShiftLeft, KEY_CODES.Digit3]);
+        return false;
+      }
       const value = KEY_CODES[code];
       const modifier=[KEY_CODES.ControlLeft,KEY_CODES.ControlRight,KEY_CODES.MetaLeft,KEY_CODES.MetaRight].some(key=>keys.has(key));
       if(pressed&&(keys.has(KEY_CODES.ControlLeft)||keys.has(KEY_CODES.ControlRight))&&code==="KeyV"){
@@ -3332,8 +3336,9 @@ export function createClient(options: ClientOptions = {}) {
       return pressed ? pressKey(value) : liftKey(value);
     },
   });
-  const screenTrackpad = createTrackpadInput(canvas, {
-    ...trackpadOptions, active: screenTrackpadEnabled, touchOnly: true, picture: pictureZoom,
+  const screenTrackpad = createTrackpadInput(viewport, {
+    ...trackpadOptions, active: () => touchSurface() && !mobile?.touching(), touchOnly: true, picture: pictureZoom,
+    accepts: target => target === viewport || target === canvas,
     actionStarted: () => { mobile?.beginModifiedAction(); if (lightBookEnabled) lightBook?.usedModifiers(); },
     actionEnded: () => { if (lightBookEnabled) lightBook?.consumeLatches(); else mobile?.endModifiedAction(); },
   });
@@ -3362,7 +3367,7 @@ export function createClient(options: ClientOptions = {}) {
       sendChord(codes.map(code=>KEY_CODES[code]));
     },
     layout: () => {
-      if (mobileLandscape) syncLandscape();
+      if (mobileLandscape || dockOrientation !== undefined) syncLandscape();
       updateCanvasDensity(); pictureZoom.layout(); scheduleAutoResize(); scheduleVideoScale();
     },
   });
@@ -3393,7 +3398,13 @@ export function createClient(options: ClientOptions = {}) {
   else if (loading) void loading.then(startDesktop);
   else startDesktop();
   return {
-    destroy, disconnect, setLightBook, toggleLandscape, refreshDesktops,
+    destroy, disconnect, setLightBook, toggleLandscape, rotateMobile, refreshDesktops,
+    selectCustomResolution() {
+      cancelTimer(autoResizeTimer);
+      autoResizeTimer = null;
+      fullscreenFit = false;
+      void displayMode("manual");
+    },
     setMacCursor(mode: typeof macCursor) {
       if (!remoteMac || mode === macCursor) return;
       savePreference(macCursorKey, mode);

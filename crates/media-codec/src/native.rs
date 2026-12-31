@@ -23,7 +23,7 @@ enum Pixels {
     #[cfg(windows)]
     Shared(Arc<worker_protocol::windows_frame::Reader>),
     #[cfg(windows)]
-    Texture(OwnedHandle),
+    Texture(u8, Option<OwnedHandle>),
 }
 impl Pixels {
     fn bytes(&self) -> Option<&[u8]> {
@@ -34,7 +34,7 @@ impl Pixels {
             #[cfg(windows)]
             Self::Shared(frame) => Some(frame.pixels()),
             #[cfg(windows)]
-            Self::Texture(_) => None,
+            Self::Texture(..) => None,
         }
     }
 }
@@ -59,7 +59,7 @@ enum Surface<'a> {
     #[cfg(target_os = "linux")]
     Source(&'a [u8], (u32, u32)),
     #[cfg(windows)]
-    Texture(&'a OwnedHandle),
+    Texture(u8, Option<&'a OwnedHandle>),
 }
 type Driver = Box<dyn FnMut(Surface<'_>, u32, bool) -> Result<Vec<u8>>>;
 
@@ -110,10 +110,10 @@ pub(crate) fn open(
                                 )?);
                             }
                             #[cfg(windows)]
-                            if let Pixels::Texture(handle) = &req.rgba {
+                            if let Pixels::Texture(index, handle) = &req.rgba {
                                 ensure!(packed, "GPU texture import unavailable");
                                 return driver.as_mut().unwrap()(
-                                    Surface::Texture(handle),
+                                    Surface::Texture(*index, handle.as_ref()),
                                     req.rate.bitrate_bps,
                                     force_key,
                                 );
@@ -316,14 +316,9 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
                     encoder = Some(open(backend, settings, hevc, None)?);
                     Ok(Reply::Ready)
                 }
-                RequestRef::InitShared {
-                    backend,
-                    settings,
-                    handle,
-                } if encoder.is_none() => {
-                    wire::validate_settings(settings)?;
+                RequestRef::BindShared { handle } if shared.is_none() => {
+                    let settings = encoder.as_ref().context("missing encoder")?.settings;
                     let len = settings.width as usize * settings.height as usize * 4;
-                    encoder = Some(open(backend, settings, hevc, None)?);
                     shared = wire::windows_frame::Reader::open(handle, len)
                         .ok()
                         .map(Arc::new);
@@ -338,17 +333,31 @@ pub async fn worker_main(hevc: bool) -> Result<()> {
                     ensure!(encoder.request_keyframe(), "keyframe request not supported");
                     Ok(Reply::Ready)
                 }
-                RequestRef::Texture { handle, rate } => {
+                RequestRef::Texture {
+                    index,
+                    handle,
+                    rate,
+                } => {
                     let encoder = encoder.as_mut().context("missing encoder")?;
+                    let texture = if let Some(handle) = handle {
+                        ensure!(
+                            handle > 0 && handle <= isize::MAX as u64,
+                            "invalid texture handle"
+                        );
+                        // SAFETY: the parent transferred ownership of this duplicated
+                        // handle. D3D keeps its own reference after the first import.
+                        Some(unsafe { OwnedHandle::from_raw_handle(handle as usize as _) })
+                    } else {
+                        None
+                    };
                     ensure!(
-                        handle > 0 && handle <= isize::MAX as u64,
-                        "invalid texture handle"
+                        (index as usize) < crate::texture::SLOT_COUNT,
+                        "invalid texture slot"
                     );
-                    // SAFETY: the parent duplicates a new NT handle into this worker for
-                    // exactly one request. It is closed after the driver call or on error.
-                    let texture = unsafe { OwnedHandle::from_raw_handle(handle as usize as _) };
                     encoder.set_rate(rate)?;
-                    let frame = encoder.encode_input(Pixels::Texture(texture)).await?;
+                    let frame = encoder
+                        .encode_input(Pixels::Texture(index, texture))
+                        .await?;
                     Ok(Reply::Frame {
                         data: frame.data,
                         key: frame.key,

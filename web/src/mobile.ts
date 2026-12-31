@@ -1,5 +1,5 @@
 import { pictureScrollDelta } from "./picture-geometry";
-import { createTouchPair, type TouchPairSample } from "./touch-pair";
+import { createTouchPair, picturePinch, type TouchPairSample } from "./touch-pair";
 import { captureResolution, LEGACY_SCALES } from "./resolution";
 import { isIPadPlatform, isMobilePlatform } from "./platform";
 
@@ -99,6 +99,11 @@ export function createMobileControls(options: MobileOptions) {
   const { canvas, viewport, input, tabletInput, bar, toggle } = options;
   const floating = viewport.querySelector?.<HTMLButtonElement>("#tools-toggle");
   const docked = () => !!options.lightBook?.();
+  const rail = bar.querySelector?.<HTMLElement>(".mobile-rail");
+  const deck = bar.querySelector?.<HTMLElement>("#input-deck");
+  const inputOpen = () => docked() && !!rail && bar.dataset.panel !== "closed" && bar.dataset.panel !== "settings";
+  let restingBounds: {top:number; left:number; width:number; height:number; bar:number} | undefined;
+  let visibleBounds: {top:number; left:number; right:number; bottom:number} | undefined;
   const lifecycle = new AbortController();
   const coarse = window.matchMedia?.("(any-pointer: coarse)");
   let touch = isMobilePlatform();
@@ -112,15 +117,13 @@ export function createMobileControls(options: MobileOptions) {
   let closingTimer: ReturnType<typeof setTimeout> | null = null;
   let keyboardReference = 0;
   let fullFrame = { width: window.innerWidth, height: window.innerHeight };
+  // At most one measurement per orientation. Keep it in this session only:
+  // system keyboards, suggestions and the browser accessory can all change.
+  type InputHeight = { width: number; height: number; body: number; compact: boolean };
+  const inputHeights = new Map<boolean, InputHeight>();
+  let handoff: (InputHeight & { rotated: boolean; timer: ReturnType<typeof setTimeout> }) | undefined;
   let keyboardWasVisible = false;
   let restoredScroll = false;
-  // IME size is specific to this device and posture, unlike account preferences.
-  // Keep one sample per form factor so folding and unfolding can reuse both.
-  let imeFrame = "";
-  let imeHeight = 0;
-  const imeCache = (width: number) => width >= 540 ? "lightos-ime-wide" : "lightos-ime-narrow";
-  let pendingInset = 0;
-  let measurement: ReturnType<typeof setTimeout> | null = null;
   const systemPanel = () => docked() && bar.dataset?.system === "true" && bar.dataset.panel === "keyboard";
   const sticky = new Set<string>();
   const applied = new Set<string>();
@@ -171,7 +174,7 @@ export function createMobileControls(options: MobileOptions) {
     if (options.fullscreenRotate) options.fullscreenRotate.hidden = true;
   }
   function revealFullscreenExit() {
-    if (!touch || !fullscreen || options.landscape?.() || disposed || !options.fullscreenExit) return;
+    if (!touch || !fullscreen || docked() || options.landscape?.() || disposed || !options.fullscreenExit) return;
     hideFullscreenExit();
     options.fullscreenExit.hidden = false;
     if (options.fullscreenRotate) options.fullscreenRotate.hidden = false;
@@ -234,7 +237,7 @@ export function createMobileControls(options: MobileOptions) {
     const width = window.innerWidth;
     // Some hosts animate the resize in small steps. Keep the original height
     // from the first step, even before the keyboard visibility threshold.
-    const obscured = (focused() || closingTimer !== null || bar.contains?.(document.activeElement)) && fullFrame.width === width
+    const obscured = (focused() || inputOpen() || closingTimer !== null || bar.contains?.(document.activeElement)) && fullFrame.width === width
       && window.innerHeight < fullFrame.height;
     if (!obscured) fullFrame = { width, height: window.innerHeight };
     return { ...fullFrame, left: 0, top: 0 };
@@ -244,6 +247,92 @@ export function createMobileControls(options: MobileOptions) {
     if (bar.hidden) return 0;
     const rect = bar.getBoundingClientRect();
     return options.landscape?.() && options.rotated?.() ? rect.width : rect.height;
+  }
+
+  // Keep the resting display rectangle independent of the software keyboard.
+  // Only the rail and physical safe areas take space from the remote viewport.
+  function layoutDock(bounds: ReturnType<typeof geometry>, top: number, inset: number) {
+    if (!rail || !deck) return;
+    const rotated = !!options.rotated?.();
+    const wide = rotated ? bounds.height > bounds.width : bounds.width > bounds.height;
+    bar.dataset.wide = String(wide);
+    // Match the visible top of the system toolbar, including any accessory,
+    // shortcut row and safe area. Never measure the shrinking IME on blur.
+    const widthInLayout = rotated ? bounds.height : bounds.width;
+    const saved = inputHeights.get(wide);
+    const measured = saved?.width === widthInLayout ? saved : undefined;
+    const native = systemPanel();
+    if (handoff && (rotated !== handoff.rotated || bounds.width !== handoff.width || !focused() || inset >= handoff.body - 1)) endHandoff();
+    const preset = native ? handoff : measured;
+    const compact = preset?.compact ?? (native && bounds.height - inset < 132);
+    bar.dataset.compactIme = String(inputOpen() && compact);
+    if (preset) deck.style.setProperty("--input-height", preset.height+"px");
+    else deck.style.removeProperty("--input-height");
+
+    // Landscape Safari can leave just a few pixels between its tabs and
+    // keyboard. Keep the entire strip available as soon as Done is tapped.
+    const nativeIme = native && inset > 80;
+    const nativeTop = nativeIme ? Math.round(deck.getBoundingClientRect().top - top) : 0;
+    const obscured = nativeIme && nativeTop < 0;
+    bar.dataset.imeObscured = String(obscured);
+    if (nativeIme && focused() && !handoff) {
+      const height = obscured ? inset : bounds.height - nativeTop;
+      // The native IME stays in physical device axes even if the app has rotated.
+      if (height > 0 && height <= bounds.height) {
+        inputHeights.set(bounds.width > bounds.height, { width: bounds.width, height, body: inset, compact });
+      }
+    }
+    const box = rail.getBoundingClientRect();
+    const style = window.getComputedStyle(viewport);
+    const insetLeft = parseFloat(style.paddingLeft) || 0;
+    const insetRight = parseFloat(style.paddingRight) || 0;
+    // iOS can report the same horizontal inset on both edges. When flipped,
+    // move the middle buttons clear of the cutout within the rail itself.
+    const angle = window.screen?.orientation?.angle || window.orientation || 0;
+    const onRight = insetRight > insetLeft || (insetRight === insetLeft && (angle === 270 || angle === -90));
+    if (!rotated && wide && (insetLeft || insetRight)) bar.dataset.cutoutSide = onRight ? "right" : "left";
+    else delete bar.dataset.cutoutSide;
+    const left = rotated && !wide ? box.width : insetLeft;
+    const right = !rotated && wide ? box.width : insetRight;
+    const railAtBottom = rotated ? wide : !wide;
+    const bottom = railAtBottom ? box.height : parseFloat(style.paddingBottom) || 0;
+    const start = parseFloat(style.paddingTop) || 0;
+    const width = Math.max(0, bounds.width - left - right);
+    const height = Math.max(0, bounds.height - start - bottom);
+    restingBounds = {left, top: start + top, width, height, bar:0};
+    viewport.style.setProperty("--picture-left", left+"px");
+    viewport.style.setProperty("--picture-top", start+"px");
+    viewport.style.setProperty("--picture-width", width+"px");
+    viewport.style.setProperty("--picture-height", height+"px");
+
+    const area = {left, top: start+top, right:left+width, bottom:start+top+height};
+    let x = 0, y = 0;
+    if (inputOpen()) {
+      const edge = deck.getBoundingClientRect();
+      const free = rotated && !systemPanel() ? bounds.width - edge.right : edge.top - top;
+      // Keep only whole controls above the deck. Hiding the rail visually
+      // must not change its measured width or height in the resting layout.
+      bar.dataset.inputRail = wide && !(rotated && systemPanel()) && free >= 112 ? "pair" : "hidden";
+      rail.style.setProperty("--rail-room", Math.max(0,free)+"px");
+      // A system IME is always in device axes, even in a portrait-locked
+      // browser where the PC keys and touchpad can rotate with the picture.
+      if (rotated && !systemPanel()) {
+        area.left = Math.max(left, edge.right);
+        x = Math.max(0, area.left - (left + (width - canvas.offsetHeight) / 2));
+      } else {
+        area.bottom = Math.min(area.bottom, obscured ? top + bounds.height - inset : edge.top);
+        const pictureHeight = rotated ? canvas.offsetWidth : canvas.offsetHeight;
+        y = Math.min(0, area.bottom - (area.top + (height + pictureHeight) / 2));
+      }
+    } else {
+      delete bar.dataset.inputRail;
+      rail.style.removeProperty("--rail-room");
+    }
+    // Leave the zoom/rotation transform untouched. Positioning the real canvas
+    // keeps hit testing, remote pointer coordinates and overlays in sync.
+    viewport.style.setProperty("--picture-x", x+"px");
+    viewport.style.setProperty("--picture-y", y+"px");
+    visibleBounds = area;
   }
 
   function layout() {
@@ -278,50 +367,6 @@ export function createMobileControls(options: MobileOptions) {
       top = Math.max(0, visualBounds().top);
     }
     viewport.classList.toggle("compact-mobile", bounds.height <= 500);
-    const frameKey = `${bounds.width}x${bounds.height}@${window.devicePixelRatio}`;
-    if (docked() && frameKey !== imeFrame) {
-      imeFrame = frameKey;
-      // Safari already subtracts its address bar from the layout viewport.
-      // The first system keyboard still includes a form accessory row.
-      const browserInsets = (window.screen?.height ?? 0) - bounds.height;
-      viewport.classList.toggle("iphone-browser", /iPhone/.test(window.navigator?.userAgent ?? "") &&
-        bounds.width < bounds.height && browserInsets > 80);
-      imeHeight = 0;
-      pendingInset = 0;
-      if (measurement !== null) clearTimeout(measurement);
-      measurement = null;
-      try {
-        const saved = JSON.parse(localStorage.getItem(imeCache(bounds.width)) ?? "null");
-        if (saved?.frame === frameKey && Number.isInteger(saved.height) && saved.height > 80 && saved.height < bounds.height - 100) {
-          imeHeight = saved.height;
-        }
-      } catch { /* The host may disable local storage. */ }
-      if (imeHeight) viewport.style.setProperty("--measured-ime", imeHeight + "px");
-      else viewport.style.removeProperty?.("--measured-ime");
-    }
-    // A resizing WebView can report both the old visual-viewport inset and
-    // the new window height in one frame. Never lay out the desktop from it.
-    const candidate = systemPanel() && focused() && inset > 80 && inset < bounds.height - 100 &&
-      Math.abs(inset - imeHeight) > 1 ? Math.round(inset) : 0;
-    // Scrolling and video layout updates can continue after the keyboard
-    // settles. Restart the measurement only when the inset itself changes.
-    if (candidate !== pendingInset) {
-      pendingInset = candidate;
-      if (measurement !== null) clearTimeout(measurement);
-      measurement = candidate ? setTimeout(() => {
-        measurement = null;
-        pendingInset = 0;
-        if (disposed || !systemPanel() || !focused() || frameKey !== imeFrame || bounds.width !== window.innerWidth) return;
-        const current = bounds.height - Math.min(visualBounds().height, window.innerHeight);
-        if (Math.abs(current - candidate) > 1) { requestLayout(); return; }
-        imeHeight = candidate;
-        viewport.style.setProperty("--measured-ime", imeHeight + "px");
-        try {
-          localStorage.setItem(imeCache(bounds.width), JSON.stringify({ frame: frameKey, height: imeHeight }));
-        } catch { /* Retain the measurement for this session. */ }
-        requestLayout();
-      }, 130) : null;
-    }
     const editing = docked() && inset > 80 && bar.contains?.(document.activeElement);
     viewport.classList.toggle("editing-settings", !!editing);
     viewport.style.setProperty("--mobile-height", `${bounds.height}px`);
@@ -337,13 +382,17 @@ export function createMobileControls(options: MobileOptions) {
     const keyboardVisible = docked() ? systemPanel() && inset > 80 :
       inset > 80 || ((focused() || closingTimer !== null) && bounds.height < keyboardReference - 80);
     viewport.classList.toggle("software-keyboard-visible", keyboardVisible);
-    // Only the local keyboard can change the space reserved for the dock.
-    // A negotiated display mode must not move the controls between tabs.
-    viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
+    if (docked() && rail) {
+      layoutDock(bounds, top, inset);
+    } else {
+      restingBounds = visibleBounds = undefined;
+      viewport.style.setProperty("--mobile-bar-height", `${barHeight()}px`);
+    }
     options.layout();
   }
 
   function contentBounds() {
+    if (docked() && restingBounds) return restingBounds;
     const bounds = geometry();
     if (options.landscape?.() && options.rotated?.()) {
       const barWidth = barHeight();
@@ -374,7 +423,31 @@ export function createMobileControls(options: MobileOptions) {
     else requestLayout();
   }
 
+  function endHandoff() {
+    if (handoff) clearTimeout(handoff.timer);
+    handoff = undefined;
+  }
+
+  // WebKit can paint the selected tab before it reports the IME inset. Reserve
+  // the outgoing deck until the keyboard replaces it, including partial resizes.
+  function beginHandoff() {
+    endHandoff();
+    if (!deck || !docked() || !["trackpad", "pc"].includes(bar.dataset.panel ?? "")) return;
+    const rotated = !!options.rotated?.();
+    const size = rotated ? inputHeights.get(fullFrame.width > fullFrame.height) : {
+      width: window.innerWidth, height: deck.offsetHeight, compact: bar.dataset.compactIme === "true",
+      body: deck.querySelector<HTMLElement>(".dock-panel:not([hidden])")?.offsetHeight ?? 0,
+    };
+    if (!size?.body || size.width !== window.innerWidth) return;
+    handoff = {
+      ...size, rotated,
+      // Hardware keyboards and smaller IMEs may never reach the old height.
+      timer: setTimeout(() => { endHandoff(); requestLayout(); }, 650),
+    };
+  }
+
   function hideKeyboard() {
+    endHandoff();
     if (focused()) input.blur?.();
     if (tabletInput && document.activeElement === tabletInput) tabletInput.blur();
     composing = false;
@@ -388,9 +461,9 @@ export function createMobileControls(options: MobileOptions) {
   // Don't repurpose the software keyboard field or Android would open it on a picture tap.
   const needsHardwareFocus = () => !!tabletInput && (isIPadPlatform() || options.localHardwareInput?.()) &&
     options.ready() && !options.isToolsOpen() && !focused() && document.activeElement !== tabletInput &&
-    (!docked() || bar.dataset.panel === "trackpad");
+    (!docked() || bar.dataset.panel === "trackpad" || bar.dataset.panel === "closed");
   if (tabletInput) listen(window, "click", (event: MouseEvent) => {
-    if (!needsHardwareFocus() || !(event.target as Element)?.closest?.("#desktop,#lightbook-trackpad,#tab-trackpad")) return;
+    if (!needsHardwareFocus() || (event.target !== viewport && !(event.target as Element)?.closest?.("#desktop,#lightbook-trackpad,#tab-trackpad"))) return;
     resetField(tabletInput);
     tabletInput.focus({ preventScroll: true });
   });
@@ -407,6 +480,7 @@ export function createMobileControls(options: MobileOptions) {
     options.tools(false);
     if (options.lightBook?.()) options.composition?.();
     resetField();
+    beginHandoff();
     input.focus({ preventScroll: true });
     requestSoftwareKeyboard();
     update();
@@ -559,8 +633,7 @@ export function createMobileControls(options: MobileOptions) {
       } else waitForKeyboardClose();
     }
     // A visual viewport resize is delivered before paint. Place the
-    // toolbar in that same frame, while layout() still debounces any
-    // change to the desktop's reserved keyboard height.
+    // toolbar and move the picture together in that same frame.
     if (systemPanel() && focused() && fullFrame.width === window.innerWidth &&
         fullFrame.height - Math.min(window.innerHeight, visualBounds().height) > 80) {
       refreshLayout();
@@ -568,6 +641,7 @@ export function createMobileControls(options: MobileOptions) {
   }
 
   listen(input, "blur", () => {
+    endHandoff();
     composing = false;
     sticky.clear();
     waitForKeyboardClose();
@@ -653,10 +727,11 @@ export function createMobileControls(options: MobileOptions) {
     const [a, b] = [...activeTouches.values()];
     const next = snapshot ?? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
     const origin = gestureOrigin ?? centroid;
-    const distanceChanged = Math.abs(next.distance - origin.distance) > Math.max(8, origin.distance * .06);
-    const from = gestureMode === "pending" ? origin : centroid;
-    if (distanceChanged) gestureMode = "zoom";
-    else if (gestureMode === "pending" && Math.hypot(next.x - origin.x, next.y - origin.y) > 8) gestureMode = "scroll";
+    let from = gestureMode === "pending" ? origin : centroid;
+    if (gestureMode !== "zoom" && picturePinch(origin, next, gestureMode === "scroll")) {
+      from = { ...from, distance: origin.distance };
+      gestureMode = "zoom";
+    } else if (gestureMode === "pending" && Math.hypot(next.x - origin.x, next.y - origin.y) > 8) gestureMode = "scroll";
     if (gestureMode === "zoom" || gestureMode === "pan") {
       options.zoom?.gesture(from, next, gestureMode === "zoom" && from.distance > 0 ? next.distance / from.distance : 1);
     } else if (gestureMode === "scroll") {
@@ -666,7 +741,13 @@ export function createMobileControls(options: MobileOptions) {
     centroid = next;
   }
 
-  const nativePair = createTouchPair(canvas, {
+  // A direct touch may pick up a second finger from the letterbox. Capture
+  // that pointer on the same canvas as the first, also on pointer-only hosts.
+  listen(viewport, "pointerdown", (event: PointerEvent) => {
+    if (event.target === viewport && activeTouches.size) handlePointer(event, "down");
+  });
+  const nativePair = createTouchPair(viewport, {
+    accepts: target => target === viewport || target === canvas,
     enabled: () => options.ready() && (options.directTouch?.() ?? true),
     start(sample) {
       cancelHold();
@@ -790,6 +871,8 @@ export function createMobileControls(options: MobileOptions) {
   // Host-injected safe areas can change without a window resize. Observing
   // the content box also catches top/side padding and orientation changes.
   observer?.observe(viewport);
+  if (rail) observer?.observe(rail);
+  if (deck) observer?.observe(deck);
   observer?.observe(canvas);
   hideFullscreenExit();
   update();
@@ -797,6 +880,7 @@ export function createMobileControls(options: MobileOptions) {
   return {
     handlePointer, reset, update, setFullscreen, hideKeyboard, showKeyboard, beginModifiedAction, endModifiedAction, cancelTouches,
     landscapeChanged() {
+      endHandoff();
       if (closingTimer !== null) clearTimeout(closingTimer);
       closingTimer = null;
       keyboardWasVisible = false;
@@ -812,14 +896,15 @@ export function createMobileControls(options: MobileOptions) {
       if (!focused()) { resetField(); input.focus({ preventScroll: true }); }
       return true;
     },
-    keyboardActive: () => !docked() && touch && (focused() || closingTimer !== null),
+    keyboardActive: () => inputOpen() || ((!docked() || !!rail) && touch && (focused() || closingTimer !== null)),
+    visibleBounds: () => docked() ? visibleBounds : undefined,
+    landscapeFrame: () => fullFrame.width > fullFrame.height,
     touching: () => activeTouches.size > 0 || nativePair.active(),
     lostPointer: (id: number) => { if (nativePair.active()) activeTouches.delete(id); else if (activeTouches.has(id)) cancelTouches(); },
     bounds: () => touch || docked() ? contentBounds() : null,
     dispose() {
       reset();
       nativePair.dispose();
-      if (measurement !== null) clearTimeout(measurement);
       disposed = true;
       hideFullscreenExit();
       if (closingTimer !== null) clearTimeout(closingTimer);

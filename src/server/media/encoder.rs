@@ -288,10 +288,12 @@ impl Pipeline {
                 }
                 _ => false,
             }
-            && self
-                .encoder
-                .as_ref()
-                .is_some_and(|encoder| encoder.accepts_native());
+            // The Windows NVENC worker opens lazily inside encode(). Let
+            // it try the first GPU frame before allocating any RGBA image.
+            && self.encoder.as_ref().map_or_else(
+                || cfg!(windows) && self.selected == Some(EncoderBackend::Nvenc),
+                |encoder| encoder.accepts_native(),
+            );
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(demand) = &frame.texture_demand {
             demand.store(

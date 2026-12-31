@@ -1,0 +1,169 @@
+/* The rail belongs to the resting viewport. Input and actions sit on separate
+   layers, so neither is part of the size negotiated with the host. */
+#viewport.touch-desktop.lightbook-mode {
+  background: #000; padding: var(--lzc-safe-area-inset-top) var(--lzc-safe-area-inset-right) var(--lzc-safe-area-inset-bottom) var(--lzc-safe-area-inset-left);
+  width: var(--mobile-width,100vw); height: var(--mobile-height,100dvh); overflow: hidden;
+}
+#viewport.touch-desktop.lightbook-mode.fit #desktop {
+  position: absolute;
+  left: calc(var(--picture-left,0px) + var(--picture-width,100vw) / 2 + var(--picture-x,0px));
+  top: calc(var(--picture-top,0px) + var(--picture-height,100dvh) / 2 + var(--picture-y,0px));
+  translate: -50% -50%;
+  width: min(var(--picture-width,100vw), calc(var(--picture-height,100dvh) * var(--desktop-aspect,1.777778)));
+  max-height: none; height: auto;
+}
+#viewport.touch-desktop.lightbook-mode.picture-rotated.fit #desktop {
+  width: min(var(--picture-height), calc(var(--picture-width) * var(--desktop-aspect,1.777778)));
+}
+.touch-desktop .mobile-shortcuts {
+  --page: #000; --surface: #1b1b1e; --card: #141416; --control: #28282c;
+  --field: #252529; --text: #f4f4f5; --icon: #bdbdbf; --muted: #aaaab0;
+  --border: #29292d; --running: #32d478; --highlight: #5aa5ff;
+  --space-width: var(--mobile-width,100vw); --space-height: var(--mobile-height,100dvh);
+  --left: max(6px, var(--lzc-safe-area-inset-left)); --right: max(6px, var(--lzc-safe-area-inset-right));
+  --safe: max(8px, var(--lzc-safe-area-inset-bottom));
+  --rail-height: calc(62px + max(6px, var(--lzc-safe-area-inset-bottom)));
+  /* The side rail occupies the edge inset. The sheet and picture use the
+     same width, with no second gutter outside the buttons. */
+  --rail-width: max(76px, var(--lzc-safe-area-inset-right));
+  display: block; position: fixed; z-index: 12; left: var(--dock-left,0px); bottom: var(--keyboard-inset,0px);
+  width: var(--space-width); background: black; color: var(--text);
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.touch-desktop .mobile-shortcuts[data-deck=true] {
+  top: var(--dock-top,0px); bottom: auto; height: var(--space-height); background: transparent; pointer-events: none;
+}
+.touch-desktop.picture-rotated .mobile-shortcuts {
+  --space-width: var(--mobile-height); --space-height: var(--mobile-width);
+}
+.mobile-rail, .input-deck, .sheet-backdrop, .actions-sheet { pointer-events: auto; position: absolute; background: #000; }
+.mobile-rail {
+  left: 0; right: 0; bottom: 0; z-index: 2; display: flex; height: var(--rail-height);
+  padding: 0 var(--lzc-safe-area-inset-right) max(6px, var(--lzc-safe-area-inset-bottom)) var(--lzc-safe-area-inset-left);
+}
+[data-input-rail=hidden] .mobile-rail { visibility: hidden; }
+[data-wide=true][data-input-rail=pair] .mobile-rail { height: var(--rail-room); bottom: auto; padding-block: 0; }
+[data-input-rail=pair] .mobile-rail button:nth-child(-n+2) { display: none; }
+.mobile-rail[inert] { pointer-events: none; }
+.mobile-rail button {
+  flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; padding: 4px 2px; gap: 5px;
+  background: transparent; color: rgb(219 226 237 / 74%); font-size: 11.5px; font-weight: 450; line-height: 1.2; touch-action: manipulation;
+}
+.mobile-rail svg {
+  width: 24px; height: 24px; flex: none; color: #d7dfeb;
+  --tint: linear-gradient(to bottom, rgb(0 0 0 / 92%), rgb(0 0 0 / 69%));
+  -webkit-mask-image: var(--tint); mask-image: var(--tint);
+}
+.mobile-rail button:disabled { opacity: .56; }
+.mobile-rail button:is([aria-expanded=true],[aria-pressed=true]) { color: #61adf6; }
+.mobile-rail button:is([aria-expanded=true],[aria-pressed=true]) svg { color: inherit; }
+.mobile-rail button:active:not(:disabled) { background: transparent; opacity: .65; transition: none; }
+.sheet-heading a:active, .collapse-input:active { background: var(--pressed); }
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-rail svg { transition: transform 170ms var(--ease-out), color 125ms ease; }
+  .mobile-rail button:active:not(:disabled) svg { transform: scale(.93); transition-duration: 75ms; }
+}
+@media (prefers-contrast: more) {
+  .mobile-rail svg { -webkit-mask-image: none; mask-image: none; }
+  .mobile-rail button { color: #d7dfeb; }
+}
+[data-wide=true] .mobile-rail {
+  top: 0; left: auto; width: var(--rail-width); height: auto; flex-direction: column-reverse;
+  padding: var(--lzc-safe-area-inset-top) 0 var(--lzc-safe-area-inset-bottom);
+}
+/* Keep two buttons above and two below a right-hand camera cutout. */
+[data-cutout-side=right] .mobile-rail button { flex: 0 1 clamp(48px, calc(var(--space-height) * .15), 64px); }
+[data-cutout-side=right] #open-keyboard { margin-bottom: auto; }
+/* Keep room for rounded corners on the side opposite the cutout. */
+[data-cutout-side=left] .input-deck { --right: clamp(6px, var(--lzc-safe-area-inset-right), 16px); }
+[data-cutout-side=right] .input-deck { --left: clamp(6px, var(--lzc-safe-area-inset-left), 16px); }
+.input-deck {
+  --gap: clamp(2px, calc(var(--space-width) * .006), 4px);
+  --strip: 44px;
+  --fallback-body: min(clamp(282px, calc(var(--space-height) * .355), 380px), calc(var(--space-height) * .44));
+  inset: auto 0 0; z-index: 3; border-top: 1px solid #242427;
+}
+[data-wide=true] .input-deck { --fallback-body: min(calc(var(--space-height) * .49), 360px); }
+:is([data-panel=pc], [data-panel=trackpad]) .input-deck {
+  display: flex; flex-direction: column;
+  height: min(calc(var(--space-height) - var(--lzc-safe-area-inset-top) - 8px),
+    var(--input-height, calc(1px + var(--strip) + var(--fallback-body) + var(--safe))));
+}
+.input-deck .dock-shortcuts { flex: none; }
+[data-panel=keyboard] .input-deck {
+  bottom: var(--keyboard-inset,0px);
+  min-height: max(0px, calc(var(--input-height,0px) - var(--keyboard-inset,0px)));
+}
+.dock-strip {
+  display: flex; flex: none; align-items: stretch; height: var(--strip); padding: 0 var(--right) 0 var(--left);
+  background: #09090a; border-bottom: 1px solid #202023;
+}
+.dock-tabs { display: grid; flex: 1; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.dock-tabs button, .dock-strip .collapse-input {
+  font-size: 14px; font-weight: 500; color: #d5d5d9; background: transparent; line-height: 1.1;
+  padding: 0 4px; min-width: 0; border-radius: 0; touch-action: manipulation;
+}
+.dock-tabs span { display: inline-grid; align-items: center; position: relative; height: 100%; }
+.dock-tabs span::after { content: ""; position: absolute; bottom: 4px; inset-inline: 0; height: 2px; border-radius: 1px; background: transparent; }
+.dock-tabs [aria-selected=true] span { color: var(--highlight); }
+.dock-tabs [aria-selected=true] span::after { background: currentColor; }
+.dock-strip .collapse-input { width: 46px; flex: none; padding: 0; color: var(--icon); }
+.dock-panel { flex: 1; min-height: 0; padding: var(--gap) var(--right) var(--safe) var(--left); }
+#panel-keyboard { height: var(--safe); }
+.software-keyboard-visible #panel-keyboard { display: none; }
+[data-compact-ime=true] .input-deck { --strip: 32px; }
+[data-ime-obscured=true][data-panel=keyboard] .input-deck { visibility: hidden; }
+[data-compact-ime=true] .dock-strip button { font-size: 13px; min-height: 0; }
+[data-compact-ime=true] .dock-tabs span::after { bottom: 1px; }
+[data-compact-ime=true] .dock-shortcuts { display: none; }
+/* Landscape Safari floats its form controls above the IME inside the
+   reported viewport. Preserve a strip of picture even in the smallest view. */
+@supports (-webkit-touch-callout: none) {
+  .software-keyboard-visible:not(.picture-rotated) [data-wide=true][data-compact-ime=true] .input-deck {
+    padding-bottom: clamp(0px, calc(var(--space-height) - var(--keyboard-inset) - 54px), 60px);
+  }
+}
+/* CSS rotation only affects our controls. The native IME stays in device axes. */
+.picture-rotated [data-panel=keyboard] .input-deck {
+  inset: auto auto 0 0; width: var(--mobile-width); transform-origin: 0 100%;
+  transform: translateX(calc(var(--mobile-height) - var(--keyboard-inset))) rotate(-90deg);
+  --left: max(6px, var(--lzc-safe-area-left, env(safe-area-inset-left,0px)));
+  --right: max(6px, var(--lzc-safe-area-right, env(safe-area-inset-right,0px)));
+}
+.sheet-backdrop, .actions-sheet { visibility: hidden; }
+.sheet-backdrop { inset: 0; background: #0005; opacity: 0; }
+[data-panel=settings] .sheet-backdrop { opacity: 1; visibility: visible; }
+.actions-sheet {
+  --rest: translateY(100%); --position: translateY(var(--pull,0px));
+  transform: var(--rest);
+  display: flex; flex-direction: column; left: 0; right: 0; bottom: var(--rail-height);
+  height: min(520px, calc(var(--space-height) * .5), calc(var(--space-height) - var(--rail-height) - var(--lzc-safe-area-inset-top)));
+  border-radius: 22px 22px 0 0; border: 1px solid #29292b; border-bottom: none;
+  overflow: hidden; box-shadow: 0 -6px 26px #0004;
+}
+[data-panel=settings] .actions-sheet { transform: var(--position); visibility: visible; }
+[data-wide=true] .actions-sheet {
+  --rest: translateX(100%); --position: translateX(var(--pull,0px));
+  left: auto; right: var(--rail-width); top: 0; bottom: 0; width: min(380px,calc(100% - var(--rail-width) - var(--left)));
+  height: auto; border-radius: 18px 0 0 18px; padding-top: var(--lzc-safe-area-inset-top);
+}
+.sheet-heading {
+  flex: none; display: flex; align-items: center; justify-content: space-between; touch-action: none;
+  padding: 9px 16px 5px; position: relative;
+}
+.sheet-heading::before { content: ""; position: absolute; top: 6px; left: 50%; transform: translateX(-50%); width: 34px; height: 4px; border-radius: 3px; background: #474749; }
+[data-wide=true] .sheet-heading::before { top: 50%; left: 7px; transform: translateY(-50%); width: 4px; height: 28px; }
+.sheet-heading a { display: flex; gap: 8px; align-items: center; text-decoration: none; color: #eee; font-size: 15px; font-weight: 550; padding: 0 6px; min-height: 44px; }
+.sheet-heading button { min-height: 36px; width: 36px; padding: 0; border-radius: 50%; color: var(--icon); background: #1c1c1f; }
+.actions-sheet .dock-settings, .actions-sheet .dock-editor { flex: 1; min-height: 0; padding-inline: 12px; }
+.actions-sheet .dock-settings { touch-action: pan-y; }
+.actions-sheet { --card: #1c1c1e; --border: #353538; }
+.editing-settings .actions-sheet { bottom: var(--keyboard-inset); top: auto; max-height: calc(var(--space-height) - var(--keyboard-inset)); }
+/* Hide after the slide so rapid taps can reverse an in-flight transition. */
+@media (prefers-reduced-motion: no-preference) {
+  .sheet-backdrop { transition: opacity 200ms ease-out, visibility 0s 200ms; }
+  .actions-sheet { transition: transform 200ms cubic-bezier(.32,0,.67,1), visibility 0s 200ms; }
+  [data-panel=settings] .sheet-backdrop { transition-delay: 0s; }
+  [data-panel=settings] .actions-sheet { transition: transform 260ms var(--ease-out), visibility 0s; }
+}
+.actions-sheet[data-dragging] { transition: none; }

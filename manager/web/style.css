@@ -193,7 +193,7 @@ html:has(#device-settings[data-layout="page"][open]) { overflow: hidden; }
 .destructive-action { min-height: 44px; color: #a7212a; }
 :root[data-theme="dark"] .destructive-action, :root[data-theme="dark"] .settings-action.destructive-action { color: #ff969b; }
 .confirm-update.destructive-action { color: #fff; background: #a7212a; }
-.opening-desktop { height: 100dvh; background: #101115; display: grid; align-content: center; justify-items: center; }
+.opening-desktop { height: 100dvh; max-width: none; background: #101115; }
 .opening-desktop:has(canvas) { background: #000; }
 .opening-desktop canvas { width: 84px; height: 84px; }
 

@@ -73,11 +73,14 @@ impl Media<'_> {
         let settings = EncoderSettings {
             width,
             height,
-            fps: self.state.config.fps,
+            fps: self.nominal_fps(),
             quality: self.state.config.quality,
         };
         let (id, hevc) = (link.id, link.hevc);
-        let rate = link.rate(width, height, settings.fps, None, self.strategy);
+        let mut rate = link.rate(width, height, settings.fps, None, self.strategy);
+        if let Some(profile) = self.profile {
+            rate.bitrate_bps = profile.bitrate_bps;
+        }
         let hardware = self.pipeline.hardware.clone();
         let events = self.events.media.clone();
         let (send, reply) = oneshot::channel();

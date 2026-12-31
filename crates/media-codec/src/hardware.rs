@@ -357,6 +357,11 @@ struct Worker {
     shared: Option<wire::shared_frame::SharedFrame>,
     #[cfg(windows)]
     shared: Option<wire::windows_frame::Writer>,
+    #[cfg(windows)]
+    offer_shared: bool,
+    // Each new child starts with an empty set, including after a driver restart.
+    #[cfg(windows)]
+    textures: [Option<u64>; crate::texture::SLOT_COUNT],
     child: Child,
     input: FramedWrite<ChildStdin, LengthDelimitedCodec>,
     output: FramedRead<ChildStdout, LengthDelimitedCodec>,
@@ -367,6 +372,9 @@ impl Worker {
     fn spawn(factory: &HardwareEncoders, frame_size: Option<usize>) -> Result<Self> {
         let mut command = Command::new(&factory.path);
         if let Some(hevc) = factory.native_worker {
+            // The private worker serializes commands and already owns a
+            // separate GPU thread. It doesn't need a runtime thread per CPU.
+            command.env("TOKIO_WORKER_THREADS", "1");
             command.arg(if hevc {
                 "--internal-hevc-worker"
             } else {
@@ -432,6 +440,10 @@ impl Worker {
             shared,
             #[cfg(windows)]
             shared: None,
+            #[cfg(windows)]
+            offer_shared: factory.native_worker.is_some(),
+            #[cfg(windows)]
+            textures: [None; crate::texture::SLOT_COUNT],
             child,
             input,
             output,
@@ -548,14 +560,19 @@ impl VideoEncoder for HardwareEncoder {
                 "native texture transport unavailable"
             );
             self.ensure_worker().await?;
-            let mut result = self.submit_texture(&pixels).await;
+            let result = self.submit_texture(&pixels).await;
             if let Err(error) = &result
                 && self.restart_lost_worker(error)
             {
-                // The shared handle belonged to the previous process. A
-                // fresh encoder must import a new one and start with an IDR.
-                self.ensure_worker().await?;
-                result = self.submit_texture(&pixels).await;
+                // A terminated child can leave the shared surface locked.
+                // Skip this unsubmitted frame. The scheduler requests the
+                // latest capture and a new worker starts with an IDR.
+                pixels.retire();
+                return Ok(EncodedFrame {
+                    data: Vec::new(),
+                    key: false,
+                    codec: None,
+                });
             }
             if let Ok(encoded) = result {
                 return Ok(encoded);
@@ -619,6 +636,24 @@ impl HardwareEncoder {
     }
 
     async fn submit_pixels(&mut self, pixels: &[u8]) -> Result<EncodedFrame> {
+        // Most Windows GPU sessions never submit CPU pixels. Defer the
+        // pagefile section until the first RGBA frame, even if it comes
+        // after many texture frames. A failed offer keeps the inline path.
+        #[cfg(windows)]
+        if let Some(worker) = self.worker.as_mut()
+            && std::mem::take(&mut worker.offer_shared)
+            && let Ok((view, handle)) =
+                wire::windows_frame::Writer::new(&worker.child, pixels.len())
+        {
+            match worker
+                .exchange(Request::BindShared { handle }, self.factory.deadlines.init)
+                .await?
+            {
+                Reply::ReadySharedFrame => worker.shared = Some(view),
+                Reply::Ready => {}
+                _ => bail!("invalid shared-frame reply"),
+            }
+        }
         self.submit(Request::Frame {
             pixels,
             rate: self.rate,
@@ -627,17 +662,25 @@ impl HardwareEncoder {
     }
     #[cfg(windows)]
     async fn submit_texture(&mut self, pixels: &crate::NativePixelBuffer) -> Result<EncodedFrame> {
-        let child = &self
-            .worker
-            .as_ref()
-            .context("missing texture worker")?
-            .child;
-        let handle = pixels.duplicate(child)?;
-        self.submit(Request::Texture {
-            handle,
-            rate: self.rate,
-        })
-        .await
+        let worker = self.worker.as_ref().context("missing texture worker")?;
+        let index = pixels.index as usize;
+        let handle = if worker.textures[index] == Some(pixels.allocation) {
+            None
+        } else {
+            Some(pixels.duplicate(&worker.child)?)
+        };
+        let frame = self
+            .submit(Request::Texture {
+                index: pixels.index,
+                handle,
+                rate: self.rate,
+            })
+            .await?;
+        // Only acknowledge the import after the child has encoded this frame.
+        if let Some(worker) = self.worker.as_mut() {
+            worker.textures[index] = Some(pixels.allocation);
+        }
+        Ok(frame)
     }
 
     async fn ensure_worker(&mut self) -> Result<()> {
@@ -668,21 +711,6 @@ impl HardwareEncoder {
                     settings: self.settings,
                 },
             };
-            #[cfg(windows)]
-            let request = if self.factory.native_worker.is_some()
-                && self.device.is_none()
-                && let Ok((view, handle)) =
-                    wire::windows_frame::Writer::new(&worker.child, frame_size)
-            {
-                worker.shared = Some(view);
-                Request::InitShared {
-                    backend: self.backend,
-                    settings: self.settings,
-                    handle,
-                }
-            } else {
-                request
-            };
             let reply = worker
                 .exchange(request, self.factory.deadlines.init)
                 .await?;
@@ -690,7 +718,7 @@ impl HardwareEncoder {
                 matches!(reply, Reply::Ready | Reply::ReadySharedFrame),
                 "invalid codec initialization response"
             );
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if matches!(reply, Reply::ReadySharedFrame) {
                 ensure!(
                     worker.shared.is_some(),
@@ -701,7 +729,7 @@ impl HardwareEncoder {
                 // sending complete pixels over the compatible v1 protocol.
                 worker.shared = None;
             }
-            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             ensure!(
                 matches!(reply, Reply::Ready),
                 "unexpected shared-frame acknowledgement"

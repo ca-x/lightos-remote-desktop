@@ -156,7 +156,12 @@ pub struct Encoder {
     first: bool,
 }
 impl Encoder {
-    fn start(source: (u32, u32), target: (u32, u32), fps: u32) -> Result<Self> {
+    fn start(
+        source: (u32, u32),
+        target: (u32, u32),
+        fps: u32,
+        bitrate: Option<u32>,
+    ) -> Result<Self> {
         let (w, h) = target;
         ensure!(
             w.is_multiple_of(2)
@@ -180,15 +185,18 @@ impl Encoder {
             "frame-threads=1:scenecut=0:keyint=120:open-gop=0:hdr10=1:",
             "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
         );
-        let mut child = cmd
-            .kill_on_drop(true)
+        cmd.kill_on_drop(true)
             .args(["-nostdin", "-nostats", "-v", "error"])
             .args(["-f", "rawvideo", "-pixel_format", "x2rgb10le"])
             .args(["-video_size", &size, "-framerate", &rate])
             .args(["-probesize", "32", "-analyzeduration", "0", "-i", "pipe:0"])
             .args(["-map", "0:v:0", "-vf", &filter])
             .args(["-c:v", "libx265", "-profile:v", "main10"])
-            .args(["-preset", "ultrafast", "-tune", "zerolatency"])
+            .args(["-preset", "ultrafast", "-tune", "zerolatency"]);
+        if let Some(bps) = bitrate {
+            cmd.arg("-b:v").arg(bps.to_string());
+        }
+        let mut child = cmd
             .args(["-color_primaries", "bt2020", "-color_trc", "smpte2084"])
             .args([
                 "-colorspace",
@@ -222,6 +230,7 @@ impl Encoder {
         frame: &Frame,
         target: (u32, u32),
         fps: u32,
+        bitrate: Option<u32>,
     ) -> Result<EncodedFrame> {
         let source = (frame.width, frame.height);
         let pixels = frame.hdr.as_deref().context("HDR source changed")?;
@@ -233,7 +242,7 @@ impl Encoder {
             .as_ref()
             .is_none_or(|e| e.source != source || e.target != target)
         {
-            *slot = Some(Self::start(source, target, fps)?);
+            *slot = Some(Self::start(source, target, fps, bitrate)?);
         }
         let encoder = slot.as_mut().unwrap();
         tokio::time::timeout(Duration::from_secs(3), encoder.packet(pixels)).await?

@@ -237,9 +237,9 @@ test("menu view state does not republish on every frame and updates after real c
   assert.equal(views.at(-1).width, 1600);
   assert.equal(views.at(-1).height, 900);
   assert.equal(views.length, count + 1);
-  app.nodes["stream-strategy"].value = "quality_first";
-  app.nodes["stream-strategy"].fire("change");
-  assert.equal(views.at(-1).strategy, "quality_first");
+  app.nodes["video-quality"].value = "30";
+  app.nodes["video-quality"].fire("change");
+  assert.equal(views.at(-1).quality, "30");
 });
 
 test("portalled menus receive translated connection and desktop status while closed", () => {
@@ -357,7 +357,7 @@ for (const backend of ["macos", "windows"]) {
     assert.equal(new URL(physical.url).searchParams.has("initial_viewport"), false);
     desktopReady(physical, "physical", options);
     assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
-    assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+    assert.equal(app.nodes.viewport.classList.contains("fit"), true);
     const again = select("virtual");
     assert.equal(new URL(again.url).searchParams.has("initial_viewport"), false);
     desktopReady(again, "virtual", options);
@@ -416,7 +416,7 @@ test("desktop switch releases input, ignores old readiness and connects only aft
   assert.equal(app.nodes.desktop.hidden, true);
   assert.match(app.nodes["desktop-status"].textContent, /尚未确认/);
   desktopReady(socket);
-  assert.equal(app.nodes["send-text"].disabled, true);
+  assert.equal(app.nodes["keyboard-capture"].disabled, true);
   socket.finishClose();
   assert.equal(app.sockets.length, 2);
   const physical = app.sockets[1];
@@ -432,7 +432,7 @@ test("desktop switch releases input, ignores old readiness and connects only aft
   app.decodes[0].resolve(bitmap());
   await flush();
   assert.equal(app.nodes.desktop.hidden, false);
-  assert.equal(app.nodes["clipboard-get"].disabled, false);
+  assert.equal(app.nodes["keyboard-capture"].disabled, false);
 });
 
 test("stalled close reports failure within three seconds and ignores late callbacks", () => {
@@ -444,7 +444,7 @@ test("stalled close reports failure within three seconds and ignores late callba
   assert.equal(app.sockets.length, 1);
   assert.equal(app.tick(), 3000);
   assert.match(app.nodes["desktop-status"].textContent, /did not close within 3 seconds/);
-  assert.equal(app.nodes["send-text"].disabled, true);
+  assert.equal(app.nodes["keyboard-capture"].disabled, true);
   assert.equal(app.timers.size, 0);
   app.nodes.connection.fire("click");
   assert.equal(app.sockets.length, 2);
@@ -466,7 +466,7 @@ test("negotiated control release switches immediately without waiting for transp
   assert.equal(old.sent.at(-1).type, "disconnect");
   assert.equal(old.readyState, 1);
   assert.equal(app.sockets.length, 1);
-  assert.equal(app.nodes["send-text"].disabled, true);
+  assert.equal(app.nodes["keyboard-capture"].disabled, true);
   old.json({type:"released"});
   assert.equal(old.readyState, 2);
   assert.equal(app.sockets.length, 2);
@@ -528,7 +528,7 @@ test("a source selection recovers from a stalled close without reusing old input
   app.nodes["desktop-source"].fire("change");
   assert.equal(app.sockets.length, 2);
   assert.equal(new URL(app.sockets.at(-1).url).searchParams.get("desktop"), "virtual");
-  assert.equal(app.nodes["send-text"].disabled, true);
+  assert.equal(app.nodes["keyboard-capture"].disabled, true);
 });
 
 test("readiness timeout followed by a stalled close retries without concurrent sockets", () => {
@@ -638,7 +638,7 @@ test("failed physical connection can return virtual without enabling unconfirmed
   const failed = app.sockets.at(-1);
   failed.onerror();
   assert.match(app.nodes["desktop-status"].textContent, /失败/);
-  assert.equal(app.nodes["send-shortcut"].disabled, true);
+  assert.equal(app.nodes["keyboard-capture"].disabled, true);
   app.nodes["desktop-source"].value = "virtual";
   app.nodes["desktop-source"].fire("change");
   assert.equal(app.sockets.length, 2);
@@ -1003,8 +1003,9 @@ test("pending keyboard permission does not recapture while window remains unfocu
   assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "true");
 });
 
-test("capture releases on focus loss and fullscreen exit; composer sends arbitrary chord in reverse release order", async () => {
-  const app = harness();
+test("capture releases on focus loss and fullscreen exit, app switching releases keys in reverse order", async () => {
+  let controls;
+  const app = harness("/", new Map(), {onControls: state => controls = state});
   app.navigator.keyboard = { lock: async () => {}, unlock() {} };
   const socket = app.ready();
   app.nodes["keyboard-capture"].fire("click");
@@ -1018,21 +1019,13 @@ test("capture releases on focus loss and fullscreen exit; composer sends arbitra
   assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "true");
   await app.document.exitFullscreen();
   assert.equal(app.nodes["keyboard-capture"].attributes["aria-pressed"], "false");
-  app.nodes["shortcut-super"].checked = true;
-  app.nodes["shortcut-alt"].checked = true;
-  app.nodes["shortcut-key"].value = "F7";
   socket.sent.length = 0;
-  app.nodes["send-shortcut"].fire("click");
+  controls.switchApp(true);
   assert.deepEqual(socket.sent, [
     { type: "release" },
-    { type: "key", code: 56, pressed: true }, { type: "key", code: 125, pressed: true }, { type: "key", code: 65, pressed: true },
-    { type: "key", code: 65, pressed: false }, { type: "key", code: 125, pressed: false }, { type: "key", code: 56, pressed: false },
+    { type: "key", code: 56, pressed: true }, { type: "key", code: 42, pressed: true }, { type: "key", code: 15, pressed: true },
+    { type: "key", code: 15, pressed: false }, { type: "key", code: 42, pressed: false }, { type: "key", code: 56, pressed: false },
   ]);
-  assert.equal(app.nodes["shortcut-key"].children.length, Object.keys(app.run("KEY_CODES")).length);
-  socket.sent.length = 0;
-  app.nodes["shortcut-key"].value = "invalid";
-  app.nodes["send-shortcut"].fire("click");
-  assert.equal(socket.sent.length, 0);
 });
 
 test("toolbar counts drawn frames and matched monotonic RTT, clears metrics on disconnect", async () => {
@@ -1116,10 +1109,10 @@ test("video credit returns after decode, never before, and is session-scoped", a
   assert.equal(socket.sent.filter((command) => command.type === "frame_ack").length, 1);
 });
 
-test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior window mode", async () => {
+test("fit and original resolution both show the full desktop, including after fullscreen", async () => {
   const app = harness();
   const socket = app.ready();
-  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
   app.nodes.viewport.clientWidth = 941;
   app.nodes.viewport.clientHeight = 642;
@@ -1127,7 +1120,7 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
   assert.equal(app.timers.size, 0);
   app.nodes["mode-actual"].fire("click");
   await flush();
-  assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   app.nodes.fullscreen.fire("click");
   await flush();
@@ -1135,7 +1128,7 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   assert.equal(app.nodes.fullscreen.attributes["aria-pressed"], "true");
   await app.document.exitFullscreen();
-  assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   app.nodes["mode-fit"].fire("click");
   await flush();
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
@@ -1148,11 +1141,11 @@ test("display mode icons switch fit, 1:1 and fullscreen, restoring the prior win
   assert.match(app.nodes.message.textContent, /denied/);
   socket.json({ type: "ready", width: 2560, height: 1440, desktop: "physical",
     desktop_backend: "windows", viewport: true, resize: true });
-  app.nodes["restore-display"].fire("click");
+  app.nodes["mode-actual"].fire("click");
   await flush();
   assert.equal(socket.sent.at(-1).type, "restore_display");
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
-  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   const restored = socket.sent.length;
   app.nodes.viewport.clientWidth = 1230;
@@ -1180,7 +1173,7 @@ test("PC can turn fit off during a pending native resize without cropping or res
   app.nodes["mode-fit"].fire("click");
   assert.equal(socket.sent.at(-1).type, "restore_display");
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
-  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "false");
+  assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   socket.json({ type: "viewport", id: pending.id, error: "expired request" });
   app.nodes.viewport.clientWidth = 1200;
@@ -1194,7 +1187,7 @@ test("PC can turn fit off during a pending native resize without cropping or res
   assert.equal(app.nodes.desktop.attributes["aria-busy"], "false");
   assert.equal(app.timers.size, 0);
   app.nodes["mode-actual"].fire("click");
-  assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   app.nodes["mode-actual"].fire("click");
   assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
@@ -1203,7 +1196,7 @@ test("PC can turn fit off during a pending native resize without cropping or res
   assert.equal(socket.sent.filter(v => v.type === "resize").length, 2);
 });
 
-test("fullscreen temporarily follows browser resolution after actual-size mode, including Escape exit", async () => {
+test("fullscreen keeps the original desktop resolution, including Escape exit", async () => {
   const app = harness();
   const socket = app.ready();
   app.nodes["mode-actual"].fire("click");
@@ -1213,11 +1206,11 @@ test("fullscreen temporarily follows browser resolution after actual-size mode, 
   app.nodes.fullscreen.fire("click");
   await flush();
   assert.equal(app.nodes.fullscreen.attributes["aria-pressed"], "true");
-  app.tick();
-  assert.deepEqual(socket.sent.at(-1), { type: "resize", width: 1920, height: 1080 });
+  assert.equal(app.timers.size, 0);
+  assert.equal(socket.sent.some(command => command.type === "resize"), false);
   await app.document.exitFullscreen();
   assert.equal(app.nodes["mode-actual"].attributes["aria-pressed"], "true");
-  assert.equal(app.nodes.viewport.classList.contains("fit"), false);
+  assert.equal(app.nodes.viewport.classList.contains("fit"), true);
   assert.equal(app.timers.size, 0);
 });
 
@@ -1589,17 +1582,13 @@ test("composition and explicit Unicode text do not duplicate physical keys", () 
   app.nodes.desktop.fire("compositionstart");
   app.fireKey("KeyA", { isComposing: true });
   app.nodes.desktop.fire("compositionend", { data: "你好" });
-  app.nodes.text.value = "日本語 🎉";
-  app.nodes.text.fire("compositionstart");
-  app.nodes["send-text"].fire("click");
-  app.nodes.text.fire("compositionend");
-  app.nodes["send-text"].fire("click");
+  app.nodes.desktop.fire("compositionstart");
+  app.nodes.desktop.fire("compositionend", { data: "日本語 🎉" });
   assert.deepEqual(socket.sent.filter((command) => command.type === "text"), [
     { type: "text", text: "你好" }, { type: "text", text: "日本語 🎉" },
   ]);
   assert.equal(socket.sent.some((command) => command.type === "key"), false);
-  app.nodes.text.value = "界".repeat(6000);
-  app.nodes["send-text"].fire("click");
+  app.nodes.desktop.fire("compositionend", {data: "界".repeat(6000)});
   assert.equal(socket.sent.filter((command) => command.type === "text").length, 2);
 });
 
@@ -1683,22 +1672,21 @@ test("desktop starts with remote keys and can opt into local composition", () =>
   assert.equal(app.document.activeElement,app.nodes["mobile-input"]);
 });
 
-test("repeated shortcut sender uses atomic chords and restores desktop keyboard focus", () => {
-  const app = harness();
+test("repeated app switching uses atomic chords and keeps desktop keyboard focus", () => {
+  let controls;
+  const app = harness("/", new Map(), {onControls: state => controls = state});
   const socket = app.ready();
   socket.json({ type: "ready", width: 1280, height: 720, key_chords: true });
-  app.nodes["shortcut-ctrl"].checked = true;
-  app.nodes["shortcut-key"].value = "KeyA";
+  app.nodes.desktop.focus();
   socket.sent.length = 0;
   for (let i = 0; i < 30; i++) {
-    app.nodes["send-shortcut"].focus();
-    app.nodes["send-shortcut"].fire("click");
+    controls.switchApp();
     assert.equal(app.document.activeElement, app.nodes.desktop);
     app.fireKey("KeyX");
     app.window.fire("keyup", { code: "KeyX" });
   }
   assert.equal(socket.sent.filter(c => c.type === "chord").length, 30);
-  assert.deepEqual(socket.sent.find(c => c.type === "chord"), { type: "chord", codes: [29, 30] });
+  assert.deepEqual(socket.sent.find(c => c.type === "chord"), { type: "chord", codes: [56, 15] });
   assert.equal(socket.sent.filter(c => c.code === 45 && c.pressed === true).length, 30);
   assert.equal(socket.sent.filter(c => c.code === 45 && c.pressed === false).length, 30);
 });
@@ -1713,29 +1701,15 @@ test("negotiated mobile text paste uses the native clipboard and retains termina
   assert.equal(socket.sent.some(c => c.type === "text"), false);
 });
 
-test("clipboard is explicit, paste releases modifiers, and stale async reads are ignored", async () => {
+test("unsolicited clipboard data is ignored and paste releases modifiers", () => {
   const app = harness();
   const socket = app.ready();
   socket.json({ type: "clipboard", text: "unsolicited" });
-  assert.equal(app.nodes.text.value, "");
-  app.nodes["clipboard-get"].fire("click");
-  socket.json({ type: "clipboard", text: "<script>not markup</script>" });
-  assert.equal(app.nodes.text.value, "<script>not markup</script>");
-  app.nodes["clipboard-set"].fire("click");
-  assert.equal(socket.sent.at(-1).type, "clipboard_set");
+  assert.deepEqual(socket.sent, []);
   app.fireKey("ControlLeft", { ctrlKey: true });
   app.fireKey("KeyV", { ctrlKey: true });
   app.nodes.desktop.fire("paste", { clipboardData: { getData: () => "pasted" } });
   assert.deepEqual(socket.sent.slice(-2), [{ type: "release" }, { type: "text", text: "pasted" }]);
-  let resolveRead;
-  app.navigator.clipboard.readText = () => new Promise((resolve) => { resolveRead = resolve; });
-  app.nodes["paste-local"].fire("click");
-  socket.finishClose();
-  app.tick();
-  const next = app.ready();
-  resolveRead("stale");
-  await flush();
-  assert.deepEqual(next.sent, []);
 });
 
 test("resolution is explicit and validated", () => {
@@ -2141,11 +2115,12 @@ test("manual disconnect releases held input and BFCache restore reconnects once"
   assert.equal(app.timers.size, 0);
 });
 
-test("codec and streaming strategy default to automatic and invalid saved values are rejected", () => {
-  for (const storage of [new Map(), new Map([["lightos-desktop-video-codec", "invalid"], ["lightos-desktop-stream-strategy", "invalid"]])]) {
+test("stream defaults to automatic quality and 60 FPS and rejects invalid saved values", () => {
+  for (const storage of [new Map(), new Map([["lightos-desktop-video-codec", "invalid"], ["lightos-desktop-video-quality", "invalid"], ["lightos-desktop-frame-rate","120"]])]) {
     const app = harness("/", storage);
     assert.equal(app.nodes["video-codec"].value,"auto");
-    assert.equal(app.nodes["stream-strategy"].value,"auto");
+    assert.equal(app.nodes["video-quality"].value,"auto");
+    assert.equal(app.nodes["frame-rate"].value,"60");
   }
 });
 
@@ -2154,16 +2129,18 @@ test("manual JPEG and scheduling preferences persist and are sent on reconnect",
   const app = harness("/", storage);
   app.nodes["video-codec"].value = "jpeg";
   app.nodes["video-codec"].fire("change");
-  app.nodes["stream-strategy"].value = "data_saver";
-  app.nodes["stream-strategy"].fire("change");
+  app.nodes["video-quality"].value = "8";
+  app.nodes["video-quality"].fire("change");
   assert.equal(storage.get("lightos-desktop-video-codec"),"jpeg");
-  assert.equal(storage.get("lightos-desktop-stream-strategy"),"data_saver");
+  app.nodes["frame-rate"].value = "144";
+  app.nodes["frame-rate"].fire("change");
+  assert.equal(storage.get("lightos-desktop-video-quality"),"8");
   const next = harness("/", storage);
   const socket = next.sockets.at(-1);
   socket.open();
   socket.json({type:"ready",width:1280,height:720,frame_ack:true,frame_ids:true,stream_strategies_v2:true,video_codecs:["h264","jpeg"]});
   assert.ok(socket.sent.some(packet => packet.type === "video" && packet.codec === "jpeg"));
-  assert.ok(socket.sent.some(packet => packet.type === "video_flow" && packet.strategy === "data_saver"));
+  assert.ok(socket.sent.some(packet => packet.type === "video_flow" && packet.target_mbps === 8 && packet.fps === 144));
 });
 
 test("manual unsupported H264 reports JPEG fallback while preserving the preference", () => {
@@ -2178,13 +2155,13 @@ test("manual unsupported H264 reports JPEG fallback while preserving the prefere
   assert.equal(storage.get("lightos-desktop-video-codec"),"h264");
 });
 
- test("quality-first preference has a real option and survives reconnect", () => {
+ test("original quality survives reconnect independently of frame rate", () => {
   const storage=new Map();const app=harness("/",storage);
-  app.nodes["stream-strategy"].value="quality_first";app.nodes["stream-strategy"].fire("change");
-  assert.equal(storage.get("lightos-desktop-stream-strategy"),"quality_first");
+  app.nodes["video-quality"].value="30";app.nodes["video-quality"].fire("change");
+  assert.equal(storage.get("lightos-desktop-video-quality"),"30");
   const next=harness("/",storage);const socket=next.sockets.at(-1);socket.open();
   socket.json({type:"ready",width:1280,height:720,frame_ack:true,frame_ids:true});
-  assert.ok(socket.sent.some(packet=>packet.type==="video_flow"&&packet.strategy==="quality_first"));
+  assert.ok(socket.sent.some(packet=>packet.type==="video_flow"&&packet.target_mbps===30&&packet.fps===60&&packet.strategy==="quality_first"));
 });
 
 test("hardware backend defaults to auto, persists and is negotiated independently", () => {
@@ -2273,8 +2250,7 @@ test("desktop pause clears old video and input while preserving the connection f
   assert.match(app.nodes["desktop-status"].textContent, /locked/);
   const before = socket.sent.length;
   app.fireKey("KeyA");
-  app.nodes.text.value = "private";
-  app.nodes["send-text"].fire("click");
+  app.nodes.desktop.fire("compositionend", {data: "private"});
   assert.ok(socket.sent.slice(before).every((command) => command.type === "release"), "only input cleanup may pass while paused");
   const stale = bitmap();
   app.decodes[0].resolve(stale);
@@ -2321,24 +2297,24 @@ test("non-embedded backends retain a local pointer through resize and pause", ()
   assert.equal(app.nodes.desktop.style.values.cursor, "default");
 });
 
-test("fit negotiates encoding device pixels while original and quality-first request native video", async () => {
+test("desktop fit negotiates device pixels while original and explicit quality request native video", async () => {
   const app = harness("/", new Map(), {}, 2);
   app.nodes.viewport.clientWidth = 1280;
   app.nodes.viewport.clientHeight = 800;
   const socket = app.sockets.at(-1); socket.open();
   socket.json({ type: "ready", width: 3840, height: 2400, desktop: "physical", resize: false,
     frame_ack: true, frame_ids: true, video_scaling: true });
-  assert.deepEqual(socket.sent.find(p => p.type === "video_scale"), { type: "video_scale", max_size: { width: 2560, height: 1600 } });
+  assert.deepEqual(socket.sent.find(p => p.type === "video_scale"), { type: "video_scale", max_size: null });
   assert.equal(socket.sent.some(p => p.type === "resize"), false, "physical desktop mode is untouched");
   app.nodes["mode-actual"].fire("click"); await flush();
   assert.deepEqual(socket.sent.filter(p => p.type === "video_scale").at(-1).max_size, null);
   app.nodes["mode-fit"].fire("click"); await flush();
   assert.deepEqual(socket.sent.filter(p => p.type === "video_scale").at(-1).max_size, { width: 2560, height: 1600 });
-  app.nodes["stream-strategy"].value = "quality_first";
-  app.nodes["stream-strategy"].fire("change");
+  app.nodes["video-quality"].value = "30";
+  app.nodes["video-quality"].fire("change");
   assert.equal(socket.sent.filter(p => p.type === "video_scale").at(-1).max_size, null);
-  app.nodes["stream-strategy"].value = "auto";
-  app.nodes["stream-strategy"].fire("change");
+  app.nodes["video-quality"].value = "auto";
+  app.nodes["video-quality"].fire("change");
   app.window.devicePixelRatio = 1.25;
   app.mediaQueries.find(query => query.media === "(resolution: 2dppx)").fire("change");
   for (const [id, timer] of [...app.timers]) if (timer.delay === 90) { app.timers.delete(id); timer.callback(); }
@@ -2491,23 +2467,24 @@ test("a blocked audio resume times out, releases playback category and leaves vi
 });
 
 
-test("shortcut sender can still send Ctrl+Space without a dedicated input-method action", () => {
-  const app = harness();const socket = app.ready();
-  socket.json({ type: "ready", width:1280, height:720, key_chords:true });
-  app.nodes["shortcut-ctrl"].checked = true;
-  app.nodes["shortcut-key"].value = "Space";
-  app.nodes["send-shortcut"].fire("click");
+test("Mac input source shortcut sends Ctrl+Space only on an active desktop", () => {
+  let controls;
+  const app = harness("/",new Map(),{onControls:state => controls = state});
+  const socket = app.ready();
+  socket.json({ type: "ready", width:1280, height:720, desktop_backend:"macos", key_chords:true });
+  const send = controls.sendInputSourceShortcut;
+  send();
   assert.deepEqual(JSON.parse(JSON.stringify(socket.sent.filter(command=>command.type==="chord"))),[{type:"chord",codes:[29,57]}]);
   socket.json({ type:"desktop_state",available:false });
-  app.nodes["send-shortcut"].fire("click");
+  send();
   assert.equal(socket.sent.filter(command=>command.type==="chord").length,1);
   app.run("client.destroy()");
 });
 
 
-test("rotated mobile fullscreen negotiates landscape encoding bounds while controls retain their screen axes", async () => {
+test("rotated mobile fullscreen preserves source pixels while controls retain their screen axes", async () => {
   const app = harness("/", new Map(), {}, 2, 5, "Android");
-  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "true");
+  assert.equal(app.nodes["mode-fit"].attributes["aria-pressed"], "false");
   app.window.innerWidth=390; app.window.innerHeight=844;
   const socket=app.ready();
   socket.json({type:"ready",width:1280,height:720,desktop:"virtual",resize:false,frame_ack:true,frame_ids:true,video_scaling:true});
@@ -2515,7 +2492,7 @@ test("rotated mobile fullscreen negotiates landscape encoding bounds while contr
   app.nodes["mobile-fullscreen-rotate"].fire("click");await flush();
   for(const [id,timer] of [...app.timers]) if(timer.delay===90){app.timers.delete(id);timer.callback();}
   assert.equal(app.nodes.viewport.classList.contains("picture-rotated"),true);
-  assert.deepEqual(socket.sent.filter(p=>p.type==="video_scale").at(-1).max_size,{width:1688,height:780});
+  assert.equal(socket.sent.filter(p=>p.type==="video_scale").at(-1).max_size,null);
   app.run("client.destroy()");
 });
 

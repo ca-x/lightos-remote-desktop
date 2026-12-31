@@ -1,5 +1,12 @@
+/* The card must size against the available viewport. A centered auto row
+   shrinks to the content and subtracts the outer margins from the card. */
+.opening-desktop, .session-interruption {
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+  padding: max(12px, var(--lzc-safe-area-inset-top)) max(16px, var(--lzc-safe-area-inset-right))
+    max(12px, var(--lzc-safe-area-inset-bottom)) max(16px, var(--lzc-safe-area-inset-left));
+}
 .reconnect-card {
-  box-sizing: border-box; width: min(368px, 100% - 32px); max-height: calc(100% - 24px);
+  box-sizing: border-box; width: min(368px, 100%); max-height: 100%; overflow-wrap: anywhere;
   overflow: auto; overscroll-behavior: contain; text-align: left;
   border: 1px solid var(--border); border-radius: 18px; padding: 22px;
   background: var(--surface); color: var(--text, var(--ink)); box-shadow: 0 12px 44px #0003;
@@ -8,7 +15,7 @@
 .reconnect-card p { margin: 8px 0 0; font-size: 14px; text-wrap: pretty; line-height: 1.55; color: var(--secondary, var(--muted)); }
 .reconnect-card [role=status] { margin: 12px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .reconnect-card nav { display: flex; gap: 10px; margin-top: 20px; }
-.reconnect-card :is(button,a) { flex: 1; text-decoration: none; border: none; padding: 0 8px; min-height: 42px; display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 500; line-height: 1.25; font-size: 14px; border-radius: 10px; cursor: pointer; }
+.reconnect-card :is(button,a) { flex: 1; min-width: 0; text-align: center; text-decoration: none; border: none; padding: 0 8px; min-height: 42px; display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 500; line-height: 1.25; font-size: 14px; border-radius: 10px; cursor: pointer; }
 .reconnect-card a { color: inherit; background: var(--hover); }
 .reconnect-card button { color: var(--surface); background: var(--text, var(--ink)); }
 .reconnect-card button:disabled { opacity: .56; cursor: default; }
@@ -17,4 +24,8 @@
 @media (max-height:440px) {
   .reconnect-card { padding: 14px 18px; }
   .reconnect-card nav { margin-top: 12px; }
+}
+@media (max-height: 240px) {
+  .reconnect-card { padding-block: 10px; }
+  .reconnect-card :is(p, [role=status], nav) { margin-top: 6px; }
 }

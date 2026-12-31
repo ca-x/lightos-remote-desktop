@@ -11,6 +11,7 @@ pub(super) struct StreamKey {
     pub backend: Option<EncoderBackend>,
     pub epoch: u64,
     pub strategy: SchedulingStrategy,
+    pub profile: Option<StreamProfile>,
 }
 
 // One interval per metrics response. Latency percentiles separately retain
@@ -129,7 +130,7 @@ impl Media<'_> {
         let estimate = self.live_link().map(|link| link.estimate);
         let pipe = &self.pipeline;
         let nominal_fps = pipe.codec_clock(
-            self.state.config.fps,
+            self.nominal_fps(),
             pipe.encoder.as_ref().map_or((0, 0), |e| e.dimensions()),
             self.live_link().is_some_and(|link| link.hevc),
         );
@@ -162,7 +163,8 @@ impl Media<'_> {
         text(
             json!({"type":"pong","id":id,"windows_input_restricted": self.state.backend.windows_input_restricted(),"video_metrics":{
                 "scene":self.detail.activity.scene.label(),
-                "fps_limit":null,
+                "fps_limit":self.profile.map(|p| p.fps),
+                "target_bps":self.profile.map(|p| p.bitrate_bps),
                 "sample_ms":elapsed*1000.,
                 "capture_fps":(elapsed>=0.25&&capture>0).then_some(fps(captured)),
                 "capture":metrics.capture.summary(),"queue":metrics.queue.summary(),

@@ -20,18 +20,24 @@ export function createLightBookLegendLayout(root: HTMLElement) {
       catch { context = null; }
     }
     const density = Math.max(1, Math.min(4, window.devicePixelRatio || 1));
+    // Glyph metrics and CSS translations are in keyboard coordinates. Undo
+    // the mobile dock's quarter turn for every measurement, including SVGs.
+    const rotated = !!root.closest(".picture-rotated");
+    const local = (r: Bounds): Bounds => rotated
+      ? { left: r.top, right: r.bottom, top: -r.right, bottom: -r.left } : r;
     const updates: { element: HTMLElement; x: number; y: number }[] = [];
     for (const key of keyboard!.querySelectorAll<HTMLElement>("[data-lightbook-key]")) {
-      const box = key.getBoundingClientRect();
+      const box = local(key.getBoundingClientRect());
       const element = key.querySelector<HTMLElement>(".lightbook-legend");
-      if (!element || !box.width || !box.height) continue;
+      if (!element || box.right <= box.left || box.bottom <= box.top) continue;
       const parts: Bounds[] = [];
       for (const text of element.querySelectorAll<HTMLElement>(".lightbook-legend-text")) {
         const value = text.textContent ?? "";
-        const rect = text.getBoundingClientRect();
-        if (!value.trim() || !rect.height) continue;
-        const baseline = text.querySelector<HTMLElement>(".lightbook-baseline")?.getBoundingClientRect();
-        if (context && baseline) {
+        const rect = local(text.getBoundingClientRect());
+        if (!value.trim() || rect.bottom <= rect.top) continue;
+        const mark = text.querySelector<HTMLElement>(".lightbook-baseline");
+        if (context && mark) {
+          const baseline = local(mark.getBoundingClientRect());
           const style = getComputedStyle(text);
           const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
           // Match the actual font size and physical-pixel phase. TextMetrics
@@ -94,8 +100,8 @@ export function createLightBookLegendLayout(root: HTMLElement) {
           const style = getComputedStyle(shape);
           const stroke = style.stroke === "none" ? 0 : (parseFloat(style.strokeWidth) || 0) / 2;
           const dx = stroke * Math.hypot(matrix.a, matrix.c), dy = stroke * Math.hypot(matrix.b, matrix.d);
-          parts.push({ left: Math.min(...points.map(p => p.x)) - dx, right: Math.max(...points.map(p => p.x)) + dx,
-            top: Math.min(...points.map(p => p.y)) - dy, bottom: Math.max(...points.map(p => p.y)) + dy });
+          parts.push(local({ left: Math.min(...points.map(p => p.x)) - dx, right: Math.max(...points.map(p => p.x)) + dx,
+            top: Math.min(...points.map(p => p.y)) - dy, bottom: Math.max(...points.map(p => p.y)) + dy }));
         }
       }
       if (!parts.length) continue;

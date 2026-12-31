@@ -65,18 +65,18 @@ pub enum RequestPayload<P> {
         device: EncoderDevice,
         settings: EncoderSettings,
     },
-    // Appended to v1. Only the Windows native child of this same executable
-    // can be offered a duplicated handle. External workers keep the old init.
+    // Only the Windows child of this same executable can be offered a
+    // duplicated handle, once, immediately before its first CPU frame.
     #[cfg(windows)]
-    InitShared {
-        backend: EncoderBackend,
-        settings: EncoderSettings,
+    BindShared {
         handle: u64,
     },
-    // This handle is valid only in the native child of this executable.
+    // Private to the matching child executable. Send a duplicated handle on
+    // first use or replacement, then just the slot until that worker exits.
     #[cfg(windows)]
     Texture {
-        handle: u64,
+        index: u8,
+        handle: Option<u64>,
         rate: EncoderRate,
     },
     // Only exchanged between the Windows host and its own NVENC child.

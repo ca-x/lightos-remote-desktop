@@ -153,6 +153,7 @@ async fn announce(
     manifest["focus_probe"] = json!(extras);
     manifest["video_transport"] = json!(transport);
     manifest["stream_strategies_v2"] = json!(true);
+    manifest["video_profiles"] = json!(true);
     manifest["standby"] = state.standby.into();
     manifest["standby_supported"] = cfg!(any(windows, target_os = "macos")).into();
     #[cfg(windows)]
@@ -433,7 +434,7 @@ impl Stream<'_> {
                     self.video.retire_peer();
                     return write(writer,text(json!({"type":"virtual_output_changed"}))).await;
                 }
-                changed=desktop::wait_for_capture(&mut self.video.frames,gate.refresh,gate.deadline,gate.refine_at), if gate.enabled=>{
+                changed=desktop::wait_for_capture(&mut self.video.frames,gate.refresh,gate.deadline,gate.refine_at,gate.next_picture), if gate.enabled=>{
                     let first=!self.video.first_sent;
                     match self.video.send_frame(writer,changed.map_err(|_|Closed)?,gate.refresh).await {
                         Ok(()) if first && self.video.first_sent=>tracing::info!(

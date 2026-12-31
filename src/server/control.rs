@@ -523,11 +523,25 @@ pub(super) async fn receive_commands(
                                 },
                                 None => SchedulingStrategy::Auto,
                             };
+                            let profile = match (value.get("fps"), value.get("target_mbps")) {
+                                (None, None) => None,
+                                (Some(fps), Some(mbps)) => {
+                                    let Some(profile) = StreamProfile::from_wire(
+                                        fps.as_u64().unwrap_or_default(),
+                                        mbps.as_u64().unwrap_or_default(),
+                                    ) else {
+                                        continue;
+                                    };
+                                    Some(profile)
+                                }
+                                _ => continue,
+                            };
                             pacing.send_modify(|flow| {
-                                flow.configure(
+                                flow.configure_profile(
                                     value.get("enabled").and_then(|v| v.as_bool()) == Some(true),
                                     value.get("sequenced").and_then(|v| v.as_bool()) == Some(true),
                                     strategy,
+                                    profile,
                                 );
                                 flow.negotiate_window(
                                     value

@@ -20,27 +20,26 @@ test("missing, malformed and blocked storage preserve working defaults", () => {
   ]) {
     const run = preferences(storage);
     assert.equal(run('readPreference(macCursorKey, macCursorModes, "always")'), "always");
-    assert.equal(run('readPreference(languageKey, languages, "system")'), "system");
-    assert.doesNotThrow(() => run('savePreference(languageKey, "zh")'));
+    assert.equal(run('readStreamOptions().quality'), "auto");
+    assert.doesNotThrow(() => run('saveStreamOptions("14", "90")'));
   }
 });
 
 test("explicit preferences round-trip without changing transport settings", () => {
   const saved = new Map();
   const run = preferences({ getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) });
-  run('savePreference(macCursorKey, "system"); savePreference(languageKey, "zh")');
+  run('savePreference(macCursorKey, "system"); saveStreamOptions("14", "90")');
   assert.equal(run('readPreference(macCursorKey, macCursorModes, "always")'), "system");
-  assert.equal(run('readPreference(languageKey, languages, "system")'), "zh");
-  assert.equal(saved.size, 2);
+  assert.equal(run('readStreamOptions().fps'), "90");
+  assert.equal(run('readStreamOptions().quality'), "14");
+  assert.equal(saved.size, 3);
 });
 
-test("browser language fallback and explicit language selection", () => {
+test("follows the first supported browser language", () => {
   const run = preferences({});
-  assert.equal(run('resolveLanguage("system", ["fr-FR", "zh-TW"])'), "zh");
-  assert.equal(run('resolveLanguage("system", ["en-US", "zh-CN"])'), "en");
-  assert.equal(run('resolveLanguage("system", ["ja-JP"])'), "en");
-  assert.equal(run('resolveLanguage("zh", ["en-US"])'), "zh");
-  assert.equal(run('resolveLanguage("en", ["zh-CN"])'), "en");
+  assert.equal(run('resolveLanguage(["fr-FR", "zh-TW"])'), "zh");
+  assert.equal(run('resolveLanguage(["en-US", "zh-CN"])'), "en");
+  assert.equal(run('resolveLanguage(["ja-JP"])'), "en");
 });
 
 test("precompressed embedded assets exactly match the production frontend", () => {
